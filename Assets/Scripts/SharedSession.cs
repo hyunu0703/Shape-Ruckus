@@ -66,6 +66,7 @@ public sealed class SharedSession : MonoBehaviour, INetworkRunnerCallbacks
     public NetworkRunner Runner => this.runner;
     public Screen CurrentScreen { get; private set; }
     public string Status { get; private set; } = "온라인 플레이를 눌러 시작하세요.";
+    public string RoomError { get; private set; } = "";
 
     // 작업 가능 여부와 새로고침 제한 시간 조회
     public bool IsBusy => this.isBusy;
@@ -314,8 +315,8 @@ public sealed class SharedSession : MonoBehaviour, INetworkRunnerCallbacks
     }
 
 
-    // 자동으로 부여한 방 번호로 고유 세션 생성
-    public async Task CreateRoomAsync(SceneFade sceneFade)
+    // 사용자 표시 이름과 별도 방 번호로 고유 세션 생성
+    public async Task CreateRoomAsync(string input, SceneFade sceneFade)
     {
         // 로비 밖이거나 다른 요청이 진행 중인 경우 생성 차단
         if (this.isBusy || CurrentScreen != Screen.Lobby)
@@ -323,14 +324,21 @@ public sealed class SharedSession : MonoBehaviour, INetworkRunnerCallbacks
             return;
         }
 
-        // 각 클라이언트의 동시 요청에 서로 다른 번호를 부여하고 Photon 키로 변환
+        // 표시 이름 검증에 실패하면 팝업에서 다시 입력하도록 안내
+        if (!OnlineNameRules.TryValidate(input, false, out string title, out string error))
+        {
+            RoomError = error;
+            NotifyChanged();
+            return;
+        }
+
+        // 표시 이름과 독립적인 Photon 세션 번호로 각 온라인 방 구분
         ulong roomNumber = BitConverter.ToUInt64(Guid.NewGuid().ToByteArray(), 0) % RoomNumberRange;
-        string title = $"WaitRoom_{roomNumber:D12}";
-        string sessionName = OnlineNameRules.GetKey("sr-room-v3-", title);
+        string sessionName = OnlineNameRules.GetKey("sr-room-v3-", $"WaitRoom_{roomNumber:D12}");
 
         if (this.occupiedRoomNames.Contains(sessionName))
         {
-            Status = "방 번호가 겹쳤습니다. 방 만들기를 다시 눌러 주세요.";
+            RoomError = "방 번호가 겹쳤습니다. 방 만들기를 다시 눌러 주세요.";
             NotifyChanged();
             return;
         }
@@ -823,6 +831,7 @@ public sealed class SharedSession : MonoBehaviour, INetworkRunnerCallbacks
         }
 
         // 진행 상태를 표시하고 오래된 목록 콜백의 화면 복원 차단
+        RoomError = "";
         this.isJoiningLobby = false;
         Status = create ? "방을 만드는 중..." : "방에 참가하는 중...";
         NotifyChanged();
@@ -989,6 +998,7 @@ public sealed class SharedSession : MonoBehaviour, INetworkRunnerCallbacks
             }
 
             Status = roomError;
+            RoomError = roomError;
         }
 
         // 입장 성공과 실패 모두에서 화면을 드러낸 뒤 작업 잠금 해제

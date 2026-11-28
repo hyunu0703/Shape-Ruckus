@@ -1,4 +1,5 @@
 using System;
+using System.Collections;
 using Fusion;
 using TMPro;
 using UnityEngine;
@@ -14,8 +15,15 @@ public sealed class WaitRoomUI : MonoBehaviour
     [SerializeField] private TMP_Text roomStatus;
     [SerializeField] private SceneFade sceneFade;
 
+    // 대기실 패널의 토글 버튼과 페이드 상태
+    [SerializeField] private CanvasGroup roomPanelGroup;
+    [SerializeField] private Button toggleRoomPanel;
+    [Min(0f)]
+    [SerializeField] private float panelFadeDuration = 0.18f;
+    private Coroutine panelFade;
+    private bool isPanelOpen;
+
     // 방 대기실 정보와 플레이어 목록 표시
-    [SerializeField] private GameObject roomPanel;
     [SerializeField] private TMP_Text roomTitle;
     [SerializeField] private TMP_Text playerCount;
     [SerializeField] private TMP_Text[] playerSlots;
@@ -38,7 +46,8 @@ public sealed class WaitRoomUI : MonoBehaviour
     private void Awake()
     {
         // 필수 씬 참조 누락 시 입력과 화면 갱신 중단
-        if (this.roomPanel == null || this.roomStatus == null || this.sceneFade == null || this.roomTitle == null ||
+        if (this.roomPanelGroup == null || this.toggleRoomPanel == null || this.roomStatus == null ||
+            this.sceneFade == null || this.roomTitle == null ||
             this.playerCount == null || this.readyLabel == null || this.ready == null ||
             this.startGame == null || this.leave == null)
         {
@@ -89,13 +98,16 @@ public sealed class WaitRoomUI : MonoBehaviour
         {
             slot.richText = false;
         }
+
+        // 첫 진입 시 패널을 숨기고 독립된 토글 버튼만 표시
+        ApplyPanelVisibility(false);
     }
 
 
     // WaitRoom 로드 후 유지 중인 세션에 화면 연결
     private void Start()
     {
-        // 씬을 직접 열었을 때는 RoomPanel을 표시하되 방 동작은 잠금
+        // 씬을 직접 열었을 때는 방 동작만 잠그고 패널 토글은 허용
         this.session = SharedSession.Instance;
 
         if (this.session == null)
@@ -113,6 +125,9 @@ public sealed class WaitRoomUI : MonoBehaviour
     // 재활성화 시 대기실 이벤트 복구
     private void OnEnable()
     {
+        // 독립된 버튼의 패널 토글은 네트워크 세션 없이도 연결
+        this.toggleRoomPanel.onClick.AddListener(OnToggleRoomPanel);
+
         // 씬 최초 활성화에서는 Start가 세션 참조를 설정한 뒤 연결
         Subscribe();
     }
@@ -139,6 +154,23 @@ public sealed class WaitRoomUI : MonoBehaviour
     // 씬에서 나갈 때 버튼과 세션의 이벤트 해제
     private void OnDisable()
     {
+        // 패널 전환 중 비활성화되면 진행을 종료하고 마지막 요청 상태 적용
+        if (this.toggleRoomPanel != null)
+        {
+            this.toggleRoomPanel.onClick.RemoveListener(OnToggleRoomPanel);
+        }
+
+        if (this.panelFade != null)
+        {
+            StopCoroutine(this.panelFade);
+            this.panelFade = null;
+
+            if (this.roomPanelGroup != null)
+            {
+                ApplyPanelVisibility(this.isPanelOpen);
+            }
+        }
+
         // 구독한 경우에만 현재 화면의 이벤트 연결 해제
         if (!this.isSubscribed)
         {
@@ -155,6 +187,62 @@ public sealed class WaitRoomUI : MonoBehaviour
         }
 
         this.leave.onClick.RemoveListener(OnLeave);
+    }
+
+
+    // 버튼 눌림 효과 종료 후 패널 표시 상태 전환
+    private void OnToggleRoomPanel()
+    {
+        // 연속 클릭으로 방향이 바뀌면 현재 투명도에서 새 페이드 시작
+        this.isPanelOpen = !this.isPanelOpen;
+
+        if (this.panelFade != null)
+        {
+            StopCoroutine(this.panelFade);
+            this.panelFade = null;
+        }
+
+        if (this.panelFadeDuration <= 0f)
+        {
+            ApplyPanelVisibility(this.isPanelOpen);
+            return;
+        }
+
+        // 전환 중에는 토글 버튼만 유지하고 패널 내부 입력 잠금
+        this.roomPanelGroup.interactable = false;
+        this.roomPanelGroup.blocksRaycasts = false;
+        this.roomPanelGroup.gameObject.SetActive(true);
+        this.panelFade = StartCoroutine(FadeRoomPanel(this.isPanelOpen));
+    }
+
+
+    // 시간 배율과 무관하게 현재 투명도에서 표시 또는 숨김으로 전환
+    private IEnumerator FadeRoomPanel(bool isVisible)
+    {
+        // 현재 투명도를 시작값으로 사용해 전환 방향이 바뀌어도 화면 연속성 유지
+        float fromAlpha = this.roomPanelGroup.alpha;
+        float targetAlpha = isVisible ? 1f : 0f;
+
+        for (float elapsed = 0f; elapsed < this.panelFadeDuration; elapsed += Time.unscaledDeltaTime)
+        {
+            this.roomPanelGroup.alpha = Mathf.SmoothStep(fromAlpha, targetAlpha, elapsed / this.panelFadeDuration);
+            yield return null;
+        }
+
+        // 전환 끝에서 정확한 표시값과 입력 가능 상태 반영
+        this.panelFade = null;
+        ApplyPanelVisibility(isVisible);
+    }
+
+
+    // 패널 최종 표시와 내부 입력 상태 동기화
+    private void ApplyPanelVisibility(bool isVisible)
+    {
+        // 숨겨진 패널의 렌더링과 입력을 함께 제거
+        this.roomPanelGroup.alpha = isVisible ? 1f : 0f;
+        this.roomPanelGroup.interactable = isVisible;
+        this.roomPanelGroup.blocksRaycasts = isVisible;
+        this.roomPanelGroup.gameObject.SetActive(isVisible);
     }
 
 

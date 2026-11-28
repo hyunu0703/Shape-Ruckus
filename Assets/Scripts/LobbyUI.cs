@@ -32,6 +32,13 @@ public sealed class LobbyUI : MonoBehaviour
     [SerializeField] private RoomListItem roomItemPrefab;
     private readonly List<RoomListItem> items = new List<RoomListItem>();
 
+    // 방 이름 입력 팝업과 생성 요청
+    [SerializeField] private GameObject createPopup;
+    [SerializeField] private TMP_InputField roomName;
+    [SerializeField] private TMP_Text createError;
+    [SerializeField] private Button create;
+    [SerializeField] private Button cancelCreate;
+
     // 필수 참조 검증과 이벤트 구독 상태 및 반복 라벨 접근 캐시
     private bool isConfigured;
     private bool isSubscribed;
@@ -46,7 +53,8 @@ public sealed class LobbyUI : MonoBehaviour
         UnityEngine.Object[] required =
         {
             this.canvas, this.status, this.sceneFade, this.lobbyPanel, this.lobbyControls,
-            this.back, this.refresh, this.openCreate, this.emptyList, this.listContent, this.roomItemPrefab
+            this.back, this.refresh, this.openCreate, this.emptyList, this.listContent, this.roomItemPrefab,
+            this.createPopup, this.roomName, this.createError, this.create, this.cancelCreate
         };
 
         foreach (UnityEngine.Object reference in required)
@@ -73,6 +81,10 @@ public sealed class LobbyUI : MonoBehaviour
 
         // 등록 닉네임을 서식 없는 텍스트로 표시
         this.lobbyTitle.richText = false;
+
+        // 이름 입력에 기존 최대 길이와 WebGL 입력 지원 적용
+        this.roomName.characterLimit = OnlineNameRules.MaxRoomTitleLength;
+        WebGLNameInput.Attach(this.roomName);
 
         this.isConfigured = true;
     }
@@ -119,6 +131,9 @@ public sealed class LobbyUI : MonoBehaviour
         this.back.onClick.AddListener(OnBack);
         this.refresh.onClick.AddListener(OnRefresh);
         this.openCreate.onClick.AddListener(OpenCreate);
+        this.create.onClick.AddListener(OnCreate);
+        this.cancelCreate.onClick.AddListener(CloseCreate);
+        this.roomName.onSubmit.AddListener(OnSubmitRoomName);
 
         // 현재 데이터로 화면 초기화 후 재활성화 이전의 새로고침 대기 복원
         RenderSessions();
@@ -149,6 +164,9 @@ public sealed class LobbyUI : MonoBehaviour
         this.back.onClick.RemoveListener(OnBack);
         this.refresh.onClick.RemoveListener(OnRefresh);
         this.openCreate.onClick.RemoveListener(OpenCreate);
+        this.create.onClick.RemoveListener(OnCreate);
+        this.cancelCreate.onClick.RemoveListener(CloseCreate);
+        this.roomName.onSubmit.RemoveListener(OnSubmitRoomName);
 
         // 중단된 대기의 실행 핸들까지 정리하여 다음 예약 허용
         if (this.refreshCooldown != null)
@@ -174,14 +192,24 @@ public sealed class LobbyUI : MonoBehaviour
         this.canvas.enabled = screen != SharedSession.Screen.Game;
         this.lobbyPanel.SetActive(screen == SharedSession.Screen.Lobby);
 
+        // 로비 이탈 시 이름 입력 팝업 정리
+        if (screen != SharedSession.Screen.Lobby)
+        {
+            this.createPopup.SetActive(false);
+        }
+
         // 로비 연결 상태와 현재 닉네임 표시
         this.status.text = this.session.Status;
         this.lobbyTitle.text = this.session.Nickname;
-        this.lobbyControls.interactable = idle;
+        this.lobbyControls.interactable = idle && !this.createPopup.activeSelf;
         this.back.interactable = idle;
         this.openCreate.interactable = idle && this.session.Runner != null;
         this.refresh.interactable = idle && this.session.HasNickname && this.session.RefreshRemaining <= 0f;
         this.refreshLabel.text = this.session.Runner == null ? "재시도" : "새로고침";
+        this.roomName.interactable = idle;
+        this.create.interactable = idle && this.session.Runner != null;
+        this.cancelCreate.interactable = idle;
+        this.createError.text = this.session.RoomError;
 
         // 목록 수신 여부와 연결 상태에 따라 빈 목록 안내 선택
         if (!this.session.HasNickname)
@@ -230,11 +258,42 @@ public sealed class LobbyUI : MonoBehaviour
     }
 
 
-    // 방 만들기 버튼에서 즉시 새 방과 대기실 진입 요청
-    private async void OpenCreate()
+    // 방 만들기 버튼에서 표시 이름 입력 시작
+    private void OpenCreate()
     {
-        // 서버 세션 생성 성공 후 Fusion이 WaitRoom 씬 동기화
-        await RunAsync(this.session.CreateRoomAsync(this.sceneFade));
+        // 팝업 표시 후 로비 입력을 잠그고 이름 입력에 포커스 전달
+        this.createPopup.SetActive(true);
+        Render();
+        this.roomName.Select();
+        this.roomName.ActivateInputField();
+    }
+
+
+    // 방 이름 입력 팝업 닫기
+    private void CloseCreate()
+    {
+        // 팝업을 숨긴 뒤 로비 버튼 사용 가능 상태 복원
+        this.createPopup.SetActive(false);
+        Render();
+    }
+
+
+    // 입력한 표시 이름으로 새 방 생성 요청
+    private async void OnCreate()
+    {
+        // 이름 검증 후 기존 페이드와 WaitRoom 입장 흐름 사용
+        await RunAsync(this.session.CreateRoomAsync(this.roomName.text, this.sceneFade));
+    }
+
+
+    // 이름 입력의 Enter 제출을 생성 버튼에 연결
+    private void OnSubmitRoomName(string input)
+    {
+        // 팝업에서 입력 중인 경우에만 버튼 효과와 생성 이벤트 실행
+        if (this.createPopup.activeSelf && this.create.IsInteractable())
+        {
+            this.create.OnSubmit(null);
+        }
     }
 
 
