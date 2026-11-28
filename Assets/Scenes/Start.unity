@@ -775,7 +775,7 @@ MonoBehaviour:
   m_Script: {fileID: 11500000, guid: e66dc12af7e7926488052683c7230260, type: 3}
   m_Name: 
   m_EditorClassIdentifier: Assembly-CSharp::SharedSession
-  playerPrefab: {fileID: 4937124629873310602, guid: 58832b5a1310537478b40aa0c5ad66bb, type: 3}
+  playerPrefab: {fileID: 4937124629873310602, guid: b042330a4de44ae4b2e7d0bc42f7b387, type: 3}
   startScenePath: Assets/Scenes/Start.unity
   menuScenePath: Assets/Scenes/MainMenu.unity
   gameScenePath: Assets/Scenes/GameTest.unity

@@ -14,11 +14,12 @@ public sealed class SharedSession : MonoBehaviour, INetworkRunnerCallbacks
 {
     // 방 정원과 목록 필터 및 새로고침 제한
     public const int MaxPlayers = 10;
-    public const string RoomKind = "shape-5v5-v3";
+    public const string RoomKind = "shape-5v5-v4";
     public const float RefreshInterval = 5f;
     internal const string JoiningRoomStatus = "방에 접속하는 중…";
     private const ulong RoomNumberRange = 1_000_000_000_000UL;
     private const float WaitRoomLoadTimeout = 30f;
+    private const float WaitRoomSpawnRadius = 2.5f;
     private const string LobbyLoading = "로비를 여는 중…";
     private const string LobbyReturning = "로비로 돌아오는 중…";
     private const string StartReturning = "시작 화면으로 돌아오는 중…";
@@ -1189,7 +1190,10 @@ public sealed class SharedSession : MonoBehaviour, INetworkRunnerCallbacks
         }
 
         PlayerRef player = runner.LocalPlayer;
-        PlayerRoomState state = runner.Spawn(this.playerPrefab, onBeforeSpawned: (source, networkObject) =>
+        // 입장 식별자마다 다른 지점을 골라 동시에 들어와도 캐릭터가 겹치지 않도록 배치
+        float angle = (player.AsIndex % MaxPlayers) * (Mathf.PI * 2f / MaxPlayers);
+        var spawnPosition = new Vector3(Mathf.Cos(angle), Mathf.Sin(angle), 0f) * WaitRoomSpawnRadius;
+        PlayerRoomState state = runner.Spawn(this.playerPrefab, position: spawnPosition, onBeforeSpawned: (source, networkObject) =>
         {
             networkObject.GetComponent<PlayerRoomState>().Initialize(player);
         });
