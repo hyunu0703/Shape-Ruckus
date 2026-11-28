@@ -148,7 +148,7 @@ public sealed class SharedSession : MonoBehaviour, INetworkRunnerCallbacks
 
 
     // 온라인 버튼 입력에 따른 최초 로비 연결
-    public async Task ConnectAsync()
+    public async Task ConnectAsync(SceneFade sceneFade)
     {
         // 닉네임 등록 전 기존 진입점의 로비 우회 차단
         if (!HasNickname)
@@ -167,7 +167,7 @@ public sealed class SharedSession : MonoBehaviour, INetworkRunnerCallbacks
         // 로비 접속 실패는 복구 처리로 전달하고 완료 여부와 관계없이 입력 잠금 해제
         try
         {
-            await OpenLobbyAsync();
+            await OpenLobbyAsync(sceneFade);
         }
         catch (Exception exception)
         {
@@ -181,12 +181,12 @@ public sealed class SharedSession : MonoBehaviour, INetworkRunnerCallbacks
 
 
     // 입력한 닉네임의 서버 선점 후 최초 로비 연결
-    public async Task RegisterNicknameAsync(string input)
+    public async Task RegisterNicknameAsync(string input, SceneFade sceneFade)
     {
         // 앱에서 이미 선택한 이름은 재접속 시에도 동일하게 유지
         if (HasNickname)
         {
-            await ConnectAsync();
+            await ConnectAsync(sceneFade);
             return;
         }
 
@@ -232,7 +232,7 @@ public sealed class SharedSession : MonoBehaviour, INetworkRunnerCallbacks
             // 확정 닉네임을 방 이동과 Scene 전환에 유지
             Nickname = nickname;
             reservation.Lost += OnNicknameLost;
-            await OpenLobbyAsync();
+            await OpenLobbyAsync(sceneFade);
         }
         catch (Exception exception)
         {
@@ -370,7 +370,7 @@ public sealed class SharedSession : MonoBehaviour, INetworkRunnerCallbacks
 
 
     // 로비 연결 종료 후 시작 화면 복원
-    public async Task BackAsync()
+    public async Task BackAsync(SceneFade sceneFade)
     {
         // 로비 작업 잠금 획득 후에만 뒤로 가기 진행
         if (!BeginOperation(Screen.Lobby))
@@ -382,7 +382,9 @@ public sealed class SharedSession : MonoBehaviour, INetworkRunnerCallbacks
         try
         {
             await StopRunnerAsync();
-            ReturnToStart("온라인 플레이를 눌러 시작하세요.");
+            RoomError = "";
+            await TransitionMenuAsync(sceneFade, this.startScenePath, Screen.Lobby, Screen.Start,
+                "온라인 플레이를 눌러 시작하세요.");
         }
         catch (Exception exception)
         {
@@ -654,20 +656,61 @@ public sealed class SharedSession : MonoBehaviour, INetworkRunnerCallbacks
 
 
     // 등록을 마친 닉네임으로 MainMenu 씬 열기 및 로비 접속 시작
-    private async Task OpenLobbyAsync()
+    private async Task OpenLobbyAsync(SceneFade sceneFade)
     {
-        // 씬 목록 누락 시 시작 화면에 재시도 상태 유지
-        int menuIndex = SceneUtility.GetBuildIndexByScenePath(this.menuScenePath);
+        // 닉네임 등록 완료 시 페이드 전환으로 로비를 표시
+        await TransitionMenuAsync(sceneFade, this.menuScenePath, Screen.Start, Screen.Lobby,
+            "방 목록을 불러오는 중...");
 
-        if (menuIndex < 0)
+        // 전환 도중 닉네임 점유가 끊겼다면 기존 복귀 흐름 유지
+        if (!this.isDestroyed && HasNickname && CurrentScreen == Screen.Lobby)
         {
-            throw new InvalidOperationException("Build Profile의 MainMenu Scene 누락");
+            await JoinLobbyAsync();
+        }
+    }
+
+
+    // 검은 화면으로 두 메뉴 씬 사이의 로드 구간 가리기
+    private async Task TransitionMenuAsync(SceneFade sceneFade, string scenePath, Screen source, Screen destination,
+        string status)
+    {
+        // 씬 목록 누락 시 현재 화면에서 재시도 가능 상태 유지
+        int sceneIndex = SceneUtility.GetBuildIndexByScenePath(scenePath);
+
+        if (sceneIndex < 0)
+        {
+            throw new InvalidOperationException($"Build Profile의 Scene 누락: {scenePath}");
         }
 
-        // 로비 씬을 열고 연결이 지연되거나 실패해도 로비에서 상태 표시
-        SceneManager.LoadScene(menuIndex);
-        CurrentScreen = Screen.Lobby;
-        await JoinLobbyAsync();
+        // 페이드 완료 후 대상 씬을 로드하고 전환 중 변경된 세션 상태 검사
+        try
+        {
+            await sceneFade.CoverAsync();
+
+            // 닉네임 점유 상실 복구가 이미 시작된 경우 중복 씬 로드 차단
+            if (this.isDestroyed || CurrentScreen != source || (destination == Screen.Lobby && !HasNickname))
+            {
+                return;
+            }
+
+            CurrentScreen = destination;
+            Status = status;
+            await SceneManager.LoadSceneAsync(sceneIndex);
+        }
+        catch
+        {
+            // 씬 로드 실패 시 이전 화면에서 재시도 가능 상태 복구
+            CurrentScreen = source;
+            throw;
+        }
+        finally
+        {
+            // 로드 완료 또는 실패 후 현재 씬 표시 복원
+            if (sceneFade != null)
+            {
+                await sceneFade.RevealAsync();
+            }
+        }
     }
 
 

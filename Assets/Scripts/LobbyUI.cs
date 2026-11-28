@@ -16,6 +16,7 @@ public sealed class LobbyUI : MonoBehaviour
     private SharedSession session;
     [SerializeField] private Canvas canvas;
     [SerializeField] private TMP_Text status;
+    [SerializeField] private SceneFade sceneFade;
 
     [SerializeField] private TMP_Text roomStatus;
 
@@ -69,7 +70,7 @@ public sealed class LobbyUI : MonoBehaviour
         // 화면 구성에 필요한 참조와 10개 슬롯 확인 후 누락 시 UI 동작 중단
         UnityEngine.Object[] required =
         {
-            this.canvas, this.status, this.roomStatus,
+            this.canvas, this.status, this.roomStatus, this.sceneFade,
             this.lobbyPanel, this.lobbyControls, this.back, this.refresh, this.openCreate,
             this.emptyList, this.listContent, this.roomItemPrefab, this.createPopup,
             this.roomName, this.createError, this.create, this.cancelCreate, this.roomPanel,
@@ -439,8 +440,8 @@ public sealed class LobbyUI : MonoBehaviour
     // 뒤로 가기 버튼의 비동기 입력 전달
     private async void OnBack()
     {
-        // 뒤로 가기 입력을 로비 연결 종료 작업으로 전달
-        await RunAsync(this.session.BackAsync());
+        // 뒤로 가기 입력을 로비 연결 종료와 페이드 전환으로 전달
+        await RunAsync(this.session.BackAsync(this.sceneFade));
     }
 
 

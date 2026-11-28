@@ -1,4 +1,5 @@
 using System;
+using System.Collections;
 using TMPro;
 using UnityEngine;
 using UnityEngine.UI;
@@ -21,6 +22,18 @@ public sealed class StartMenuUI : MonoBehaviour
     [SerializeField] private Button confirmNickname;
     [SerializeField] private Button cancelNickname;
 
+    // 패널 등장 효과와 로비 씬 전환
+    [SerializeField] private CanvasGroup startPanelGroup;
+    [SerializeField] private CanvasGroup nicknameCard;
+    [SerializeField] private SceneFade sceneFade;
+    [Min(0f)]
+    [SerializeField] private float startFadeOutDuration = 0.15f;
+    [Min(0f)]
+    [SerializeField] private float cardEnterDuration = 0.18f;
+    private const float CardEnterScale = 0.96f;
+    private Coroutine openingNickname;
+    private bool isOpeningNickname;
+
     // 씬 전환에서 재사용하는 세션과 구독 상태
     private SharedSession session;
     private bool isSubscribed;
@@ -32,7 +45,8 @@ public sealed class StartMenuUI : MonoBehaviour
         // 연결되지 않은 Inspector 참조가 있으면 시작 화면 동작 중단
         if (this.startPanel == null || this.status == null || this.online == null || this.quit == null ||
             this.nicknamePopup == null || this.nickname == null || this.nicknameError == null ||
-            this.confirmNickname == null || this.cancelNickname == null)
+            this.confirmNickname == null || this.cancelNickname == null ||
+            this.startPanelGroup == null || this.nicknameCard == null || this.sceneFade == null)
         {
             Debug.LogError("StartMenuUI의 필수 Scene 참조 누락", this);
             enabled = false;
@@ -114,6 +128,17 @@ public sealed class StartMenuUI : MonoBehaviour
         this.cancelNickname.onClick.RemoveListener(CloseNickname);
         this.nickname.onSubmit.RemoveListener(OnSubmitNickname);
         this.nickname.onValidateInput -= ValidateNicknameCharacter;
+
+        // 패널 전환 도중 비활성화되면 다음 활성화에 사용할 초기 상태 복원
+        if (this.openingNickname != null)
+        {
+            StopCoroutine(this.openingNickname);
+            this.openingNickname = null;
+            this.isOpeningNickname = false;
+            this.nicknamePopup.SetActive(false);
+            this.startPanelGroup.alpha = 1f;
+            this.startPanel.SetActive(true);
+        }
     }
 
 
@@ -121,9 +146,13 @@ public sealed class StartMenuUI : MonoBehaviour
     private void Render()
     {
         // 닉네임 등록 또는 재연결 진행 중에는 중복 입력 차단
-        bool idle = !this.session.IsBusy && this.session.CurrentScreen == SharedSession.Screen.Start;
+        bool idle = !this.isOpeningNickname && !this.session.IsBusy &&
+            this.session.CurrentScreen == SharedSession.Screen.Start;
         bool isPopupOpen = this.nicknamePopup.activeSelf;
-        this.startPanel.SetActive(!isPopupOpen);
+        this.startPanelGroup.interactable = idle && !isPopupOpen;
+        this.startPanelGroup.blocksRaycasts = idle && !isPopupOpen;
+        this.nicknameCard.interactable = idle && isPopupOpen;
+        this.nicknameCard.blocksRaycasts = idle && isPopupOpen;
         this.status.text = this.session.Status;
         this.nicknameError.text = this.session.NicknameError;
         this.online.interactable = idle && !isPopupOpen;
@@ -142,7 +171,7 @@ public sealed class StartMenuUI : MonoBehaviour
         {
             try
             {
-                await this.session.ConnectAsync();
+                await this.session.ConnectAsync(this.sceneFade);
             }
             catch (Exception exception)
             {
@@ -152,12 +181,61 @@ public sealed class StartMenuUI : MonoBehaviour
             return;
         }
 
-        // 이전에 확정한 닉네임이 있으면 입력창에 복원
+        // 버튼 효과 종료 후 패널 전환을 시작하고 재입력 차단
+        if (this.isOpeningNickname)
+        {
+            return;
+        }
+
+        this.isOpeningNickname = true;
+        Render();
+        this.openingNickname = StartCoroutine(OpenNickname());
+    }
+
+
+    // 시작 패널이 사라진 뒤 닉네임 카드를 표시
+    private IEnumerator OpenNickname()
+    {
+        // 시작 패널의 투명도만 낮춘 뒤 오브젝트 비활성화
+        yield return AnimatePanel(this.startPanelGroup, 1f, 0f, 1f, this.startFadeOutDuration);
+        this.startPanel.SetActive(false);
+
+        // 카드가 보이기 전에 첫 프레임의 투명도와 배율 적용
+        this.nicknameCard.alpha = 0f;
+        this.nicknameCard.transform.localScale = Vector3.one * CardEnterScale;
         this.nicknamePopup.SetActive(true);
         this.nickname.text = this.session.Nickname;
+        yield return AnimatePanel(this.nicknameCard, 0f, 1f, CardEnterScale, this.cardEnterDuration);
+
+        // 카드 등장 완료 후 입력 잠금 해제 및 이름 입력에 포커스 전달
+        this.openingNickname = null;
+        this.isOpeningNickname = false;
         Render();
-        this.nickname.Select();
-        this.nickname.ActivateInputField();
+
+        if (this.nickname.interactable)
+        {
+            this.nickname.Select();
+            this.nickname.ActivateInputField();
+        }
+    }
+
+
+    // 시간 배율과 무관한 패널 투명도 및 크기 전환
+    private IEnumerator AnimatePanel(CanvasGroup panel, float fromAlpha, float toAlpha, float fromScale, float duration)
+    {
+        // 시작 직후 빠르게 움직이고 끝에서 감속하는 이징 적용
+        for (float elapsed = 0f; elapsed < duration; elapsed += Time.unscaledDeltaTime)
+        {
+            float remaining = 1f - elapsed / duration;
+            float progress = 1f - remaining * remaining;
+            panel.alpha = Mathf.Lerp(fromAlpha, toAlpha, progress);
+            panel.transform.localScale = Vector3.one * Mathf.Lerp(fromScale, 1f, progress);
+            yield return null;
+        }
+
+        // 프레임 경계와 무관하게 정확한 최종 표시값 적용
+        panel.alpha = toAlpha;
+        panel.transform.localScale = Vector3.one;
     }
 
 
@@ -167,7 +245,7 @@ public sealed class StartMenuUI : MonoBehaviour
         // 닉네임 원문을 세션의 검증과 서버 선점 작업에 전달
         try
         {
-            await this.session.RegisterNicknameAsync(this.nickname.text);
+            await this.session.RegisterNicknameAsync(this.nickname.text, this.sceneFade);
         }
         catch (Exception exception)
         {
@@ -205,6 +283,8 @@ public sealed class StartMenuUI : MonoBehaviour
         }
 
         this.nicknamePopup.SetActive(false);
+        this.startPanelGroup.alpha = 1f;
+        this.startPanel.SetActive(true);
         Render();
     }
 
