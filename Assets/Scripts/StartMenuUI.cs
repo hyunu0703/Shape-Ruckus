@@ -182,7 +182,7 @@ public sealed class StartMenuUI : MonoBehaviour
         // 모달이 열려 있고 확인 버튼이 사용 가능한 동안만 제출
         if (this.nicknamePopup.activeSelf && this.confirmNickname.interactable)
         {
-            OnConfirmNickname();
+            this.confirmNickname.OnSubmit(null);
         }
     }
 
