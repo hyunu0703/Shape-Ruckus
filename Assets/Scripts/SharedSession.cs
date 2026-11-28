@@ -14,8 +14,10 @@ public sealed class SharedSession : MonoBehaviour, INetworkRunnerCallbacks
 {
     // 방 정원과 목록 필터 및 새로고침 제한
     public const int MaxPlayers = 10;
-    public const string RoomKind = "shape-5v5-v2";
+    public const string RoomKind = "shape-5v5-v3";
     public const float RefreshInterval = 5f;
+    private const ulong RoomNumberRange = 1_000_000_000_000UL;
+    private const float WaitRoomLoadTimeout = 30f;
 
     // 화면 전환 단계
     public enum Screen
@@ -31,6 +33,7 @@ public sealed class SharedSession : MonoBehaviour, INetworkRunnerCallbacks
     [SerializeField] private PlayerRoomState playerPrefab;
     [SerializeField] private string startScenePath = "Assets/Scenes/Start.unity";
     [SerializeField] private string menuScenePath = "Assets/Scenes/MainMenu.unity";
+    [SerializeField] private string waitRoomScenePath = "Assets/Scenes/WaitRoom.unity";
     [SerializeField] private string gameScenePath = "Assets/Scenes/GameTest.unity";
 
     // 플레이어 식별 검색과 로비 목록 분류
@@ -46,7 +49,7 @@ public sealed class SharedSession : MonoBehaviour, INetworkRunnerCallbacks
     // 방 이동과 뒤로 가기에도 유지하는 앱 단위 닉네임 점유
     private NicknameReservation nicknameReservation;
     private bool isRoomAccepted;
-    private bool isInitialMenuSceneReady;
+    private bool isWaitRoomSceneReady;
     public string Nickname { get; private set; } = "";
     public string NicknameError { get; private set; } = "";
     public bool HasNickname => this.nicknameReservation != null && this.nicknameReservation.IsHeld;
@@ -63,7 +66,6 @@ public sealed class SharedSession : MonoBehaviour, INetworkRunnerCallbacks
     public NetworkRunner Runner => this.runner;
     public Screen CurrentScreen { get; private set; }
     public string Status { get; private set; } = "온라인 플레이를 눌러 시작하세요.";
-    public string RoomError { get; private set; } = "";
 
     // 작업 가능 여부와 새로고침 제한 시간 조회
     public bool IsBusy => this.isBusy;
@@ -312,8 +314,8 @@ public sealed class SharedSession : MonoBehaviour, INetworkRunnerCallbacks
     }
 
 
-    // 표시 이름 검증 후 고유 세션 생성
-    public async Task CreateRoomAsync(string input)
+    // 자동으로 부여한 방 번호로 고유 세션 생성
+    public async Task CreateRoomAsync(SceneFade sceneFade)
     {
         // 로비 밖이거나 다른 요청이 진행 중인 경우 생성 차단
         if (this.isBusy || CurrentScreen != Screen.Lobby)
@@ -321,31 +323,25 @@ public sealed class SharedSession : MonoBehaviour, INetworkRunnerCallbacks
             return;
         }
 
-        // 원본 입력 검증 실패 시 Photon 요청 없이 오류만 UI에 전달
-        if (!TryValidateTitle(input, out string title, out string error))
-        {
-            RoomError = error;
-            NotifyChanged();
-            return;
-        }
-
-        // 수신한 방은 정원과 참가 가능 여부에 관계없이 중복 안내
-        string sessionName = OnlineNameRules.GetKey("sr-room-v2-", title);
+        // 각 클라이언트의 동시 요청에 서로 다른 번호를 부여하고 Photon 키로 변환
+        ulong roomNumber = BitConverter.ToUInt64(Guid.NewGuid().ToByteArray(), 0) % RoomNumberRange;
+        string title = $"WaitRoom_{roomNumber:D12}";
+        string sessionName = OnlineNameRules.GetKey("sr-room-v3-", title);
 
         if (this.occupiedRoomNames.Contains(sessionName))
         {
-            RoomError = "이미 사용 중인 방 이름입니다.";
+            Status = "방 번호가 겹쳤습니다. 방 만들기를 다시 눌러 주세요.";
             NotifyChanged();
             return;
         }
 
-        // 목록에 없는 숨겨진 방과 동시 요청도 동일 Photon 세션으로 매핑
-        await EnterRoomAsync(sessionName, title, true);
+        // 서버 생성 결과까지 확인하여 다른 참가자의 기존 방에 합류하는 상황 차단
+        await EnterRoomAsync(sessionName, title, true, sceneFade);
     }
 
 
     // 최신 목록에 남아 있는 참가 가능 방만 참가 요청
-    public async Task JoinRoomAsync(string sessionName)
+    public async Task JoinRoomAsync(string sessionName, SceneFade sceneFade)
     {
         // 로비 상태와 작업 가능 여부 확인
         if (this.isBusy || CurrentScreen != Screen.Lobby)
@@ -358,7 +354,7 @@ public sealed class SharedSession : MonoBehaviour, INetworkRunnerCallbacks
         {
             if (session.Name == sessionName && IsJoinable(session))
             {
-                await EnterRoomAsync(sessionName, null, false);
+                await EnterRoomAsync(sessionName, null, false, sceneFade);
                 return;
             }
         }
@@ -382,7 +378,6 @@ public sealed class SharedSession : MonoBehaviour, INetworkRunnerCallbacks
         try
         {
             await StopRunnerAsync();
-            RoomError = "";
             await TransitionMenuAsync(sceneFade, this.startScenePath, Screen.Lobby, Screen.Start,
                 "온라인 플레이를 눌러 시작하세요.");
         }
@@ -398,7 +393,7 @@ public sealed class SharedSession : MonoBehaviour, INetworkRunnerCallbacks
 
 
     // 방 퇴장 후 새 Runner로 Shared 로비 재접속
-    public async Task LeaveRoomAsync()
+    public async Task LeaveRoomAsync(SceneFade sceneFade)
     {
         // 방 대기실에서 중복되지 않는 퇴장 요청만 허용
         if (!BeginOperation(Screen.Room))
@@ -406,12 +401,18 @@ public sealed class SharedSession : MonoBehaviour, INetworkRunnerCallbacks
             return;
         }
 
-        // 기존 방 Runner 종료 후 로비 화면에서 새 Runner 접속으로 전환
+        // 화면을 덮은 뒤 기존 방 Runner 종료와 로비 씬 로드 진행
         try
         {
+            await sceneFade.CoverAsync();
+
+            if (this.isDestroyed || CurrentScreen != Screen.Room || !HasNickname)
+            {
+                return;
+            }
+
             await StopRunnerAsync();
-            CurrentScreen = Screen.Lobby;
-            await JoinLobbyAsync();
+            await RestoreLobbyAsync(sceneFade);
         }
         catch (Exception exception)
         {
@@ -419,6 +420,12 @@ public sealed class SharedSession : MonoBehaviour, INetworkRunnerCallbacks
         }
         finally
         {
+            // 씬 로드 실패나 전환 취소 때도 검은 화면 제거
+            if (sceneFade != null)
+            {
+                await sceneFade.RevealAsync();
+            }
+
             EndOperation();
         }
     }
@@ -594,14 +601,6 @@ public sealed class SharedSession : MonoBehaviour, INetworkRunnerCallbacks
     }
 
 
-    // 표시용 방 이름의 공백과 길이 및 제어문자 검증
-    public static bool TryValidateTitle(string input, out string title, out string error)
-    {
-        // UI와 직접 호출의 최대 24글자 조건 통합
-        return OnlineNameRules.TryValidate(input, false, out title, out error);
-    }
-
-
     // Photon 커스텀 속성에서 표시 이름 추출
     public static string GetTitle(SessionInfo session)
     {
@@ -725,7 +724,34 @@ public sealed class SharedSession : MonoBehaviour, INetworkRunnerCallbacks
 
         CurrentScreen = Screen.Start;
         Status = status;
-        RoomError = "";
+    }
+
+
+    // 방 종료 후 로비 씬 및 Photon 목록 연결 복원
+    private async Task RestoreLobbyAsync(SceneFade sceneFade)
+    {
+        // 닉네임 상실 또는 앱 종료가 진행 중이면 별도 로비 로드 생략
+        if (this.isDestroyed || !HasNickname)
+        {
+            return;
+        }
+
+        CurrentScreen = Screen.Lobby;
+        Status = "방 목록을 불러오는 중...";
+
+        if (!SceneManager.GetSceneByPath(this.menuScenePath).isLoaded)
+        {
+            await SceneManager.LoadSceneAsync(this.menuScenePath);
+        }
+
+        // 로비 씬이 보이는 시점에 화면을 드러내고 연결 지연은 로비에서 안내
+        if (sceneFade != null)
+        {
+            await sceneFade.RevealAsync();
+        }
+
+        // MainMenu가 열린 뒤 별도 Runner로 로비 접속
+        await JoinLobbyAsync();
     }
 
 
@@ -788,7 +814,7 @@ public sealed class SharedSession : MonoBehaviour, INetworkRunnerCallbacks
 
 
     // 로비에서 사용한 Runner로 방 생성 또는 참가 및 실패 복구
-    private async Task EnterRoomAsync(string sessionName, string title, bool create)
+    private async Task EnterRoomAsync(string sessionName, string title, bool create, SceneFade sceneFade)
     {
         // 방 요청 전에 로비 작업 잠금을 획득하여 목록 클릭 재진입 차단
         if (!BeginOperation(Screen.Lobby))
@@ -796,8 +822,7 @@ public sealed class SharedSession : MonoBehaviour, INetworkRunnerCallbacks
             return;
         }
 
-        // 이전 오류를 지우고 오래된 목록 콜백의 화면 복원 차단
-        RoomError = "";
+        // 진행 상태를 표시하고 오래된 목록 콜백의 화면 복원 차단
         this.isJoiningLobby = false;
         Status = create ? "방을 만드는 중..." : "방에 참가하는 중...";
         NotifyChanged();
@@ -811,16 +836,29 @@ public sealed class SharedSession : MonoBehaviour, INetworkRunnerCallbacks
                 throw new InvalidOperationException("로비 Runner 종료 상태");
             }
 
-            int menuIndex = SceneUtility.GetBuildIndexByScenePath(this.menuScenePath);
+            int waitRoomIndex = SceneUtility.GetBuildIndexByScenePath(this.waitRoomScenePath);
 
-            if (menuIndex < 0)
+            if (waitRoomIndex < 0)
             {
-                throw new InvalidOperationException("Build Profile의 MainMenu Scene 누락");
+                throw new InvalidOperationException("Build Profile의 WaitRoom Scene 누락");
             }
 
-            // MainMenu를 네트워크 Scene으로 등록하고 기존 Runner의 Scene 관리자 재사용
+            // Fusion이 씬을 교체하는 구간의 첫 프레임부터 화면 가리기
+            await sceneFade.CoverAsync();
+
+            if (this.isDestroyed || CurrentScreen != Screen.Lobby || !HasNickname)
+            {
+                return;
+            }
+
+            if (this.runner == null || this.runner.IsShutdown)
+            {
+                throw new InvalidOperationException("씬 전환 중 로비 Runner 종료");
+            }
+
+            // 같은 Photon 세션 참가자에게만 WaitRoom을 네트워크 씬으로 로드
             var sceneInfo = new NetworkSceneInfo();
-            sceneInfo.AddSceneRef(SceneRef.FromIndex(menuIndex), LoadSceneMode.Single);
+            sceneInfo.AddSceneRef(SceneRef.FromIndex(waitRoomIndex), LoadSceneMode.Single);
             var args = new StartGameArgs
             {
                 GameMode = GameMode.Shared,
@@ -870,6 +908,26 @@ public sealed class SharedSession : MonoBehaviour, INetworkRunnerCallbacks
                 throw new InvalidOperationException($"Photon 방 요청 실패: {result.ShutdownReason}");
             }
 
+            // 방 요청과 실제 Fusion 씬 동기화가 모두 끝날 때까지 화면 가리기
+            float sceneLoadDeadline = Time.realtimeSinceStartup + WaitRoomLoadTimeout;
+
+            while (joining != null && joining == this.runner && !joining.IsShutdown &&
+                !this.isWaitRoomSceneReady && CurrentScreen != Screen.Game)
+            {
+                // 씬 완료 통지가 누락되면 로비 복구 경로로 전환
+                if (Time.realtimeSinceStartup >= sceneLoadDeadline)
+                {
+                    throw new TimeoutException("대기실 씬 동기화 시간 초과");
+                }
+
+                await Awaitable.NextFrameAsync();
+            }
+
+            if (joining == null || joining != this.runner || joining.IsShutdown)
+            {
+                throw new InvalidOperationException("대기실 씬 동기화 중 Runner 종료");
+            }
+
             // Shared의 JoinOrCreate 결과가 기존 방인 경우 생성 성공으로 처리하지 않고 즉시 퇴장
             if (create && (!joining.SessionInfo.Properties.TryGetValue("creationId", out SessionProperty actualId) ||
                 !actualId.IsString || (string)actualId != creationId))
@@ -917,26 +975,30 @@ public sealed class SharedSession : MonoBehaviour, INetworkRunnerCallbacks
                 Debug.LogException(exception, this);
             }
 
-            // 실패한 방 연결을 폐기하고 오류와 입력값을 유지한 채 새 로비 연결 시도
-            RoomError = duplicateTitle ? "이미 사용 중인 방 이름입니다." :
-                (create ? "방을 만들 수 없습니다. 이미 사용 중인 이름인지 확인해 주세요." : "방에 참가할 수 없습니다.");
+            // 실패한 방 연결을 폐기하고 로비 복원 후 실패 사유 표시
+            string roomError = duplicateTitle ? "방 번호가 겹쳤습니다. 방 만들기를 다시 눌러 주세요." :
+                (create ? "방을 만들 수 없습니다. 다시 시도해 주세요." : "방에 참가할 수 없습니다.");
             await StopRunnerAsync();
-            CurrentScreen = Screen.Lobby;
             try
             {
-                await JoinLobbyAsync();
+                await RestoreLobbyAsync(sceneFade);
             }
             catch (Exception reconnectError)
             {
                 await HandleConnectionErrorAsync(reconnectError);
             }
 
-            Status = RoomError;
+            Status = roomError;
         }
 
-        // 성공과 복구 실패 모두에서 작업 잠금 해제
+        // 입장 성공과 실패 모두에서 화면을 드러낸 뒤 작업 잠금 해제
         finally
         {
+            if (sceneFade != null)
+            {
+                await sceneFade.RevealAsync();
+            }
+
             EndOperation();
         }
     }
@@ -1005,7 +1067,7 @@ public sealed class SharedSession : MonoBehaviour, INetworkRunnerCallbacks
         // 이전 참가자와 방 권한 참조 및 Scene 로딩 상태를 함께 초기화
         this.players.Clear();
         this.isRoomAccepted = false;
-        this.isInitialMenuSceneReady = false;
+        this.isWaitRoomSceneReady = false;
         this.roomState = null;
         IsSceneLoading = false;
     }
@@ -1103,7 +1165,7 @@ public sealed class SharedSession : MonoBehaviour, INetworkRunnerCallbacks
     {
         // 초기 씬 등록 완료 전 스폰과 이전 연결 및 중복 스폰 차단
         if (runner != this.runner || !HasNickname || !this.isRoomAccepted ||
-            !this.isInitialMenuSceneReady || IsSceneLoading ||
+            !this.isWaitRoomSceneReady || IsSceneLoading ||
             runner.TryGetPlayerObject(runner.LocalPlayer, out _))
         {
             return;
@@ -1172,7 +1234,7 @@ public sealed class SharedSession : MonoBehaviour, INetworkRunnerCallbacks
         // Scene 등록과 전환이 끝날 때까지 중복 입력 잠금
         IsSceneLoading = true;
 
-        // 최초 MainMenu 등록과 실제 게임 시작 전환 구분
+        // 최초 WaitRoom 등록과 실제 게임 시작 전환 구분
         if (this.roomState != null && this.roomState.Object.IsValid && this.roomState.IsStarting)
         {
             CurrentScreen = Screen.Loading;
@@ -1199,10 +1261,10 @@ public sealed class SharedSession : MonoBehaviour, INetworkRunnerCallbacks
         {
             CurrentScreen = Screen.Game;
         }
-        else if (SceneManager.GetSceneByPath(this.menuScenePath).isLoaded)
+        else if (SceneManager.GetSceneByPath(this.waitRoomScenePath).isLoaded)
         {
-            // 초기 씬 정리가 끝난 뒤에만 스폰한다. 입장 승인과 씬 완료의 도착 순서는 무관하다.
-            this.isInitialMenuSceneReady = true;
+            // 입장 승인과 WaitRoom 로드가 모두 완료된 참가자만 스폰
+            this.isWaitRoomSceneReady = true;
             if (this.isRoomAccepted)
             {
                 SpawnLocalPlayer(runner);

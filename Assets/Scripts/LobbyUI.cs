@@ -8,7 +8,7 @@ using UnityEngine;
 using UnityEngine.UI;
 
 /// <summary>
-/// 로비와 방 대기실의 이벤트 기반 uGUI 표시와 버튼 입력 전달
+/// 로비 방 목록 표시와 탐색 및 입장 요청 전달
 /// </summary>
 public sealed class LobbyUI : MonoBehaviour
 {
@@ -17,8 +17,6 @@ public sealed class LobbyUI : MonoBehaviour
     [SerializeField] private Canvas canvas;
     [SerializeField] private TMP_Text status;
     [SerializeField] private SceneFade sceneFade;
-
-    [SerializeField] private TMP_Text roomStatus;
 
     // 로비 화면과 탐색 입력
     [SerializeField] private GameObject lobbyPanel;
@@ -34,29 +32,6 @@ public sealed class LobbyUI : MonoBehaviour
     [SerializeField] private RoomListItem roomItemPrefab;
     private readonly List<RoomListItem> items = new List<RoomListItem>();
 
-    // 방 생성 팝업과 이름 입력 및 오류 표시
-    [SerializeField] private GameObject createPopup;
-    [SerializeField] private TMP_InputField roomName;
-    [SerializeField] private TMP_Text createError;
-    [SerializeField] private Button create;
-    [SerializeField] private Button cancelCreate;
-
-    // 방 대기실 정보와 플레이어 목록 표시
-    [SerializeField] private GameObject roomPanel;
-    [SerializeField] private TMP_Text roomTitle;
-    [SerializeField] private TMP_Text playerCount;
-    [SerializeField] private TMP_Text[] playerSlots;
-    private Image[] playerSlotBackgrounds;
-    private Color[] playerSlotDefaultColors;
-    private static readonly Color ReadySlotColor = new Color32(32, 59, 92, 255);
-    private static readonly Color NotReadySlotColor = new Color32(92, 44, 50, 255);
-
-    // 준비 상태와 게임 시작 및 퇴장 입력
-    [SerializeField] private TMP_Text readyLabel;
-    [SerializeField] private Button ready;
-    [SerializeField] private Button startGame;
-    [SerializeField] private Button leave;
-
     // 필수 참조 검증과 이벤트 구독 상태 및 반복 라벨 접근 캐시
     private bool isConfigured;
     private bool isSubscribed;
@@ -67,14 +42,11 @@ public sealed class LobbyUI : MonoBehaviour
     // 필수 UI 참조 검증
     private void Awake()
     {
-        // 화면 구성에 필요한 참조와 10개 슬롯 확인 후 누락 시 UI 동작 중단
+        // 로비 구성에 필요한 참조 누락 시 UI 동작 중단
         UnityEngine.Object[] required =
         {
-            this.canvas, this.status, this.roomStatus, this.sceneFade,
-            this.lobbyPanel, this.lobbyControls, this.back, this.refresh, this.openCreate,
-            this.emptyList, this.listContent, this.roomItemPrefab, this.createPopup,
-            this.roomName, this.createError, this.create, this.cancelCreate, this.roomPanel,
-            this.roomTitle, this.playerCount, this.readyLabel, this.ready, this.startGame, this.leave
+            this.canvas, this.status, this.sceneFade, this.lobbyPanel, this.lobbyControls,
+            this.back, this.refresh, this.openCreate, this.emptyList, this.listContent, this.roomItemPrefab
         };
 
         foreach (UnityEngine.Object reference in required)
@@ -85,41 +57,6 @@ public sealed class LobbyUI : MonoBehaviour
                 enabled = false;
                 return;
             }
-        }
-
-        if (this.playerSlots == null || this.playerSlots.Length != SharedSession.MaxPlayers)
-        {
-            Debug.LogError("LobbyUI의 플레이어 슬롯 10개 설정 필요", this);
-            enabled = false;
-            return;
-        }
-
-        foreach (TMP_Text slot in this.playerSlots)
-        {
-            if (slot == null)
-            {
-                Debug.LogError("LobbyUI의 플레이어 슬롯 텍스트 누락", this);
-                enabled = false;
-                return;
-            }
-        }
-
-        // 기존 슬롯의 부모 패널과 색상을 한 번만 보관하여 방장과 빈 슬롯에 재사용
-        this.playerSlotBackgrounds = new Image[this.playerSlots.Length];
-        this.playerSlotDefaultColors = new Color[this.playerSlots.Length];
-        for (int i = 0; i < this.playerSlots.Length; i++)
-        {
-            Transform panel = this.playerSlots[i].transform.parent;
-            Image background = panel != null ? panel.GetComponent<Image>() : null;
-            if (background == null)
-            {
-                Debug.LogError("LobbyUI의 플레이어 슬롯 배경 이미지 누락", this);
-                enabled = false;
-                return;
-            }
-
-            this.playerSlotBackgrounds[i] = background;
-            this.playerSlotDefaultColors[i] = background.color;
         }
 
         // 초기 비활성 Panel의 라벨도 포함하여 한 번만 검색
@@ -134,16 +71,8 @@ public sealed class LobbyUI : MonoBehaviour
             return;
         }
 
-        // Inspector 설정과 관계없이 실제 입력 단계에도 최대 길이 적용
-        this.roomName.characterLimit = OnlineNameRules.MaxRoomTitleLength;
-        WebGLNameInput.Attach(this.roomName);
-        this.roomTitle.richText = false;
+        // 등록 닉네임을 서식 없는 텍스트로 표시
         this.lobbyTitle.richText = false;
-
-        foreach (TMP_Text slot in this.playerSlots)
-        {
-            slot.richText = false;
-        }
 
         this.isConfigured = true;
     }
@@ -190,11 +119,6 @@ public sealed class LobbyUI : MonoBehaviour
         this.back.onClick.AddListener(OnBack);
         this.refresh.onClick.AddListener(OnRefresh);
         this.openCreate.onClick.AddListener(OpenCreate);
-        this.create.onClick.AddListener(OnCreate);
-        this.cancelCreate.onClick.AddListener(CloseCreate);
-        this.ready.onClick.AddListener(this.session.ToggleReady);
-        this.startGame.onClick.AddListener(this.session.StartMatch);
-        this.leave.onClick.AddListener(OnLeave);
 
         // 현재 데이터로 화면 초기화 후 재활성화 이전의 새로고침 대기 복원
         RenderSessions();
@@ -219,17 +143,12 @@ public sealed class LobbyUI : MonoBehaviour
         {
             this.session.Changed -= Render;
             this.session.SessionListChanged -= RenderSessions;
-            this.ready.onClick.RemoveListener(this.session.ToggleReady);
-            this.startGame.onClick.RemoveListener(this.session.StartMatch);
         }
 
         // 재활성화 시 클릭이 중복 처리되지 않도록 나머지 버튼 구독 해제
         this.back.onClick.RemoveListener(OnBack);
         this.refresh.onClick.RemoveListener(OnRefresh);
         this.openCreate.onClick.RemoveListener(OpenCreate);
-        this.create.onClick.RemoveListener(OnCreate);
-        this.cancelCreate.onClick.RemoveListener(CloseCreate);
-        this.leave.onClick.RemoveListener(OnLeave);
 
         // 중단된 대기의 실행 핸들까지 정리하여 다음 예약 허용
         if (this.refreshCooldown != null)
@@ -254,37 +173,15 @@ public sealed class LobbyUI : MonoBehaviour
         bool idle = !this.session.IsBusy && !this.session.IsSceneLoading;
         this.canvas.enabled = screen != SharedSession.Screen.Game;
         this.lobbyPanel.SetActive(screen == SharedSession.Screen.Lobby);
-        this.roomPanel.SetActive(screen == SharedSession.Screen.Room || screen == SharedSession.Screen.Loading);
 
-        // 로비를 벗어난 경우 이전 방 생성 모달 숨김
-        if (screen != SharedSession.Screen.Lobby)
-        {
-            this.createPopup.SetActive(false);
-        }
-
-        // 각 화면에 연결 상태와 현재 닉네임 표시
+        // 로비 연결 상태와 현재 닉네임 표시
         this.status.text = this.session.Status;
-        this.roomStatus.text = this.session.Status;
         this.lobbyTitle.text = this.session.Nickname;
-        this.lobbyControls.interactable = idle && !this.createPopup.activeSelf;
+        this.lobbyControls.interactable = idle;
         this.back.interactable = idle;
         this.openCreate.interactable = idle && this.session.Runner != null;
         this.refresh.interactable = idle && this.session.HasNickname && this.session.RefreshRemaining <= 0f;
         this.refreshLabel.text = this.session.Runner == null ? "재시도" : "새로고침";
-        this.create.interactable = idle && this.session.Runner != null;
-        this.cancelCreate.interactable = idle;
-        this.roomName.interactable = idle;
-        this.createError.text = this.session.RoomError;
-
-        // 퇴장과 시작 조건을 반영한 뒤 로컬 플레이어 권한에 맞춰 준비 버튼 갱신
-        this.leave.interactable = idle && screen == SharedSession.Screen.Room;
-        this.ready.interactable = false;
-        this.startGame.interactable = idle && this.session.RoomState != null && this.session.RoomState.CanStart;
-        // 로비 목록 갱신 중에는 숨겨진 대기실의 문자열과 슬롯 갱신 생략
-        if (this.roomPanel.activeSelf)
-        {
-            RenderPlayers();
-        }
 
         // 목록 수신 여부와 연결 상태에 따라 빈 목록 안내 선택
         if (!this.session.HasNickname)
@@ -296,78 +193,6 @@ public sealed class LobbyUI : MonoBehaviour
             this.emptyList.text = this.session.HasSessionList ? "참가 가능한 방이 없습니다." : (this.session.Runner == null &&
                 idle ? "로비 연결에 실패했습니다. 재시도를 눌러 주세요." : "방 목록을 불러오는 중...");
         }
-    }
-
-
-    // 최대 10개 고정 슬롯에 현재 활성 플레이어와 방장 및 준비 상태 표시
-    private void RenderPlayers()
-    {
-        // 퇴장한 플레이어 표시가 남지 않도록 고정 슬롯을 대기 상태로 초기화
-        for (int i = 0; i < this.playerSlots.Length; i++)
-        {
-            this.playerSlots[i].text = $"{i + 1:00}   참가 대기 중";
-            this.playerSlotBackgrounds[i].color = this.playerSlotDefaultColors[i];
-        }
-
-        NetworkRunner runner = this.session.Runner;
-        this.roomTitle.text = this.session.RoomTitle;
-        this.readyLabel.text = "준비";
-        int count = 0;
-
-        // 준비 상태와 같은 Shared Mode의 현재 방장 식별자를 표시에도 사용
-        PlayerRef master = runner != null && runner.IsRunning ? runner.GetMasterClient() : PlayerRef.None;
-
-        // 실제 활성 참가자만 순회하며 수신된 플레이어 데이터와 결합
-        if (runner != null && runner.IsRunning)
-        {
-            foreach (PlayerRef id in runner.ActivePlayers)
-            {
-                if (count >= this.playerSlots.Length)
-                {
-                    break;
-                }
-
-                // 자신의 닉네임은 즉시 표시하고 원격 정보 수신 전에는 임시 번호 대신 안내 표시
-                string displayName = id == runner.LocalPlayer ? this.session.Nickname : "닉네임을 불러오는 중...";
-                string hostBadge = id == master ? "   [방장]" : "";
-                string label = displayName + hostBadge;
-
-                if (this.session.Players.TryGetValue(id, out PlayerRoomState player) && player != null &&
-                    player.Object != null && player.Object.IsValid)
-                {
-                    string syncedNickname = player.Nickname.ToString();
-
-                    if (!string.IsNullOrWhiteSpace(syncedNickname))
-                    {
-                        displayName = syncedNickname;
-                    }
-
-                    label = displayName + hostBadge;
-
-                    // 방장과 미수신 데이터는 원래 색상 유지, 유효한 참가자 준비 상태만 색상으로 표시
-                    if (id != master)
-                    {
-                        this.playerSlotBackgrounds[count].color = player.IsReady ? ReadySlotColor : NotReadySlotColor;
-                    }
-
-                    // 자신의 슬롯에만 준비 버튼 상태와 소유 권한 반영
-                    if (id == runner.LocalPlayer)
-                    {
-                        this.readyLabel.text = id == master ? "준비" : (player.IsReady ? "준비 취소" : "준비");
-                        this.ready.interactable = id != master && !this.session.IsBusy &&
-                            !this.session.IsSceneLoading &&
-                            this.session.CurrentScreen == SharedSession.Screen.Room &&
-                            player.Object.HasStateAuthority;
-                    }
-                }
-
-                this.playerSlots[count].text = $"{count + 1:00}   {label}";
-                count++;
-            }
-        }
-
-        // 표시한 활성 참가자 수를 방 인원 안내에 전달
-        this.playerCount.text = $"{count} / {SharedSession.MaxPlayers}명";
     }
 
 
@@ -405,35 +230,11 @@ public sealed class LobbyUI : MonoBehaviour
     }
 
 
-    // 방 만들기 팝업 표시 및 입력 포커스 이동
-    private void OpenCreate()
+    // 방 만들기 버튼에서 즉시 새 방과 대기실 진입 요청
+    private async void OpenCreate()
     {
-        // 진행 중인 연결 작업이 있는 경우 모달 진입 차단
-        if (this.session.IsBusy)
-        {
-            return;
-        }
-
-        // 모달 표시로 로비 입력을 잠근 뒤 방 이름 입력에 포커스 전달
-        this.createPopup.SetActive(true);
-        Render();
-        this.roomName.Select();
-        this.roomName.ActivateInputField();
-    }
-
-
-    // 입력한 방 이름을 유지하며 팝업 닫기
-    private void CloseCreate()
-    {
-        // 방 생성 요청이 끝나기 전 모달 닫기 차단
-        if (this.session.IsBusy)
-        {
-            return;
-        }
-
-        // 입력값은 보존하고 모달을 숨긴 뒤 로비 버튼 상태 복원
-        this.createPopup.SetActive(false);
-        Render();
+        // 서버 세션 생성 성공 후 Fusion이 WaitRoom 씬 동기화
+        await RunAsync(this.session.CreateRoomAsync(this.sceneFade));
     }
 
 
@@ -445,27 +246,11 @@ public sealed class LobbyUI : MonoBehaviour
     }
 
 
-    // 방 생성 버튼의 비동기 입력 전달
-    private async void OnCreate()
-    {
-        // 입력 필드의 원본 이름을 세션 검증과 방 생성 작업에 전달
-        await RunAsync(this.session.CreateRoomAsync(this.roomName.text));
-    }
-
-
     // 방 참가 버튼의 비동기 입력 전달
     private async void OnJoin(string sessionName)
     {
         // 선택한 행의 내부 세션 식별자를 참가 요청에 전달
-        await RunAsync(this.session.JoinRoomAsync(sessionName));
-    }
-
-
-    // 방 퇴장 버튼의 비동기 입력 전달
-    private async void OnLeave()
-    {
-        // 퇴장 입력을 현재 방 종료와 로비 복귀 작업에 전달
-        await RunAsync(this.session.LeaveRoomAsync());
+        await RunAsync(this.session.JoinRoomAsync(sessionName, this.sceneFade));
     }
 
 
