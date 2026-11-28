@@ -16,8 +16,13 @@ public sealed class SharedSession : MonoBehaviour, INetworkRunnerCallbacks
     public const int MaxPlayers = 10;
     public const string RoomKind = "shape-5v5-v3";
     public const float RefreshInterval = 5f;
+    internal const string JoiningRoomStatus = "방에 접속하는 중…";
     private const ulong RoomNumberRange = 1_000_000_000_000UL;
     private const float WaitRoomLoadTimeout = 30f;
+    private const string LobbyLoading = "로비를 여는 중…";
+    private const string LobbyReturning = "로비로 돌아오는 중…";
+    private const string StartReturning = "시작 화면으로 돌아오는 중…";
+    private const string GameLoading = "게임을 준비하는 중…";
 
     // 화면 전환 단계
     public enum Screen
@@ -45,6 +50,7 @@ public sealed class SharedSession : MonoBehaviour, INetworkRunnerCallbacks
     // 현재 네트워크 연결과 방 전체 상태 참조
     private NetworkRunner runner;
     private RoomGameState roomState;
+    private SceneFade gameSceneFade;
 
     // 방 이동과 뒤로 가기에도 유지하는 앱 단위 닉네임 점유
     private NicknameReservation nicknameReservation;
@@ -276,6 +282,7 @@ public sealed class SharedSession : MonoBehaviour, INetworkRunnerCallbacks
             await StopRunnerAsync();
             NicknameError = "닉네임 연결이 끊겼습니다. 다시 연결해 주세요.";
             ReturnToStart(NicknameError);
+            CompleteGameFade();
         }
         catch (Exception exception)
         {
@@ -387,7 +394,7 @@ public sealed class SharedSession : MonoBehaviour, INetworkRunnerCallbacks
         {
             await StopRunnerAsync();
             await TransitionMenuAsync(sceneFade, this.startScenePath, Screen.Lobby, Screen.Start,
-                "온라인 플레이를 눌러 시작하세요.");
+                "온라인 플레이를 눌러 시작하세요.", StartReturning);
         }
         catch (Exception exception)
         {
@@ -412,7 +419,7 @@ public sealed class SharedSession : MonoBehaviour, INetworkRunnerCallbacks
         // 화면을 덮은 뒤 기존 방 Runner 종료와 로비 씬 로드 진행
         try
         {
-            await sceneFade.CoverAsync();
+            await sceneFade.CoverAsync(LobbyReturning);
 
             if (this.isDestroyed || CurrentScreen != Screen.Room || !HasNickname)
             {
@@ -667,7 +674,7 @@ public sealed class SharedSession : MonoBehaviour, INetworkRunnerCallbacks
     {
         // 닉네임 등록 완료 시 페이드 전환으로 로비를 표시
         await TransitionMenuAsync(sceneFade, this.menuScenePath, Screen.Start, Screen.Lobby,
-            "방 목록을 불러오는 중...");
+            "방 목록을 불러오는 중...", LobbyLoading);
 
         // 전환 도중 닉네임 점유가 끊겼다면 기존 복귀 흐름 유지
         if (!this.isDestroyed && HasNickname && CurrentScreen == Screen.Lobby)
@@ -679,7 +686,7 @@ public sealed class SharedSession : MonoBehaviour, INetworkRunnerCallbacks
 
     // 검은 화면으로 두 메뉴 씬 사이의 로드 구간 가리기
     private async Task TransitionMenuAsync(SceneFade sceneFade, string scenePath, Screen source, Screen destination,
-        string status)
+        string status, string loadingStatus)
     {
         // 씬 목록 누락 시 현재 화면에서 재시도 가능 상태 유지
         int sceneIndex = SceneUtility.GetBuildIndexByScenePath(scenePath);
@@ -692,7 +699,7 @@ public sealed class SharedSession : MonoBehaviour, INetworkRunnerCallbacks
         // 페이드 완료 후 대상 씬을 로드하고 전환 중 변경된 세션 상태 검사
         try
         {
-            await sceneFade.CoverAsync();
+            await sceneFade.CoverAsync(loadingStatus);
 
             // 닉네임 점유 상실 복구가 이미 시작된 경우 중복 씬 로드 차단
             if (this.isDestroyed || CurrentScreen != source || (destination == Screen.Lobby && !HasNickname))
@@ -833,7 +840,7 @@ public sealed class SharedSession : MonoBehaviour, INetworkRunnerCallbacks
         // 진행 상태를 표시하고 오래된 목록 콜백의 화면 복원 차단
         RoomError = "";
         this.isJoiningLobby = false;
-        Status = create ? "방을 만드는 중..." : "방에 참가하는 중...";
+        Status = create ? "방을 만드는 중..." : JoiningRoomStatus;
         NotifyChanged();
         string creationId = create ? Guid.NewGuid().ToString("N") : null;
         bool duplicateTitle = false;
@@ -853,7 +860,7 @@ public sealed class SharedSession : MonoBehaviour, INetworkRunnerCallbacks
             }
 
             // Fusion이 씬을 교체하는 구간의 첫 프레임부터 화면 가리기
-            await sceneFade.CoverAsync();
+            await sceneFade.CoverAsync(create ? "방을 만드는 중…" : JoiningRoomStatus);
 
             if (this.isDestroyed || CurrentScreen != Screen.Lobby || !HasNickname)
             {
@@ -1229,6 +1236,40 @@ public sealed class SharedSession : MonoBehaviour, INetworkRunnerCallbacks
             ReturnToStart($"연결이 종료되었습니다. 다시 연결해 주세요. ({shutdownReason})");
             NotifyChanged();
         }
+
+        // 게임 씬 로드 실패로 종료된 경우에도 유지된 오버레이 정리
+        CompleteGameFade();
+    }
+
+
+    // 현재 대기실에서 게임 씬 전환에 사용할 오버레이 연결
+    public void SetGameSceneFade(SceneFade sceneFade)
+    {
+        // WaitRoom 씬이 제공한 연출을 Fusion 씬 콜백에서 사용
+        this.gameSceneFade = sceneFade;
+    }
+
+
+    // 게임 씬 완료 또는 연결 종료 시 전환 오버레이 해제
+    private async void CompleteGameFade()
+    {
+        // 완료 통지가 겹쳐도 같은 오버레이는 한 번만 해제
+        SceneFade sceneFade = this.gameSceneFade;
+        this.gameSceneFade = null;
+
+        if (sceneFade == null)
+        {
+            return;
+        }
+
+        try
+        {
+            await sceneFade.RevealAsync();
+        }
+        catch (Exception exception)
+        {
+            Debug.LogException(exception, this);
+        }
     }
 
 
@@ -1245,10 +1286,16 @@ public sealed class SharedSession : MonoBehaviour, INetworkRunnerCallbacks
         IsSceneLoading = true;
 
         // 최초 WaitRoom 등록과 실제 게임 시작 전환 구분
-        if (this.roomState != null && this.roomState.Object.IsValid && this.roomState.IsStarting)
+        if (this.isWaitRoomSceneReady && (CurrentScreen == Screen.Room || CurrentScreen == Screen.Loading))
         {
             CurrentScreen = Screen.Loading;
             Status = "게임을 시작하는 중...";
+
+            // 참가자마다 자기 대기실 오버레이를 게임 씬 로드 동안 유지
+            if (this.gameSceneFade != null)
+            {
+                _ = this.gameSceneFade.CoverAsync(GameLoading);
+            }
         }
 
         NotifyChanged();
@@ -1270,6 +1317,7 @@ public sealed class SharedSession : MonoBehaviour, INetworkRunnerCallbacks
         if (SceneManager.GetSceneByPath(this.gameScenePath).isLoaded)
         {
             CurrentScreen = Screen.Game;
+            CompleteGameFade();
         }
         else if (SceneManager.GetSceneByPath(this.waitRoomScenePath).isLoaded)
         {

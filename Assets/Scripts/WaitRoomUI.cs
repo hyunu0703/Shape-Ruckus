@@ -13,6 +13,7 @@ public sealed class WaitRoomUI : MonoBehaviour
     // 활성 세션과 방 상태 안내
     private SharedSession session;
     [SerializeField] private TMP_Text roomStatus;
+    [SerializeField] private TMP_Text incomingPlayerStatus;
     [SerializeField] private SceneFade sceneFade;
 
     // 대기실 패널의 토글 버튼과 페이드 상태
@@ -47,6 +48,7 @@ public sealed class WaitRoomUI : MonoBehaviour
     {
         // 필수 씬 참조 누락 시 입력과 화면 갱신 중단
         if (this.roomPanelGroup == null || this.toggleRoomPanel == null || this.roomStatus == null ||
+            this.incomingPlayerStatus == null ||
             this.sceneFade == null || this.roomTitle == null ||
             this.playerCount == null || this.readyLabel == null || this.ready == null ||
             this.startGame == null || this.leave == null)
@@ -101,6 +103,10 @@ public sealed class WaitRoomUI : MonoBehaviour
 
         // 첫 진입 시 패널을 숨기고 독립된 토글 버튼만 표시
         ApplyPanelVisibility(false);
+
+        // 접속 대기 중인 원격 참가자가 생기기 전에는 안내 숨김
+        this.incomingPlayerStatus.text = SharedSession.JoiningRoomStatus;
+        this.incomingPlayerStatus.gameObject.SetActive(false);
     }
 
 
@@ -118,6 +124,8 @@ public sealed class WaitRoomUI : MonoBehaviour
             return;
         }
 
+        // 방장과 참가자 모두 Fusion 씬 이동 때 현재 오버레이 사용
+        this.session.SetGameSceneFade(this.sceneFade);
         Subscribe();
     }
 
@@ -274,6 +282,7 @@ public sealed class WaitRoomUI : MonoBehaviour
         this.roomTitle.text = this.session.RoomTitle;
         this.readyLabel.text = "준비";
         int count = 0;
+        bool hasConnectingPlayer = false;
 
         // 준비 상태와 같은 Shared Mode의 현재 방장 식별자를 표시에도 사용
         PlayerRef master = runner != null && runner.IsRunning ? runner.GetMasterClient() : PlayerRef.None;
@@ -289,7 +298,9 @@ public sealed class WaitRoomUI : MonoBehaviour
                 }
 
                 // 자신의 닉네임은 즉시 표시하고 원격 정보 수신 전에는 임시 번호 대신 안내 표시
-                string displayName = id == runner.LocalPlayer ? this.session.Nickname : "닉네임을 불러오는 중...";
+                bool isLocalPlayer = id == runner.LocalPlayer;
+                bool hasSyncedNickname = false;
+                string displayName = isLocalPlayer ? this.session.Nickname : SharedSession.JoiningRoomStatus;
                 string hostBadge = id == master ? "   [방장]" : "";
                 string label = displayName + hostBadge;
 
@@ -301,6 +312,7 @@ public sealed class WaitRoomUI : MonoBehaviour
                     if (!string.IsNullOrWhiteSpace(syncedNickname))
                     {
                         displayName = syncedNickname;
+                        hasSyncedNickname = true;
                     }
 
                     label = displayName + hostBadge;
@@ -312,7 +324,7 @@ public sealed class WaitRoomUI : MonoBehaviour
                     }
 
                     // 자신의 슬롯에만 준비 버튼 상태와 소유 권한 반영
-                    if (id == runner.LocalPlayer)
+                    if (isLocalPlayer)
                     {
                         this.readyLabel.text = id == master ? "준비" : (player.IsReady ? "준비 취소" : "준비");
                         this.ready.interactable = id != master && !this.session.IsBusy &&
@@ -322,6 +334,8 @@ public sealed class WaitRoomUI : MonoBehaviour
                     }
                 }
 
+                // 다른 참가자의 닉네임이 동기화되기 전까지만 접속 안내 유지
+                hasConnectingPlayer |= !isLocalPlayer && !hasSyncedNickname;
                 this.playerSlots[count].text = $"{count + 1:00}   {label}";
                 count++;
             }
@@ -329,6 +343,8 @@ public sealed class WaitRoomUI : MonoBehaviour
 
         // 표시한 활성 참가자 수를 방 인원 안내에 전달
         this.playerCount.text = $"{count} / {SharedSession.MaxPlayers}명";
+        this.incomingPlayerStatus.gameObject.SetActive(
+            hasConnectingPlayer && this.session.CurrentScreen == SharedSession.Screen.Room);
     }
 
 
