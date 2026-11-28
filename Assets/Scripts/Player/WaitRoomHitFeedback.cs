@@ -29,8 +29,10 @@ public sealed class WaitRoomHitFeedback : MonoBehaviour
     private AudioSource audioSource;
     private Vector3 impactPosition;
     private Vector3 squash;
-    private double startedAt;
-    private bool playing;
+    private double impactStartedAt;
+    private double bodyStartedAt;
+    private bool playingImpact;
+    private bool playingBody;
 
 
     // 반복 명중에 사용할 표시 객체와 소리 재생기 준비
@@ -64,13 +66,14 @@ public sealed class WaitRoomHitFeedback : MonoBehaviour
     }
 
 
-    // 상태 권한에서 복제한 명중 이벤트 구독
+    // 즉시 명중 표시와 확정된 몸체 반응 구독
     private void OnEnable()
     {
         // 초기화에 성공한 표시만 이벤트 수신
         if (this.body != null)
         {
-            this.health.Hit += PlayHit;
+            this.health.Impact += PlayImpact;
+            this.health.Hit += StartBodyReaction;
         }
     }
 
@@ -81,23 +84,22 @@ public sealed class WaitRoomHitFeedback : MonoBehaviour
         // 연출 도중 중단되더라도 원본 몸체의 표시 복구
         if (this.body != null)
         {
-            this.health.Hit -= PlayHit;
-            StopFeedback();
+            this.health.Impact -= PlayImpact;
+            this.health.Hit -= StartBodyReaction;
+            StopImpact();
+            StopBodyReaction();
             this.audioSource.Stop();
         }
     }
 
 
-    // 명중 지점에서 섬광과 파편 및 몸체 변형 시작
-    private void PlayHit(int damage, Vector2 hitOffset, Vector2 direction)
+    // 명중 지점에서 섬광과 파편 및 소리 재생
+    private void PlayImpact(Vector2 hitOffset, Vector2 direction)
     {
         // 화면에 보이는 대상 좌표에 명중 오프셋을 더해 연출 위치 복원
         this.impactPosition = transform.position + (Vector3)hitOffset;
-        this.startedAt = Time.timeAsDouble;
-        this.playing = true;
-        this.squash = Mathf.Abs(direction.x) >= Mathf.Abs(direction.y)
-            ? new Vector3(0.82f, 1.09f, 1f)
-            : new Vector3(1.09f, 0.82f, 1f);
+        this.impactStartedAt = Time.timeAsDouble;
+        this.playingImpact = true;
 
         // 진행 방향 부근으로 각도와 속도가 다른 파편 네 개 분산
         for (int index = 0; index < this.sparks.Length; index++)
@@ -112,29 +114,77 @@ public sealed class WaitRoomHitFeedback : MonoBehaviour
     }
 
 
+    // 확정된 명중 방향으로 몸체 반응 시작
+    private void StartBodyReaction(int damage, Vector2 hitOffset, Vector2 direction)
+    {
+        // 탄환 진행축에 맞춰 복제 몸체가 눌리는 방향 선택
+        this.squash = Mathf.Abs(direction.x) >= Mathf.Abs(direction.y)
+            ? new Vector3(0.82f, 1.09f, 1f)
+            : new Vector3(1.09f, 0.82f, 1f);
+        this.bodyStartedAt = Time.timeAsDouble;
+        this.playingBody = true;
+    }
+
+
     // 명중 후 짧은 시간 동안 화면 연출 진행
     private void LateUpdate()
     {
         // 재생 요청이 없으면 표시 갱신 생략
-        if (!this.playing)
+        if (!this.playingImpact && !this.playingBody)
         {
             return;
         }
 
-        float elapsed = (float)(Time.timeAsDouble - this.startedAt);
-
-        if (!this.health.IsInWaitRoom || elapsed >= SparkDuration)
+        if (!this.health.IsInWaitRoom)
         {
-            StopFeedback();
+            StopImpact();
+            StopBodyReaction();
+            return;
+        }
+
+        // 충돌 표시와 확정 연출의 시작 시각을 각각 사용
+        double now = Time.timeAsDouble;
+
+        if (this.playingBody)
+        {
+            UpdateBodyReaction((float)(now - this.bodyStartedAt));
+        }
+
+        if (this.playingImpact)
+        {
+            UpdateImpact((float)(now - this.impactStartedAt));
+        }
+    }
+
+
+    // 일정 시간이 지나면 몸체만 원상 복구
+    private void UpdateBodyReaction(float elapsed)
+    {
+        // 피격 모션 종료 시 원본 몸체 표시 복구
+        if (elapsed >= BodyDuration)
+        {
+            StopBodyReaction();
             return;
         }
 
         // 몸체 복제만 눌렀다가 복원하고 원본 피격 범위 유지
         float bodyProgress = Mathf.Clamp01(elapsed / BodyDuration);
-        bool showBody = bodyProgress < 1f && this.appearance.enabled;
+        bool showBody = this.appearance.enabled;
         this.appearance.forceRenderingOff = showBody;
         this.body.enabled = showBody;
         this.body.transform.localScale = Vector3.Lerp(this.squash, Vector3.one, Mathf.SmoothStep(0f, 1f, bodyProgress));
+    }
+
+
+    // 충돌 지점의 섬광과 파편만 갱신
+    private void UpdateImpact(float elapsed)
+    {
+        // 연출 시간이 끝나면 명중 표시 객체만 숨김
+        if (elapsed >= SparkDuration)
+        {
+            StopImpact();
+            return;
+        }
 
         // 흰색 섬광이 줄어드는 동안 따뜻한 색 파편을 바깥으로 이동
         float flashProgress = Mathf.Clamp01(elapsed / FlashDuration);
@@ -161,13 +211,21 @@ public sealed class WaitRoomHitFeedback : MonoBehaviour
     }
 
 
-    // 재생 종료 후 원본 몸체만 표시
-    private void StopFeedback()
+    // 몸체 반응 종료 후 원본 표시
+    private void StopBodyReaction()
     {
-        // 다음 피격까지 모든 임시 표시 숨김
-        this.playing = false;
+        // 원본 스프라이트 표시를 복구하고 변형 복제 숨김
+        this.playingBody = false;
         this.appearance.forceRenderingOff = false;
         this.body.enabled = false;
+    }
+
+
+    // 명중 연출 종료 후 섬광과 파편 숨김
+    private void StopImpact()
+    {
+        // 다음 명중까지 충돌 표시 객체 재생 중단
+        this.playingImpact = false;
         this.flash.enabled = false;
 
         foreach (SpriteRenderer spark in this.sparks)

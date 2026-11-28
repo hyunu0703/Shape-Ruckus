@@ -28,6 +28,9 @@ public sealed class WaitRoomPlayerHealth : NetworkBehaviour
     // 실제 피해량과 대상 기준 명중 위치 및 탄환 방향 통지
     public event Action<int, Vector2, Vector2> Hit;
 
+    // 확정된 피해와 독립적으로 재생할 명중 위치와 방향 통지
+    public event Action<Vector2, Vector2> Impact;
+
     public bool IsInWaitRoom => Object != null && Object.IsValid && this.session != null &&
         this.session.CurrentScreen == SharedSession.Screen.Room;
     public float HealthFraction => Mathf.Clamp01((float)CurrentHealth / this.maxHealth);
@@ -91,8 +94,19 @@ public sealed class WaitRoomPlayerHealth : NetworkBehaviour
     }
 
 
+    // 발사자 화면에서 충돌한 순간에 명중 연출 표시
+    public void PreviewImpact(Vector2 hitOffset, Vector2 direction)
+    {
+        // 피격 확인을 기다리지 않고 섬광과 파편 및 소리만 요청
+        if (IsInWaitRoom)
+        {
+            Impact?.Invoke(hitOffset, direction);
+        }
+    }
+
+
     // 피격 결과를 현재 체력에 반영
-    public void ApplyDamage(int damage, Vector2 hitOffset, Vector2 direction)
+    public void ApplyDamage(int damage, Vector2 hitOffset, Vector2 direction, PlayerRef attacker)
     {
         // 대기실에 있는 대상의 상태 소유자만 체력 변경
         if (!IsInWaitRoom || !Object.HasStateAuthority || damage <= 0)
@@ -109,18 +123,27 @@ public sealed class WaitRoomPlayerHealth : NetworkBehaviour
         // 체력은 네트워크 속성으로 복제하고 명중 정보는 화면 연출로 전달
         int appliedDamage = Mathf.Min(CurrentHealth, damage);
         CurrentHealth -= appliedDamage;
-        RPC_ShowHit(appliedDamage, hitOffset, direction);
+        RPC_ShowHit(appliedDamage, hitOffset, direction, attacker);
     }
 
 
     // 피해 이벤트를 모든 관전자 화면에 전달
     [Rpc(RpcSources.StateAuthority, RpcTargets.All, TickAligned = false)]
-    private void RPC_ShowHit(int damage, Vector2 hitOffset, Vector2 direction)
+    private void RPC_ShowHit(int damage, Vector2 hitOffset, Vector2 direction, PlayerRef attacker)
     {
         // 방을 떠난 클라이언트의 표시 갱신 제외
-        if (IsInWaitRoom)
+        if (!IsInWaitRoom)
         {
-            Hit?.Invoke(damage, hitOffset, direction);
+            return;
+        }
+
+        // 피해 숫자와 몸체 반응은 항상 확정 결과로 표시
+        Hit?.Invoke(damage, hitOffset, direction);
+
+        // 충돌을 이미 표시한 발사자에게 같은 섬광과 파편 및 소리 재생 생략
+        if (Runner.LocalPlayer != attacker)
+        {
+            Impact?.Invoke(hitOffset, direction);
         }
     }
 }
