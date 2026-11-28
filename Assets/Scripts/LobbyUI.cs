@@ -8,26 +8,16 @@ using UnityEngine;
 using UnityEngine.UI;
 
 /// <summary>
-/// 시작 화면과 로비 및 방 대기실의 이벤트 기반 uGUI 표시와 버튼 입력 전달
+/// 로비와 방 대기실의 이벤트 기반 uGUI 표시와 버튼 입력 전달
 /// </summary>
 public sealed class LobbyUI : MonoBehaviour
 {
     // 네트워크 상태와 공통 화면 표시
-    [SerializeField] private SharedSession session;
+    private SharedSession session;
     [SerializeField] private Canvas canvas;
     [SerializeField] private TMP_Text status;
 
-    // 시작 화면과 접속 및 종료 입력
-    [SerializeField] private GameObject startPanel;
-    [SerializeField] private Button online;
-    [SerializeField] private Button quit;
-
-    // 최초 온라인 진입의 닉네임 입력과 중복 오류 표시
-    [SerializeField] private GameObject nicknamePopup;
-    [SerializeField] private TMP_InputField nickname;
-    [SerializeField] private TMP_Text nicknameError;
-    [SerializeField] private Button confirmNickname;
-    [SerializeField] private Button cancelNickname;
+    [SerializeField] private TMP_Text roomStatus;
 
     // 로비 화면과 탐색 입력
     [SerializeField] private GameObject lobbyPanel;
@@ -69,7 +59,6 @@ public sealed class LobbyUI : MonoBehaviour
     // 필수 참조 검증과 이벤트 구독 상태 및 반복 라벨 접근 캐시
     private bool isConfigured;
     private bool isSubscribed;
-    private TMP_Text onlineLabel;
     private TMP_Text refreshLabel;
     private TMP_Text lobbyTitle;
 
@@ -80,12 +69,11 @@ public sealed class LobbyUI : MonoBehaviour
         // 화면 구성에 필요한 참조와 10개 슬롯 확인 후 누락 시 UI 동작 중단
         UnityEngine.Object[] required =
         {
-            this.session, this.canvas, this.status, this.startPanel, this.online, this.quit,
+            this.canvas, this.status, this.roomStatus,
             this.lobbyPanel, this.lobbyControls, this.back, this.refresh, this.openCreate,
             this.emptyList, this.listContent, this.roomItemPrefab, this.createPopup,
             this.roomName, this.createError, this.create, this.cancelCreate, this.roomPanel,
-            this.roomTitle, this.playerCount, this.readyLabel, this.ready, this.startGame, this.leave,
-            this.nicknamePopup, this.nickname, this.nicknameError, this.confirmNickname, this.cancelNickname
+            this.roomTitle, this.playerCount, this.readyLabel, this.ready, this.startGame, this.leave
         };
 
         foreach (UnityEngine.Object reference in required)
@@ -134,12 +122,11 @@ public sealed class LobbyUI : MonoBehaviour
         }
 
         // 초기 비활성 Panel의 라벨도 포함하여 한 번만 검색
-        this.onlineLabel = this.online.GetComponentInChildren<TMP_Text>(true);
         this.refreshLabel = this.refresh.GetComponentInChildren<TMP_Text>(true);
         Transform titleTransform = this.lobbyPanel.transform.Find("LobbyTitle");
         this.lobbyTitle = titleTransform != null ? titleTransform.GetComponent<TMP_Text>() : null;
 
-        if (this.onlineLabel == null || this.refreshLabel == null || this.lobbyTitle == null)
+        if (this.refreshLabel == null || this.lobbyTitle == null)
         {
             Debug.LogError("LobbyUI의 버튼 라벨 또는 로비 제목 누락", this);
             enabled = false;
@@ -147,9 +134,7 @@ public sealed class LobbyUI : MonoBehaviour
         }
 
         // Inspector 설정과 관계없이 실제 입력 단계에도 최대 길이 적용
-        this.nickname.characterLimit = OnlineNameRules.MaxNicknameLength;
         this.roomName.characterLimit = OnlineNameRules.MaxRoomTitleLength;
-        WebGLNameInput.Attach(this.nickname);
         WebGLNameInput.Attach(this.roomName);
         this.roomTitle.richText = false;
         this.lobbyTitle.richText = false;
@@ -163,8 +148,33 @@ public sealed class LobbyUI : MonoBehaviour
     }
 
 
-    // 화면 활성 기간의 네트워크 및 버튼 이벤트 구독
+    // 세션 초기화가 끝난 뒤 로비 화면과 이벤트 연결
+    private void Start()
+    {
+        // 시작 씬에서 유지된 세션 또는 MainMenu에서 직접 시작한 세션 사용
+        this.session = SharedSession.Instance;
+
+        if (this.session == null || !this.session.enabled)
+        {
+            Debug.LogError("MainMenu 씬의 활성 SharedSession 누락", this);
+            enabled = false;
+            return;
+        }
+
+        Subscribe();
+    }
+
+
+    // 초기화된 UI가 다시 활성화될 때 이벤트 복원
     private void OnEnable()
+    {
+        // 첫 활성화에서는 Start의 세션 초기화 이후 구독
+        Subscribe();
+    }
+
+
+    // 화면 활성 기간의 네트워크 및 버튼 이벤트 구독
+    private void Subscribe()
     {
         // 필수 참조 검증 실패와 중복 구독 및 세션 참조 소멸 시 연결 생략
         if (!this.isConfigured || this.isSubscribed || this.session == null)
@@ -176,12 +186,6 @@ public sealed class LobbyUI : MonoBehaviour
         this.isSubscribed = true;
         this.session.Changed += Render;
         this.session.SessionListChanged += RenderSessions;
-        this.online.onClick.AddListener(OnOnline);
-        this.quit.onClick.AddListener(OnQuit);
-        this.confirmNickname.onClick.AddListener(OnConfirmNickname);
-        this.cancelNickname.onClick.AddListener(CloseNickname);
-        this.nickname.onSubmit.AddListener(OnSubmitNickname);
-        this.nickname.onValidateInput += ValidateNicknameCharacter;
         this.back.onClick.AddListener(OnBack);
         this.refresh.onClick.AddListener(OnRefresh);
         this.openCreate.onClick.AddListener(OpenCreate);
@@ -219,12 +223,6 @@ public sealed class LobbyUI : MonoBehaviour
         }
 
         // 재활성화 시 클릭이 중복 처리되지 않도록 나머지 버튼 구독 해제
-        this.online.onClick.RemoveListener(OnOnline);
-        this.quit.onClick.RemoveListener(OnQuit);
-        this.confirmNickname.onClick.RemoveListener(OnConfirmNickname);
-        this.cancelNickname.onClick.RemoveListener(CloseNickname);
-        this.nickname.onSubmit.RemoveListener(OnSubmitNickname);
-        this.nickname.onValidateInput -= ValidateNicknameCharacter;
         this.back.onClick.RemoveListener(OnBack);
         this.refresh.onClick.RemoveListener(OnRefresh);
         this.openCreate.onClick.RemoveListener(OpenCreate);
@@ -254,7 +252,6 @@ public sealed class LobbyUI : MonoBehaviour
         SharedSession.Screen screen = this.session.CurrentScreen;
         bool idle = !this.session.IsBusy && !this.session.IsSceneLoading;
         this.canvas.enabled = screen != SharedSession.Screen.Game;
-        this.startPanel.SetActive(screen == SharedSession.Screen.Start);
         this.lobbyPanel.SetActive(screen == SharedSession.Screen.Lobby);
         this.roomPanel.SetActive(screen == SharedSession.Screen.Room || screen == SharedSession.Screen.Loading);
 
@@ -264,28 +261,14 @@ public sealed class LobbyUI : MonoBehaviour
             this.createPopup.SetActive(false);
         }
 
-        // 등록 완료와 시작 화면 이탈 시 닉네임 모달 닫기
-        if (screen != SharedSession.Screen.Start || this.session.HasNickname)
-        {
-            this.nicknamePopup.SetActive(false);
-        }
-
-        this.nickname.interactable = idle && string.IsNullOrEmpty(this.session.Nickname);
-        this.confirmNickname.interactable = idle;
-        this.cancelNickname.interactable = idle;
-        this.nicknameError.text = this.session.NicknameError;
-
-        // 연결 메시지와 복구 버튼을 갱신하고 모달 뒤쪽 입력 차단
+        // 각 화면에 연결 상태와 현재 닉네임 표시
         this.status.text = this.session.Status;
+        this.roomStatus.text = this.session.Status;
         this.lobbyTitle.text = this.session.Nickname;
-        this.online.interactable = idle && !this.nicknamePopup.activeSelf;
-        this.quit.interactable = idle && !this.nicknamePopup.activeSelf;
-        this.onlineLabel.text = this.session.Runner == null &&
-            this.session.Status.Contains("종료") ? "다시 연결" : "온라인 플레이";
         this.lobbyControls.interactable = idle && !this.createPopup.activeSelf;
         this.back.interactable = idle;
         this.openCreate.interactable = idle && this.session.Runner != null;
-        this.refresh.interactable = idle && this.session.RefreshRemaining <= 0f;
+        this.refresh.interactable = idle && this.session.HasNickname && this.session.RefreshRemaining <= 0f;
         this.refreshLabel.text = this.session.Runner == null ? "재시도" : "새로고침";
         this.create.interactable = idle && this.session.Runner != null;
         this.cancelCreate.interactable = idle;
@@ -303,8 +286,15 @@ public sealed class LobbyUI : MonoBehaviour
         }
 
         // 목록 수신 여부와 연결 상태에 따라 빈 목록 안내 선택
-        this.emptyList.text = this.session.HasSessionList ? "참가 가능한 방이 없습니다." : (this.session.Runner == null &&
-            idle ? "로비 연결에 실패했습니다. 재시도를 눌러 주세요." : "방 목록을 불러오는 중...");
+        if (!this.session.HasNickname)
+        {
+            this.emptyList.text = "뒤로 가기를 눌러 닉네임을 등록해 주세요.";
+        }
+        else
+        {
+            this.emptyList.text = this.session.HasSessionList ? "참가 가능한 방이 없습니다." : (this.session.Runner == null &&
+                idle ? "로비 연결에 실패했습니다. 재시도를 눌러 주세요." : "방 목록을 불러오는 중...");
+        }
     }
 
 
@@ -443,73 +433,6 @@ public sealed class LobbyUI : MonoBehaviour
         // 입력값은 보존하고 모달을 숨긴 뒤 로비 버튼 상태 복원
         this.createPopup.SetActive(false);
         Render();
-    }
-
-
-    // 온라인 버튼의 비동기 입력 전달
-    private async void OnOnline()
-    {
-        // 확정 닉네임이 있으면 재사용하고 최초 온라인 진입 시 입력 모달 표시
-        if (this.session.HasNickname)
-        {
-            await RunAsync(this.session.ConnectAsync());
-            return;
-        }
-
-        this.nicknamePopup.SetActive(true);
-        this.nickname.text = this.session.Nickname;
-        Render();
-        this.nickname.Select();
-        this.nickname.ActivateInputField();
-    }
-
-
-    // 조합 중 한글 자모는 유지하고 금지된 닉네임 문자 입력 차단
-    private char ValidateNicknameCharacter(string text, int index, char character)
-    {
-        // 붙여넣기와 키보드 입력에 동일한 문자 허용 규칙 적용
-        return OnlineNameRules.IsNicknameCharacter(character) ? character : '\0';
-    }
-
-
-    // 닉네임 선점과 로비 연결 요청 전달
-    private async void OnConfirmNickname()
-    {
-        // 중복 버튼과 Enter 요청은 세션의 작업 잠금에서 차단
-        await RunAsync(this.session.RegisterNicknameAsync(this.nickname.text));
-    }
-
-
-    // 키보드 제출을 확인 버튼과 동일한 등록 흐름에 연결
-    private void OnSubmitNickname(string input)
-    {
-        // 모달이 열려 있고 입력 가능한 동안에만 Enter 제출 허용
-        if (this.nicknamePopup.activeSelf && !this.session.IsBusy)
-        {
-            OnConfirmNickname();
-        }
-    }
-
-
-    // 등록 요청 전 닉네임 입력 취소
-    private void CloseNickname()
-    {
-        // 선점 진행 중 모달 취소로 인한 숨은 등록 방지
-        if (this.session.IsBusy)
-        {
-            return;
-        }
-
-        this.nicknamePopup.SetActive(false);
-        Render();
-    }
-
-
-    // 종료 버튼의 비동기 입력 전달
-    private async void OnQuit()
-    {
-        // 종료 버튼 요청을 연결 정리와 앱 종료 처리로 전달
-        await RunAsync(this.session.QuitAsync());
     }
 
 

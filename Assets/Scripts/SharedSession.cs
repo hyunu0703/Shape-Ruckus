@@ -29,6 +29,7 @@ public sealed class SharedSession : MonoBehaviour, INetworkRunnerCallbacks
 
     // 플레이어 생성과 네트워크 Scene 경로 설정
     [SerializeField] private PlayerRoomState playerPrefab;
+    [SerializeField] private string startScenePath = "Assets/Scenes/Start.unity";
     [SerializeField] private string menuScenePath = "Assets/Scenes/MainMenu.unity";
     [SerializeField] private string gameScenePath = "Assets/Scenes/GameTest.unity";
 
@@ -93,6 +94,14 @@ public sealed class SharedSession : MonoBehaviour, INetworkRunnerCallbacks
 
         // 연결 관리 객체를 Scene 전환에 유지하고 인원별 분류 버퍼 초기화
         Instance = this;
+
+        // MainMenu를 직접 실행할 때도 로비를 첫 화면으로 표시
+        if (gameObject.scene.path == this.menuScenePath)
+        {
+            CurrentScreen = Screen.Lobby;
+            Status = "온라인 플레이를 시작하려면 닉네임을 등록해 주세요.";
+        }
+
         DontDestroyOnLoad(gameObject);
 
         for (int i = 0; i <= MaxPlayers; i++)
@@ -158,7 +167,7 @@ public sealed class SharedSession : MonoBehaviour, INetworkRunnerCallbacks
         // 로비 접속 실패는 복구 처리로 전달하고 완료 여부와 관계없이 입력 잠금 해제
         try
         {
-            await JoinLobbyAsync();
+            await OpenLobbyAsync();
         }
         catch (Exception exception)
         {
@@ -223,7 +232,7 @@ public sealed class SharedSession : MonoBehaviour, INetworkRunnerCallbacks
             // 확정 닉네임을 방 이동과 Scene 전환에 유지
             Nickname = nickname;
             reservation.Lost += OnNicknameLost;
-            await JoinLobbyAsync();
+            await OpenLobbyAsync();
         }
         catch (Exception exception)
         {
@@ -262,9 +271,8 @@ public sealed class SharedSession : MonoBehaviour, INetworkRunnerCallbacks
         try
         {
             await StopRunnerAsync();
-            CurrentScreen = Screen.Start;
             NicknameError = "닉네임 연결이 끊겼습니다. 다시 연결해 주세요.";
-            Status = NicknameError;
+            ReturnToStart(NicknameError);
         }
         catch (Exception exception)
         {
@@ -281,7 +289,7 @@ public sealed class SharedSession : MonoBehaviour, INetworkRunnerCallbacks
     public async Task RefreshAsync()
     {
         // 5초 제한과 로비 작업 잠금을 함께 검사
-        if (RefreshRemaining > 0f || !BeginOperation(Screen.Lobby))
+        if (!HasNickname || RefreshRemaining > 0f || !BeginOperation(Screen.Lobby))
         {
             return;
         }
@@ -374,9 +382,7 @@ public sealed class SharedSession : MonoBehaviour, INetworkRunnerCallbacks
         try
         {
             await StopRunnerAsync();
-            CurrentScreen = Screen.Start;
-            Status = "온라인 플레이를 눌러 시작하세요.";
-            RoomError = "";
+            ReturnToStart("온라인 플레이를 눌러 시작하세요.");
         }
         catch (Exception exception)
         {
@@ -419,8 +425,7 @@ public sealed class SharedSession : MonoBehaviour, INetworkRunnerCallbacks
     // 빌드 환경 종료 전 네트워크 연결 정리
     public async Task QuitAsync()
     {
-#if !UNITY_EDITOR
-        // 빌드 환경에서 진행 중인 작업과 종료 요청의 충돌 차단
+        // 진행 중인 작업과 종료 요청의 충돌 차단
         if (this.isBusy)
         {
             return;
@@ -443,9 +448,11 @@ public sealed class SharedSession : MonoBehaviour, INetworkRunnerCallbacks
             Debug.LogException(exception, this);
         }
 
-        Application.Quit();
+        // 에디터에서는 플레이 모드를 종료하고 빌드에서는 앱 종료 요청
+#if UNITY_EDITOR
+        UnityEditor.EditorApplication.isPlaying = false;
 #else
-        await Task.CompletedTask;
+        Application.Quit();
 #endif
     }
 
@@ -646,6 +653,39 @@ public sealed class SharedSession : MonoBehaviour, INetworkRunnerCallbacks
     }
 
 
+    // 등록을 마친 닉네임으로 MainMenu 씬 열기 및 로비 접속 시작
+    private async Task OpenLobbyAsync()
+    {
+        // 씬 목록 누락 시 시작 화면에 재시도 상태 유지
+        int menuIndex = SceneUtility.GetBuildIndexByScenePath(this.menuScenePath);
+
+        if (menuIndex < 0)
+        {
+            throw new InvalidOperationException("Build Profile의 MainMenu Scene 누락");
+        }
+
+        // 로비 씬을 열고 연결이 지연되거나 실패해도 로비에서 상태 표시
+        SceneManager.LoadScene(menuIndex);
+        CurrentScreen = Screen.Lobby;
+        await JoinLobbyAsync();
+    }
+
+
+    // 네트워크 정리 후 Start 씬과 연결 안내 복원
+    private void ReturnToStart(string status)
+    {
+        // 초기 닉네임 입력 중 오류가 발생한 경우 현재 씬 유지
+        if (CurrentScreen != Screen.Start)
+        {
+            SceneManager.LoadScene(this.startScenePath);
+        }
+
+        CurrentScreen = Screen.Start;
+        Status = status;
+        RoomError = "";
+    }
+
+
     // 별도 GameObject의 새 Runner 생성 및 Shared 로비 접속
     private async Task JoinLobbyAsync()
     {
@@ -659,7 +699,7 @@ public sealed class SharedSession : MonoBehaviour, INetworkRunnerCallbacks
         ClearRoom();
         ClearSessions();
         this.isJoiningLobby = true;
-        Status = CurrentScreen == Screen.Start ? "서버에 연결 중..." : "방 목록을 불러오는 중...";
+        Status = "방 목록을 불러오는 중...";
         NotifyChanged();
 
         // 기존 App ID를 가진 설정 복사본을 확보하고 필수 설정 검사
@@ -1071,9 +1111,7 @@ public sealed class SharedSession : MonoBehaviour, INetworkRunnerCallbacks
         // 별도 복구 작업이 없는 예상치 못한 종료만 시작 화면의 재연결 안내로 전환
         if (!this.isBusy)
         {
-            CurrentScreen = Screen.Start;
-            Status = $"연결이 종료되었습니다. 다시 연결해 주세요. ({shutdownReason})";
-            RoomError = "";
+            ReturnToStart($"연결이 종료되었습니다. 다시 연결해 주세요. ({shutdownReason})");
             NotifyChanged();
         }
     }
