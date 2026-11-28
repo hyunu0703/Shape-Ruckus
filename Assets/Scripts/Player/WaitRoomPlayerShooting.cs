@@ -13,11 +13,13 @@ public sealed class WaitRoomPlayerShooting : NetworkBehaviour
     [SerializeField] private WaitRoomPlayerHealth health;
     [SerializeField] private Sprite bulletSprite;
 
-    // 발사 간격과 탄약 회복 규칙
+    // 점사 간격과 탄약 회복 규칙
     public const int MaxAmmo = 3;
-    private const double ShotInterval = 0.5;
+    private const int BulletsPerBurst = 5;
+    private const double BurstInterval = 0.5;
+    private const double BulletInterval = 0.1;
     private const double ReloadInterval = 2.0;
-    private double nextShotTime;
+    private double nextBurstTime;
     private double nextReloadTime;
 
     public int AmmoCount { get; private set; } = MaxAmmo;
@@ -33,7 +35,12 @@ public sealed class WaitRoomPlayerShooting : NetworkBehaviour
     private const float BulletSpeed = 14f;
     private const float BulletRange = 14f;
     private const float BulletSize = 0.16f;
-    private const int BulletDamage = 20;
+    private const int BulletDamage = 100;
+
+    // 클릭 시 고정한 조준 방향과 예약된 점사
+    private Vector2 burstDirection;
+    private int remainingBurstBullets;
+    private double nextBulletTime;
 
     // 총알 상태와 반복 판정용 버퍼
     private readonly List<Bullet> bullets = new();
@@ -75,10 +82,11 @@ public sealed class WaitRoomPlayerShooting : NetworkBehaviour
     // 총알 이동과 로컬 클릭 처리
     private void LateUpdate()
     {
-        // 대기실을 떠날 때 씬에 남은 총알 제거
+        // 대기실을 떠날 때 남은 총알 제거와 예약된 점사 취소
         if (!this.health.IsInWaitRoom)
         {
             ClearBullets();
+            this.remainingBurstBullets = 0;
             return;
         }
 
@@ -90,7 +98,12 @@ public sealed class WaitRoomPlayerShooting : NetworkBehaviour
         {
             double now = Time.timeAsDouble;
             ReloadAmmo(now);
-            TryFire(now);
+            AdvanceBurst(now);
+            TryStartBurst(now);
+        }
+        else
+        {
+            this.remainingBurstBullets = 0;
         }
     }
 
@@ -107,14 +120,15 @@ public sealed class WaitRoomPlayerShooting : NetworkBehaviour
     }
 
 
-    // 좌클릭 지점을 월드 좌표로 변환해 한 발 발사
-    private void TryFire(double now)
+    // 좌클릭 지점을 월드 좌표로 변환해 점사 시작
+    private void TryStartBurst(double now)
     {
-        // 탄약 부족과 발사 대기 및 입력 잠금 중 클릭 제외
+        // 탄약 부족과 진행 중인 점사 및 입력 잠금 중 클릭 제외
         Mouse mouse = Mouse.current;
         SharedSession session = SharedSession.Instance;
 
-        if (mouse == null || !mouse.leftButton.wasPressedThisFrame || AmmoCount == 0 || now < this.nextShotTime ||
+        if (mouse == null || !mouse.leftButton.wasPressedThisFrame || AmmoCount == 0 || this.remainingBurstBullets > 0 ||
+            now < this.nextBurstTime || now < this.nextBulletTime ||
             session.IsBusy || session.IsSceneLoading)
         {
             return;
@@ -162,10 +176,29 @@ public sealed class WaitRoomPlayerShooting : NetworkBehaviour
             this.nextReloadTime = now + ReloadInterval;
         }
 
-        // 유효한 발사에 한 칸 사용 후 로컬 즉시 생성과 상대 화면 동기화
+        // 점사 전체에 탄약 한 칸을 사용하고 첫 발 즉시 발사
         AmmoCount--;
-        this.nextShotTime = now + ShotInterval;
-        RPC_Fire(++this.shotId, origin, direction);
+        this.nextBurstTime = now + BurstInterval;
+        this.burstDirection = direction;
+        this.remainingBurstBullets = BulletsPerBurst;
+        this.nextBulletTime = now;
+        AdvanceBurst(now);
+    }
+
+
+    // 다음 발의 예약 시간에 점사 진행
+    private void AdvanceBurst(double now)
+    {
+        // 프레임이 늦어져도 예약탄을 같은 프레임에 몰아서 발사하지 않음
+        if (this.remainingBurstBullets == 0 || now < this.nextBulletTime)
+        {
+            return;
+        }
+
+        // 현재 몸체 위치에서 점사 시작 방향으로 한 발을 발사하고 다음 발 예약
+        this.remainingBurstBullets--;
+        this.nextBulletTime = now + BulletInterval;
+        RPC_Fire(++this.shotId, transform.position, this.burstDirection);
     }
 
 
@@ -246,9 +279,11 @@ public sealed class WaitRoomPlayerShooting : NetworkBehaviour
             Bullet bullet = this.bullets[index];
             float step = Mathf.Min(BulletSpeed * Time.deltaTime, bullet.RemainingDistance);
 
-            if (isShooter && TryFindHit(bullet, step, out WaitRoomPlayerHealth target))
+            if (isShooter && TryFindHit(bullet, step, out WaitRoomPlayerHealth target, out float hitDistance))
             {
-                RPC_Hit(bullet.Id, target.Id);
+                Vector2 hitPoint = bullet.Position + bullet.Direction * hitDistance;
+                Vector2 hitOffset = hitPoint - (Vector2)target.transform.position;
+                RPC_Hit(bullet.Id, target.Id, hitOffset, bullet.Direction);
                 continue;
             }
 
@@ -269,11 +304,11 @@ public sealed class WaitRoomPlayerShooting : NetworkBehaviour
 
 
     // 이동 구간에서 외형에 먼저 닿은 다른 캐릭터 검색
-    private bool TryFindHit(Bullet bullet, float step, out WaitRoomPlayerHealth target)
+    private bool TryFindHit(Bullet bullet, float step, out WaitRoomPlayerHealth target, out float closestDistance)
     {
         // 화면에 표시되는 XY 위치를 기준으로 총알 크기만큼 피격 범위 확장
         target = null;
-        float closestDistance = step;
+        closestDistance = step;
         var ray = new Ray(bullet.Position, bullet.Direction);
 
         foreach (WaitRoomPlayerHealth candidate in this.targets)
@@ -299,7 +334,7 @@ public sealed class WaitRoomPlayerShooting : NetworkBehaviour
 
     // 명중한 총알 제거와 대상 상태 권한의 체력 갱신
     [Rpc(RpcSources.StateAuthority, RpcTargets.All, TickAligned = false)]
-    private void RPC_Hit(int id, NetworkBehaviourId targetId)
+    private void RPC_Hit(int id, NetworkBehaviourId targetId, Vector2 hitOffset, Vector2 direction)
     {
         // 표시 수명과 피해 적용을 독립 처리해 이미 사라진 원격 총알도 판정 반영
         for (int index = this.bullets.Count - 1; index >= 0; index--)
@@ -313,7 +348,7 @@ public sealed class WaitRoomPlayerShooting : NetworkBehaviour
 
         if (Runner.TryFindBehaviour(targetId, out WaitRoomPlayerHealth target) && target != null && target != this.health)
         {
-            target.ApplyDamage(BulletDamage);
+            target.ApplyDamage(BulletDamage, hitOffset, direction);
         }
     }
 
@@ -347,7 +382,9 @@ public sealed class WaitRoomPlayerShooting : NetworkBehaviour
         this.targets.Clear();
         this.shotId = 0;
         AmmoCount = MaxAmmo;
-        this.nextShotTime = 0;
+        this.nextBurstTime = 0;
+        this.nextBulletTime = 0;
+        this.remainingBurstBullets = 0;
         this.nextReloadTime = 0;
     }
 }

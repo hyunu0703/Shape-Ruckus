@@ -12,11 +12,13 @@ public sealed class WaitRoomPlayerHud : MonoBehaviour
     [SerializeField] private WaitRoomPlayerHealth health;
     [SerializeField] private WaitRoomPlayerShooting shooting;
     [SerializeField] private PlayerRoomState player;
+    [SerializeField] private string fixedNickname;
     [SerializeField] private Sprite barSprite;
     [SerializeField] private TMP_FontAsset nicknameFont;
 
     // 캐릭터 기준 체력바 위치와 크기
     private const float HealthOffset = 0.87f;
+    private const float RemoteHealthOffset = 0.74f;
     private const float BackgroundWidth = 1.50f;
     private const float BackgroundHeight = 0.22f;
     private const float FillWidth = 1.40f;
@@ -40,6 +42,18 @@ public sealed class WaitRoomPlayerHud : MonoBehaviour
     private const float NicknameOffset = 1.20f;
     private const float NicknameFontSize = 2.6f;
 
+    // 닉네임 위 피해 수치 표시 간격과 수명
+    private const int MaxDamageLabels = 5;
+    private const float DamageFontSize = 5f;
+    private const float DamageOffset = DamageFontSize * (0.28f / 2.6f);
+    private const float DamageSpacing = DamageFontSize * (0.26f / 2.6f);
+    private const double DamageLifetime = 0.5;
+    private const double DamageFadeTime = 0.35;
+    private const float DamagePopTime = 0.14f;
+    private const float DamagePopScale = 1.35f;
+    private const float DamageShiftTime = 0.12f;
+    private static readonly Color DamageColor = new(1f, 0.38f, 0.28f);
+
     // 상태를 적용할 표시 객체와 최신 닉네임
     private SpriteRenderer background;
     private SpriteRenderer fill;
@@ -48,14 +62,27 @@ public sealed class WaitRoomPlayerHud : MonoBehaviour
     private TextMeshPro nicknameLabel;
     private TextMeshPro healthLabel;
     private NetworkString<_32> displayedNickname;
+    private readonly DamageLabel[] damageLabels = new DamageLabel[MaxDamageLabels];
+
+    /// <summary>
+    /// 재사용하는 피해 텍스트와 사라질 시간
+    /// </summary>
+    private struct DamageLabel
+    {
+        // 화면 표시 객체와 종료 시각
+        public TextMeshPro Text;
+        public double ExpiresAt;
+    }
 
 
     // 대기실 외형 위에 상태 표시 구성
     private void Awake()
     {
         // 상태나 표시 에셋 참조가 빠진 경우 이 컴포넌트만 중단
-        if (this.health == null || this.shooting == null || this.player == null ||
-            this.barSprite == null || this.nicknameFont == null)
+        bool isFixedTarget = !string.IsNullOrWhiteSpace(this.fixedNickname);
+
+        if (this.health == null || this.barSprite == null || this.nicknameFont == null ||
+            (!isFixedTarget && (this.shooting == null || this.player == null)))
         {
             Debug.LogError("WaitRoomPlayerHud의 상태 또는 표시 에셋 참조 누락", this);
             enabled = false;
@@ -73,6 +100,31 @@ public sealed class WaitRoomPlayerHud : MonoBehaviour
         this.healthLabel.outlineColor = Color.black;
         this.healthLabel.outlineWidth = HealthTextOutline;
         this.nicknameLabel = CreateLabel("Player Nickname", NicknameOffset, NicknameFontSize);
+        this.nicknameLabel.text = this.fixedNickname ?? string.Empty;
+    }
+
+
+    // 체력 소유자가 전달하는 피해 표시 구독
+    private void OnEnable()
+    {
+        // 필수 참조 검사에 성공한 HUD만 피해 통지 수신
+        if (this.health != null)
+        {
+            this.health.Hit += ShowDamage;
+        }
+    }
+
+
+    // 피해 표시 구독과 남아 있는 텍스트 정리
+    private void OnDisable()
+    {
+        // 비활성화된 HUD에 후속 피해 이벤트 전달 차단
+        if (this.health != null)
+        {
+            this.health.Hit -= ShowDamage;
+        }
+
+        UpdateDamageLabels(false, 0f);
     }
 
 
@@ -81,23 +133,39 @@ public sealed class WaitRoomPlayerHud : MonoBehaviour
     {
         // 대기실에서만 표시하고 로컬 캐릭터에만 탄약 표시
         bool showHud = this.health.IsInWaitRoom;
+        bool showAmmo = showHud && this.shooting != null && this.shooting.HasLocalControl;
         this.background.enabled = showHud;
         this.nicknameLabel.enabled = showHud;
         this.healthLabel.enabled = showHud;
-        UpdateAmmo(showHud && this.shooting.HasLocalControl);
+        UpdateAmmo(showAmmo);
 
         if (!showHud)
         {
             this.fill.enabled = false;
+            UpdateDamageLabels(false, 0f);
             return;
         }
+
+        // 로컬과 상대의 체력바 높이를 따로 적용하고 닉네임 간격 유지
+        float healthOffset = showAmmo ? HealthOffset : RemoteHealthOffset;
+        float nicknameOffset = healthOffset + (NicknameOffset - HealthOffset);
+        this.background.transform.localPosition = new Vector3(0f, healthOffset, 0f);
+        this.healthLabel.transform.localPosition = new Vector3(0f, healthOffset, 0f);
+        this.nicknameLabel.transform.localPosition = new Vector3(0f, nicknameOffset, 0f);
 
         // 왼쪽 끝을 고정하고 오른쪽 끝부터 체력 감소 표시
         float width = FillWidth * this.health.HealthFraction;
         this.fill.enabled = width > 0f;
-        this.fill.transform.localPosition = new Vector3((width - FillWidth) * 0.5f, HealthOffset, 0f);
+        this.fill.transform.localPosition = new Vector3((width - FillWidth) * 0.5f, healthOffset, 0f);
         this.fill.transform.localScale = new Vector3(width, FillHeight, 1f);
         this.healthLabel.SetText("{0:0}", this.health.CurrentHealth);
+        UpdateDamageLabels(true, nicknameOffset);
+
+        // 고정 닉네임을 쓰는 허수아비는 플레이어 이름 동기화 생략
+        if (this.player == null)
+        {
+            return;
+        }
 
         // 네트워크 닉네임이 도착하거나 바뀔 때만 표시 문자열 변환
         NetworkString<_32> nickname = this.player.Nickname;
@@ -106,6 +174,75 @@ public sealed class WaitRoomPlayerHud : MonoBehaviour
         {
             this.displayedNickname = nickname;
             this.nicknameLabel.text = nickname.ToString();
+        }
+    }
+
+
+    // 새 피해를 닉네임 바로 위에 추가
+    private void ShowDamage(int damage, Vector2 hitOffset, Vector2 direction)
+    {
+        // 체력이 차감되지 않은 명중은 숫자 표시 제외
+        if (damage <= 0)
+        {
+            return;
+        }
+
+        // 다섯 번째 표시를 재사용하고 기존 피해 수치를 한 칸씩 위로 이동
+        DamageLabel label = this.damageLabels[MaxDamageLabels - 1];
+
+        for (int index = MaxDamageLabels - 1; index > 0; index--)
+        {
+            this.damageLabels[index] = this.damageLabels[index - 1];
+        }
+
+        if (label.Text == null)
+        {
+            label.Text = CreateLabel("Damage Value", 0f, DamageFontSize);
+            label.Text.fontStyle = FontStyles.Bold;
+            label.Text.outlineColor = Color.black;
+            label.Text.outlineWidth = HealthTextOutline;
+        }
+
+        // 첫 줄에서 큰 흰색 숫자로 시작하고 기존 숫자는 다음 프레임부터 이동
+        label.Text.SetText("-{0:0}", damage);
+        label.Text.transform.localPosition = new Vector3(0f, this.nicknameLabel.transform.localPosition.y + DamageOffset, 0f);
+        label.Text.transform.localScale = Vector3.one * DamagePopScale;
+        label.ExpiresAt = Time.timeAsDouble + DamageLifetime;
+        this.damageLabels[0] = label;
+    }
+
+
+    // 최신 피해는 아래에 두고 만료 직전 투명도 감소
+    private void UpdateDamageLabels(bool showHud, float nicknameOffset)
+    {
+        // 아직 생성되지 않은 칸은 건너뛰고 기존 칸은 수명에 맞춰 표시
+        double now = Time.timeAsDouble;
+
+        for (int index = 0; index < this.damageLabels.Length; index++)
+        {
+            DamageLabel label = this.damageLabels[index];
+
+            if (label.Text == null)
+            {
+                continue;
+            }
+
+            double remaining = label.ExpiresAt - now;
+            label.Text.enabled = showHud && remaining > 0.0;
+
+            if (label.Text.enabled)
+            {
+                // 새 피해의 크기와 색상을 원래 상태로 복귀시키며 자리 이동
+                float pop = Mathf.Clamp01((float)(1.0 - (DamageLifetime - remaining) / DamagePopTime));
+                var color = Color.Lerp(DamageColor, Color.white, pop);
+                color.a = Mathf.Clamp01((float)(remaining / DamageFadeTime));
+                label.Text.color = color;
+                label.Text.transform.localScale = Vector3.one * Mathf.Lerp(1f, DamagePopScale, pop * pop);
+                float targetY = nicknameOffset + DamageOffset + index * DamageSpacing;
+                float speed = DamageSpacing / DamageShiftTime;
+                float y = Mathf.MoveTowards(label.Text.transform.localPosition.y, targetY, speed * Time.deltaTime);
+                label.Text.transform.localPosition = new Vector3(0f, y, 0f);
+            }
         }
     }
 
