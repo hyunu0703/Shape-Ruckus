@@ -246,9 +246,6 @@ public sealed class WaitRoomPlayerHud : MonoBehaviour
 
             return;
         }
-
-        // 기존 숫자가 만료된 경우 확정 피해를 새 숫자로 표시
-        ShowDamage(0, damage, false);
     }
 
 
