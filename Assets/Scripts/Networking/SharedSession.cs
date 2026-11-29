@@ -63,7 +63,7 @@ public sealed class SharedSession : MonoBehaviour, INetworkRunnerCallbacks
 
     // 비동기 작업과 연결 수명 및 목록 수신 상태
     private bool isBusy;
-    private bool isJoiningLobby;
+    private bool acceptsLobbyUpdates;
     private bool hasSessionList;
     private bool isDestroyed;
     private float lastRefresh = float.NegativeInfinity;
@@ -276,6 +276,8 @@ public sealed class SharedSession : MonoBehaviour, INetworkRunnerCallbacks
 
         this.nicknameReservation.Dispose();
         this.nicknameReservation = null;
+        // 점유를 잃은 닉네임을 비워 시작 화면에서 새 이름 입력 허용
+        Nickname = "";
         this.isBusy = true;
         NotifyChanged();
         try
@@ -783,7 +785,7 @@ public sealed class SharedSession : MonoBehaviour, INetworkRunnerCallbacks
         // 이전 방 데이터와 목록을 비우고 연결 진행 메시지 전달
         ClearRoom();
         ClearSessions();
-        this.isJoiningLobby = true;
+        this.acceptsLobbyUpdates = true;
         Status = "방 목록을 불러오는 중...";
         NotifyChanged();
 
@@ -806,7 +808,6 @@ public sealed class SharedSession : MonoBehaviour, INetworkRunnerCallbacks
 
         // 생성한 Runner의 Shared 로비 접속 결과 대기
         StartGameResult result = await joining.JoinSessionLobby(SessionLobby.Shared, customAppSettings: settings);
-        this.isJoiningLobby = false;
 
         if (this.isDestroyed)
         {
@@ -840,7 +841,7 @@ public sealed class SharedSession : MonoBehaviour, INetworkRunnerCallbacks
 
         // 진행 상태를 표시하고 오래된 목록 콜백의 화면 복원 차단
         RoomError = "";
-        this.isJoiningLobby = false;
+        this.acceptsLobbyUpdates = false;
         Status = create ? "방을 만드는 중..." : JoiningRoomStatus;
         NotifyChanged();
         string creationId = create ? Guid.NewGuid().ToString("N") : null;
@@ -1028,7 +1029,7 @@ public sealed class SharedSession : MonoBehaviour, INetworkRunnerCallbacks
         // 이전 Runner를 따로 보관하고 현재 참조와 방 데이터를 먼저 비워 늦은 콜백 차단
         NetworkRunner stopping = this.runner;
         this.runner = null;
-        this.isJoiningLobby = false;
+        this.acceptsLobbyUpdates = false;
         ClearRoom();
         ClearSessions();
 
@@ -1116,7 +1117,7 @@ public sealed class SharedSession : MonoBehaviour, INetworkRunnerCallbacks
     public void OnSessionListUpdated(NetworkRunner runner, List<SessionInfo> sessionList)
     {
         // 이전 Runner 또는 방 진입 중 수신된 오래된 목록 콜백 무시
-        if (runner != this.runner || (!this.isJoiningLobby && (CurrentScreen != Screen.Lobby || this.isBusy)))
+        if (runner != this.runner || !this.acceptsLobbyUpdates)
         {
             return;
         }
@@ -1231,6 +1232,7 @@ public sealed class SharedSession : MonoBehaviour, INetworkRunnerCallbacks
         // 종료된 연결과 플레이어 및 목록 참조를 함께 정리
         runner.RemoveCallbacks(this);
         this.runner = null;
+        this.acceptsLobbyUpdates = false;
         ClearRoom();
         ClearSessions();
 

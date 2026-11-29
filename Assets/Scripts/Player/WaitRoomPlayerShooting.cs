@@ -189,16 +189,14 @@ public sealed class WaitRoomPlayerShooting : NetworkBehaviour
     // 다음 발의 예약 시간에 점사 진행
     private void AdvanceBurst(double now)
     {
-        // 프레임이 늦어져도 예약탄을 같은 프레임에 몰아서 발사하지 않음
-        if (this.remainingBurstBullets == 0 || now < this.nextBulletTime)
+        // 늦은 프레임에서 점사에 남은 예약탄만 따라잡아 발사
+        while (this.remainingBurstBullets > 0 && now >= this.nextBulletTime)
         {
-            return;
+            // 실제 프레임 시각 대신 기존 예약 시각 기준으로 다음 발 계산
+            this.remainingBurstBullets--;
+            this.nextBulletTime += BulletInterval;
+            RPC_Fire(++this.shotId, transform.position, this.burstDirection);
         }
-
-        // 현재 몸체 위치에서 점사 시작 방향으로 한 발을 발사하고 다음 발 예약
-        this.remainingBurstBullets--;
-        this.nextBulletTime = now + BulletInterval;
-        RPC_Fire(++this.shotId, transform.position, this.burstDirection);
     }
 
 

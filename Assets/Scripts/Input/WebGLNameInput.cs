@@ -136,6 +136,12 @@ public sealed class WebGLNameInput : MonoBehaviour, IPointerClickHandler
             }
         }
 
+        // 길이 제한에서 잘린 UTF-16 쌍의 첫 단위 제거
+        if (accepted.Length > 0 && char.IsHighSurrogate(accepted[accepted.Length - 1]))
+        {
+            accepted.Length--;
+        }
+
         this.field.text = accepted.ToString();
 
         if (this.editing && this.field.text != value)

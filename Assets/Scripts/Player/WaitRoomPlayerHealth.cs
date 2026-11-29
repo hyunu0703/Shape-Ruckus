@@ -260,5 +260,8 @@ public sealed class WaitRoomPlayerHealth : NetworkBehaviour
                 return;
             }
         }
+
+        // 예측 대기가 끝난 피해는 확정값으로 새 표시 요청
+        DamageDisplayed?.Invoke(0, damage, false);
     }
 }
