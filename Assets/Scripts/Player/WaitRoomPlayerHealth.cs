@@ -35,12 +35,9 @@ public sealed class WaitRoomPlayerHealth : NetworkBehaviour
     private int confirmedHealth;
     private int confirmedRevision;
 
-    // 실제 피해량과 대상 기준 명중 위치 및 탄환 방향 통지
-    public event Action<int, Vector2, Vector2> Hit;
+    // 피해 표시 및 대상 기준 명중 위치와 탄환 방향 통지
     internal event Action<int, int, bool> DamageDisplayed;
-
-    // 확정된 피해와 독립적으로 재생할 명중 위치와 방향 통지
-    public event Action<Vector2, Vector2> Impact;
+    internal event Action<Vector2, Vector2> Impact;
 
     public bool IsInWaitRoom => Object != null && Object.IsValid && this.session != null &&
         this.session.CurrentScreen == SharedSession.Screen.Room;
@@ -161,19 +158,22 @@ public sealed class WaitRoomPlayerHealth : NetworkBehaviour
     }
 
 
-    // 발사자 화면에서 충돌 연출과 예상 피해 표시
-    internal void PreviewHit(int shotId, int damage, Vector2 hitOffset, Vector2 direction)
+    // 명중을 받은 화면에서 몸체와 충돌 효과 요청
+    internal void PlayHitFeedback(Vector2 hitOffset, Vector2 direction)
     {
-        // 대기실 명중에 한해 공격자 화면의 충돌 효과 재생
-        if (!IsInWaitRoom)
+        // 대기실에서 명중을 받은 화면에 위치와 진행 방향 전달
+        if (IsInWaitRoom)
         {
-            return;
+            Impact?.Invoke(hitOffset, direction);
         }
+    }
 
-        Impact?.Invoke(hitOffset, direction);
 
-        // 같은 클라이언트가 피해를 확정하는 경우 즉시 호출되는 확정값 사용
-        if (Object.HasStateAuthority)
+    // 발사자 화면에서 예상 피해 표시
+    internal void PreviewDamage(int shotId, int damage)
+    {
+        // 같은 화면에서 실제 피해를 확정할 수 있으면 확정값 사용
+        if (!IsInWaitRoom || Object.HasStateAuthority)
         {
             return;
         }
@@ -193,7 +193,7 @@ public sealed class WaitRoomPlayerHealth : NetworkBehaviour
 
 
     // 피격 결과를 현재 체력에 반영
-    internal void ApplyDamage(int shotId, int damage, Vector2 hitOffset, Vector2 direction, PlayerRef attacker)
+    internal void ApplyDamage(int shotId, int damage, PlayerRef attacker)
     {
         // 대기실에 있는 대상의 상태 소유자만 체력 변경
         if (!IsInWaitRoom || !Object.HasStateAuthority || damage <= 0)
@@ -207,18 +207,17 @@ public sealed class WaitRoomPlayerHealth : NetworkBehaviour
             RecoveryTimer = TickTimer.CreateFromSeconds(Runner, RecoveryDelay);
         }
 
-        // 체력은 네트워크 속성으로 복제하고 명중 정보는 화면 연출로 전달
+        // 체력을 복제하고 확정 피해와 체력 버전을 HUD에 전달
         int appliedDamage = Mathf.Min(CurrentHealth, damage);
         CurrentHealth -= appliedDamage;
         HealthRevision++;
-        RPC_ShowHit(shotId, appliedDamage, CurrentHealth, HealthRevision, hitOffset, direction, attacker);
+        RPC_ConfirmDamage(shotId, appliedDamage, CurrentHealth, HealthRevision, attacker);
     }
 
 
-    // 피해 이벤트를 모든 관전자 화면에 전달
+    // 피해 확정값을 모든 화면의 HUD에 전달
     [Rpc(RpcSources.StateAuthority, RpcTargets.All, TickAligned = false)]
-    private void RPC_ShowHit(int shotId, int damage, int health, int revision, Vector2 hitOffset, Vector2 direction,
-        PlayerRef attacker, RpcInfo info = default)
+    private void RPC_ConfirmDamage(int shotId, int damage, int health, int revision, PlayerRef attacker, RpcInfo info = default)
     {
         // 방을 떠난 클라이언트의 표시 갱신 제외
         if (!IsInWaitRoom)
@@ -226,13 +225,8 @@ public sealed class WaitRoomPlayerHealth : NetworkBehaviour
             return;
         }
 
-        // 몸체 반응은 확정된 명중으로 재생
-        Hit?.Invoke(damage, hitOffset, direction);
-
         // 원격 대상의 피해를 예측한 발사자에게 체력과 기존 숫자 보정
-        bool isAttacker = Runner.LocalPlayer == attacker;
-
-        if (isAttacker && !info.IsInvokeLocal)
+        if (Runner.LocalPlayer == attacker && !info.IsInvokeLocal)
         {
             ReconcileDamage(shotId, damage, health, revision);
             return;
@@ -240,11 +234,6 @@ public sealed class WaitRoomPlayerHealth : NetworkBehaviour
 
         // 피해자와 관전자 및 스스로 확정한 발사자에게 확정 숫자 표시
         DamageDisplayed?.Invoke(0, damage, false);
-
-        if (!isAttacker)
-        {
-            Impact?.Invoke(hitOffset, direction);
-        }
     }
 
 

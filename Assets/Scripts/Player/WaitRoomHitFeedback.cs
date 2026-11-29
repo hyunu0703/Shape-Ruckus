@@ -29,8 +29,7 @@ public sealed class WaitRoomHitFeedback : MonoBehaviour
     private AudioSource audioSource;
     private Vector3 impactPosition;
     private Vector3 squash;
-    private double impactStartedAt;
-    private double bodyStartedAt;
+    private double startedAt;
     private bool playingImpact;
     private bool playingBody;
 
@@ -66,14 +65,13 @@ public sealed class WaitRoomHitFeedback : MonoBehaviour
     }
 
 
-    // 즉시 명중 표시와 확정된 몸체 반응 구독
+    // 몸체 모션과 충돌 효과에 공통으로 사용할 명중 통지 구독
     private void OnEnable()
     {
         // 초기화에 성공한 표시만 이벤트 수신
         if (this.body != null)
         {
             this.health.Impact += PlayImpact;
-            this.health.Hit += StartBodyReaction;
         }
     }
 
@@ -85,7 +83,6 @@ public sealed class WaitRoomHitFeedback : MonoBehaviour
         if (this.body != null)
         {
             this.health.Impact -= PlayImpact;
-            this.health.Hit -= StartBodyReaction;
             StopImpact();
             StopBodyReaction();
             this.audioSource.Stop();
@@ -93,13 +90,17 @@ public sealed class WaitRoomHitFeedback : MonoBehaviour
     }
 
 
-    // 명중 지점에서 섬광과 파편 및 소리 재생
+    // 명중 지점의 충돌 효과와 몸체 반응을 함께 시작
     private void PlayImpact(Vector2 hitOffset, Vector2 direction)
     {
-        // 화면에 보이는 대상 좌표에 명중 오프셋을 더해 연출 위치 복원
+        // 공통 시작 시각과 명중 좌표 복원 및 탄환 진행축에 맞춘 몸체 변형 준비
         this.impactPosition = transform.position + (Vector3)hitOffset;
-        this.impactStartedAt = Time.timeAsDouble;
+        this.startedAt = Time.timeAsDouble;
         this.playingImpact = true;
+        this.playingBody = true;
+        this.squash = Mathf.Abs(direction.x) >= Mathf.Abs(direction.y)
+            ? new Vector3(0.82f, 1.09f, 1f)
+            : new Vector3(1.09f, 0.82f, 1f);
 
         // 진행 방향 부근으로 각도와 속도가 다른 파편 네 개 분산
         for (int index = 0; index < this.sparks.Length; index++)
@@ -111,18 +112,6 @@ public sealed class WaitRoomHitFeedback : MonoBehaviour
         // 빠른 연속 명중은 같은 재생기와 표시 객체 재사용
         this.audioSource.Stop();
         this.audioSource.PlayOneShot(this.impactClip);
-    }
-
-
-    // 확정된 명중 방향으로 몸체 반응 시작
-    private void StartBodyReaction(int damage, Vector2 hitOffset, Vector2 direction)
-    {
-        // 탄환 진행축에 맞춰 복제 몸체가 눌리는 방향 선택
-        this.squash = Mathf.Abs(direction.x) >= Mathf.Abs(direction.y)
-            ? new Vector3(0.82f, 1.09f, 1f)
-            : new Vector3(1.09f, 0.82f, 1f);
-        this.bodyStartedAt = Time.timeAsDouble;
-        this.playingBody = true;
     }
 
 
@@ -142,17 +131,17 @@ public sealed class WaitRoomHitFeedback : MonoBehaviour
             return;
         }
 
-        // 충돌 표시와 확정 연출의 시작 시각을 각각 사용
-        double now = Time.timeAsDouble;
+        // 공통 명중 시점부터 몸체와 충돌 효과를 각각 갱신
+        float elapsed = (float)(Time.timeAsDouble - this.startedAt);
 
         if (this.playingBody)
         {
-            UpdateBodyReaction((float)(now - this.bodyStartedAt));
+            UpdateBodyReaction(elapsed);
         }
 
         if (this.playingImpact)
         {
-            UpdateImpact((float)(now - this.impactStartedAt));
+            UpdateImpact(elapsed);
         }
     }
 

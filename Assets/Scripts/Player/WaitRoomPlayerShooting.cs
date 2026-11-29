@@ -283,7 +283,7 @@ public sealed class WaitRoomPlayerShooting : NetworkBehaviour
             {
                 Vector2 hitPoint = bullet.Position + bullet.Direction * hitDistance;
                 Vector2 hitOffset = hitPoint - (Vector2)target.transform.position;
-                target.PreviewHit(bullet.Id, BulletDamage, hitOffset, bullet.Direction);
+                target.PreviewDamage(bullet.Id, BulletDamage);
                 RPC_Hit(bullet.Id, target.Id, hitOffset, bullet.Direction);
                 continue;
             }
@@ -333,7 +333,7 @@ public sealed class WaitRoomPlayerShooting : NetworkBehaviour
     }
 
 
-    // 명중한 총알 제거와 대상 상태 권한의 체력 갱신
+    // 각 화면에서 총알 제거와 피격 연출 실행 후 대상의 피해 확정 요청
     [Rpc(RpcSources.StateAuthority, RpcTargets.All, TickAligned = false)]
     private void RPC_Hit(int id, NetworkBehaviourId targetId, Vector2 hitOffset, Vector2 direction, RpcInfo info = default)
     {
@@ -349,8 +349,10 @@ public sealed class WaitRoomPlayerShooting : NetworkBehaviour
 
         if (Runner.TryFindBehaviour(targetId, out WaitRoomPlayerHealth target) && target != null && target != this.health)
         {
+            // 발사자도 같은 로컬 RPC로 한 번만 재생하고 원격 화면은 도착 즉시 재생
+            target.PlayHitFeedback(hitOffset, direction);
             PlayerRef attacker = info.IsInvokeLocal ? Runner.LocalPlayer : info.Source;
-            target.ApplyDamage(id, BulletDamage, hitOffset, direction, attacker);
+            target.ApplyDamage(id, BulletDamage, attacker);
         }
     }
 
