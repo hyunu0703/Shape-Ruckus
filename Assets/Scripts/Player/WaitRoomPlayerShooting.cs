@@ -283,7 +283,7 @@ public sealed class WaitRoomPlayerShooting : NetworkBehaviour
             {
                 Vector2 hitPoint = bullet.Position + bullet.Direction * hitDistance;
                 Vector2 hitOffset = hitPoint - (Vector2)target.transform.position;
-                target.PreviewImpact(hitOffset, bullet.Direction);
+                target.PreviewHit(bullet.Id, BulletDamage, hitOffset, bullet.Direction);
                 RPC_Hit(bullet.Id, target.Id, hitOffset, bullet.Direction);
                 continue;
             }
@@ -350,7 +350,7 @@ public sealed class WaitRoomPlayerShooting : NetworkBehaviour
         if (Runner.TryFindBehaviour(targetId, out WaitRoomPlayerHealth target) && target != null && target != this.health)
         {
             PlayerRef attacker = info.IsInvokeLocal ? Runner.LocalPlayer : info.Source;
-            target.ApplyDamage(BulletDamage, hitOffset, direction, attacker);
+            target.ApplyDamage(id, BulletDamage, hitOffset, direction, attacker);
         }
     }
 

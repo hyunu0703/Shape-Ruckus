@@ -69,8 +69,10 @@ public sealed class WaitRoomPlayerHud : MonoBehaviour
     /// </summary>
     private struct DamageLabel
     {
-        // 화면 표시 객체와 종료 시각
+        // 화면 표시 객체와 보정할 탄환 식별자 및 종료 시각
         public TextMeshPro Text;
+        public int ShotId;
+        public int Damage;
         public double ExpiresAt;
     }
 
@@ -104,13 +106,13 @@ public sealed class WaitRoomPlayerHud : MonoBehaviour
     }
 
 
-    // 체력 소유자가 전달하는 피해 표시 구독
+    // 체력 컴포넌트의 피해 표시와 보정 구독
     private void OnEnable()
     {
         // 필수 참조 검사에 성공한 HUD만 피해 통지 수신
         if (this.health != null)
         {
-            this.health.Hit += ShowDamage;
+            this.health.DamageDisplayed += ShowDamage;
         }
     }
 
@@ -121,7 +123,7 @@ public sealed class WaitRoomPlayerHud : MonoBehaviour
         // 비활성화된 HUD에 후속 피해 이벤트 전달 차단
         if (this.health != null)
         {
-            this.health.Hit -= ShowDamage;
+            this.health.DamageDisplayed -= ShowDamage;
         }
 
         UpdateDamageLabels(false, 0f);
@@ -154,11 +156,11 @@ public sealed class WaitRoomPlayerHud : MonoBehaviour
         this.nicknameLabel.transform.localPosition = new Vector3(0f, nicknameOffset, 0f);
 
         // 왼쪽 끝을 고정하고 오른쪽 끝부터 체력 감소 표시
-        float width = FillWidth * this.health.HealthFraction;
+        float width = FillWidth * this.health.DisplayHealthFraction;
         this.fill.enabled = width > 0f;
         this.fill.transform.localPosition = new Vector3((width - FillWidth) * 0.5f, healthOffset, 0f);
         this.fill.transform.localScale = new Vector3(width, FillHeight, 1f);
-        this.healthLabel.SetText("{0:0}", this.health.CurrentHealth);
+        this.healthLabel.SetText("{0:0}", this.health.DisplayHealth);
         UpdateDamageLabels(true, nicknameOffset);
 
         // 고정 닉네임을 쓰는 허수아비는 플레이어 이름 동기화 생략
@@ -178,11 +180,18 @@ public sealed class WaitRoomPlayerHud : MonoBehaviour
     }
 
 
-    // 새 피해를 닉네임 바로 위에 추가
-    private void ShowDamage(int damage, Vector2 hitOffset, Vector2 direction)
+    // 새 피해 수치 추가 또는 같은 탄환의 기존 표시 보정
+    private void ShowDamage(int shotId, int damage, bool isCorrection)
     {
-        // 체력이 차감되지 않은 명중은 숫자 표시 제외
-        if (damage <= 0)
+        // 이미 표시 중인 숫자만 수정하고 팝업 애니메이션 재시작 방지
+        if (isCorrection)
+        {
+            CorrectDamageLabel(shotId, damage);
+            return;
+        }
+
+        // 확정 피해가 없는 일반 명중은 숫자 표시 제외
+        if (damage <= 0 && shotId == 0)
         {
             return;
         }
@@ -207,8 +216,36 @@ public sealed class WaitRoomPlayerHud : MonoBehaviour
         label.Text.SetText("-{0:0}", damage);
         label.Text.transform.localPosition = new Vector3(0f, this.nicknameLabel.transform.localPosition.y + DamageOffset, 0f);
         label.Text.transform.localScale = Vector3.one * DamagePopScale;
+        label.ShotId = shotId;
+        label.Damage = damage;
         label.ExpiresAt = Time.timeAsDouble + DamageLifetime;
         this.damageLabels[0] = label;
+    }
+
+
+    // 같은 탄환으로 생성한 팝업을 확정 피해로 교체
+    private void CorrectDamageLabel(int shotId, int damage)
+    {
+        // 재사용되거나 만료된 표시에는 지연 응답으로 새 팝업 생성 방지
+        for (int index = 0; index < this.damageLabels.Length; index++)
+        {
+            ref DamageLabel label = ref this.damageLabels[index];
+
+            if (label.ShotId != shotId || label.ExpiresAt <= Time.timeAsDouble)
+            {
+                continue;
+            }
+
+            label.ShotId = 0;
+
+            if (label.Damage != damage)
+            {
+                label.Damage = damage;
+                label.Text.SetText("-{0:0}", damage);
+            }
+
+            return;
+        }
     }
 
 
@@ -217,6 +254,7 @@ public sealed class WaitRoomPlayerHud : MonoBehaviour
     {
         // 아직 생성되지 않은 칸은 건너뛰고 기존 칸은 수명에 맞춰 표시
         double now = Time.timeAsDouble;
+        int visibleIndex = 0;
 
         for (int index = 0; index < this.damageLabels.Length; index++)
         {
@@ -228,7 +266,7 @@ public sealed class WaitRoomPlayerHud : MonoBehaviour
             }
 
             double remaining = label.ExpiresAt - now;
-            label.Text.enabled = showHud && remaining > 0.0;
+            label.Text.enabled = showHud && remaining > 0.0 && label.Damage > 0;
 
             if (label.Text.enabled)
             {
@@ -238,7 +276,8 @@ public sealed class WaitRoomPlayerHud : MonoBehaviour
                 color.a = Mathf.Clamp01((float)(remaining / DamageFadeTime));
                 label.Text.color = color;
                 label.Text.transform.localScale = Vector3.one * Mathf.Lerp(1f, DamagePopScale, pop * pop);
-                float targetY = nicknameOffset + DamageOffset + index * DamageSpacing;
+                float targetY = nicknameOffset + DamageOffset + visibleIndex * DamageSpacing;
+                visibleIndex++;
                 float speed = DamageSpacing / DamageShiftTime;
                 float y = Mathf.MoveTowards(label.Text.transform.localPosition.y, targetY, speed * Time.deltaTime);
                 label.Text.transform.localPosition = new Vector3(0f, y, 0f);
