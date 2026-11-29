@@ -419,17 +419,13 @@ public sealed class SharedSession : MonoBehaviour, INetworkRunnerCallbacks
             return;
         }
 
-        // 화면을 덮은 뒤 기존 방 Runner 종료와 로비 씬 로드 진행
         try
         {
-            await sceneFade.CoverAsync(LobbyReturning);
+            // 페이드 시작 즉시 기존 방 Runner와 콜백을 분리해 뒤늦은 게임 시작 차단
+            Task cover = sceneFade.CoverAsync(LobbyReturning);
+            await Task.WhenAll(cover, StopRunnerAsync());
 
-            if (this.isDestroyed || CurrentScreen != Screen.Room || !HasNickname)
-            {
-                return;
-            }
-
-            await StopRunnerAsync();
+            // 화면 가림과 방 연결 종료가 모두 끝난 뒤 로비 복귀
             await RestoreLobbyAsync(sceneFade);
         }
         catch (Exception exception)

@@ -22,6 +22,7 @@ public sealed class PressFeedbackButton : Button
     private bool isAnimatingScale;
     private bool isActivationPending;
     private bool isSubmitPressed;
+    internal bool InvokeImmediately { get; set; }
 
 
     // 클릭 영역과 분리된 표시 영역 확인
@@ -127,6 +128,13 @@ public sealed class PressFeedbackButton : Button
         // 사용할 수 없는 버튼과 이미 예약된 버튼 입력 차단
         if (this.isActivationPending || !IsActive() || !IsInteractable())
         {
+            return;
+        }
+
+        // 지연 없이 처리해야 하는 클릭은 눌림 효과 대기 없이 전달
+        if (InvokeImmediately)
+        {
+            onClick.Invoke();
             return;
         }
 

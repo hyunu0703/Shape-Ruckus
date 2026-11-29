@@ -104,6 +104,12 @@ public sealed class WaitRoomUI : MonoBehaviour
         // 첫 진입 시 패널을 숨기고 독립된 토글 버튼만 표시
         ApplyPanelVisibility(false);
 
+        // 나가기 입력을 방장의 씬 전환보다 먼저 접수할 수 있도록 즉시 전달
+        if (this.leave is PressFeedbackButton leaveButton)
+        {
+            leaveButton.InvokeImmediately = true;
+        }
+
         // 접속 대기 중인 원격 참가자가 생기기 전에는 안내 숨김
         this.incomingPlayerStatus.text = SharedSession.JoiningRoomStatus;
         this.incomingPlayerStatus.gameObject.SetActive(false);
