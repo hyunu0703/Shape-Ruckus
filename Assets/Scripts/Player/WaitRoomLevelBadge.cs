@@ -29,7 +29,7 @@ internal sealed class WaitRoomLevelBadge
     private const float PopDuration = 0.30f;
     private const float RiseFraction = 0.25f;
     private const float PeakScale = 1.35f;
-    private double fullGaugeReachedAt = -1.0;
+    private double levelPopStartsAt = -1.0;
     private float displayedProgress;
     private bool hasChangedNumber;
 
@@ -90,7 +90,7 @@ internal sealed class WaitRoomLevelBadge
             {
                 // 다시 표시될 때 이전 레벨업 대신 현재 스냅샷으로 초기화
                 displayedLevel = -1;
-                fullGaugeReachedAt = -1.0;
+                levelPopStartsAt = -1.0;
                 levelLabel.rectTransform.localScale = Vector3.one;
             }
         }
@@ -98,51 +98,59 @@ internal sealed class WaitRoomLevelBadge
 
 
     // 누적 경험치에서 계산한 레벨과 진행률 표시
-    internal void UpdateDisplay(int level, float progress, Vector2 position)
+    internal void UpdateDisplay(int level, float progress, Vector2 position, bool showExperience)
     {
-        // 첫 스냅샷은 현재 레벨과 진행률을 즉시 표시
+        // 원격 플레이어의 배지는 숫자와 배경만 표시
         root.localPosition = position;
+        progressGauge.enabled = showExperience;
+
+        // 첫 스냅샷은 현재 레벨과 로컬 진행률을 즉시 표시
 
         if (displayedLevel < 0)
         {
             displayedLevel = level;
             levelLabel.SetText("{0:0}", level);
-            SetProgress(progress);
+            SetProgress(showExperience ? progress : 0f);
             return;
         }
 
         // 완주 연출 중 들어오는 경험치는 다음 게이지 목표에 반영
-        if (fullGaugeReachedAt >= 0.0)
+        if (levelPopStartsAt >= 0.0)
         {
             AnimateLevelUp();
             return;
         }
 
-        // 현재 표시 위치에서 최신 목표까지 같은 속도로 이동
+        // 로컬 게이지만 현재 위치에서 최신 경험치 목표까지 이동
         bool isLevelUp = level > displayedLevel;
-        float targetProgress = isLevelUp ? 1f : progress;
-        SetProgress(Mathf.MoveTowards(displayedProgress, targetProgress, Time.unscaledDeltaTime / FullFillDuration));
 
-        if (isLevelUp && displayedProgress >= 1f)
+        if (showExperience)
+        {
+            float targetProgress = isLevelUp ? 1f : progress;
+            SetProgress(Mathf.MoveTowards(displayedProgress, targetProgress, Time.unscaledDeltaTime / FullFillDuration));
+        }
+
+        // 로컬은 게이지 완주 후, 원격은 레벨 증가 감지 즉시 숫자 연출 예약
+        if (isLevelUp && (!showExperience || displayedProgress >= 1f))
         {
             hasChangedNumber = false;
-            fullGaugeReachedAt = Time.unscaledTimeAsDouble;
+            levelPopStartsAt = Time.unscaledTimeAsDouble + (showExperience ? FullHoldDuration : 0f);
         }
     }
 
 
-    // 한 바퀴 채운 뒤 레벨 숫자를 바꾸고 크기를 원래대로 복귀
+    // 새 레벨 숫자를 확대했다가 원래 크기로 복귀
     private void AnimateLevelUp()
     {
-        // 게이지가 가득 찬 시점부터 유지 시간 계산
-        float popElapsed = (float)(Time.unscaledTimeAsDouble - fullGaugeReachedAt) - FullHoldDuration;
+        // 예약된 숫자 연출 시점부터 경과 시간 계산
+        float popElapsed = (float)(Time.unscaledTimeAsDouble - levelPopStartsAt);
 
         if (popElapsed < 0f)
         {
             return;
         }
 
-        // 완주 후 새 레벨을 표시하며 빠르게 커졌다가 정상 크기로 복귀
+        // 새 레벨을 표시하며 빠르게 커졌다가 정상 크기로 복귀
         if (!hasChangedNumber)
         {
             displayedLevel++;
@@ -158,7 +166,7 @@ internal sealed class WaitRoomLevelBadge
         if (popProgress >= 1f)
         {
             // 다음 레벨의 진행률은 빈 게이지부터 채움
-            fullGaugeReachedAt = -1.0;
+            levelPopStartsAt = -1.0;
             SetProgress(0f);
         }
     }

@@ -199,7 +199,8 @@ public sealed class WaitRoomPlayerHud : MonoBehaviour
 
         // 대기실에서만 표시하고 로컬 캐릭터에만 탄약 표시
         bool showHud = this.health.IsInWaitRoom && !this.health.IsDead;
-        bool showAmmo = showHud && this.shooting != null && this.shooting.HasLocalControl;
+        bool hasLocalControl = this.shooting != null && this.shooting.HasLocalControl;
+        bool showAmmo = showHud && hasLocalControl;
         this.nicknameLabel.enabled = showHud;
         var ammoScale = Vector2.Max(this.attackGaugeScale, Vector2.one * MinimumGaugeScale);
         UpdateAmmo(showAmmo, ammoScale);
@@ -228,11 +229,11 @@ public sealed class WaitRoomPlayerHud : MonoBehaviour
             return;
         }
 
-        // 체력바와 같은 높이의 왼쪽 끝에 복제된 경험치 진행률 표시
+        // 체력바 왼쪽에 레벨을 표시하고 경험치 게이지는 로컬 플레이어에게만 표시
         if (this.levelBadge != null)
         {
             this.player.GetLevelProgress(out int level, out float progress);
-            this.levelBadge.UpdateDisplay(level, progress, new Vector2(-BackgroundWidth * healthScale.x * 0.5f, healthOffset));
+            this.levelBadge.UpdateDisplay(level, progress, new Vector2(-BackgroundWidth * healthScale.x * 0.5f, healthOffset), hasLocalControl);
         }
 
         // 네트워크 닉네임이 도착하거나 바뀔 때만 표시 문자열 변환
