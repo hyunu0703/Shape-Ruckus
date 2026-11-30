@@ -14,6 +14,14 @@ public sealed class WaitRoomPlayerHealth : NetworkBehaviour
     [SerializeField] private SpriteRenderer appearance;
     [SerializeField] private bool regeneratesHealth;
 
+    // 플레이어 부활 처리와 씬 허수아비의 부활 위치 참조
+    [SerializeField] private Transform respawnPoint;
+    private const float RespawnDelay = 5f;
+    private const float InvulnerabilityDuration = 2f;
+    private WaitRoomPlayerMovement movement;
+    private Vector2 initialPosition;
+    private readonly List<WaitRoomPlayerHealth> respawnSources = new();
+
     // 무피격 대기와 회복 주기
     private const float RecoveryDelay = 3f;
     private const float RecoveryInterval = 0.5f;
@@ -26,7 +34,23 @@ public sealed class WaitRoomPlayerHealth : NetworkBehaviour
     private int HealthRevision { get; set; }
     [Networked]
     private TickTimer RecoveryTimer { get; set; }
+    [Networked]
+    private LifeState State { get; set; }
+    [Networked]
+    private TickTimer StateTimer { get; set; }
+    [Networked]
+    internal int DamageWindow { get; private set; }
     private SharedSession session;
+    private const int RecentHitCapacity = 256;
+    private readonly HashSet<(NetworkBehaviourId Shooter, int Shot)> recentHits = new();
+    private readonly Queue<(NetworkBehaviourId Shooter, int Shot)> hitOrder = new();
+
+    private enum LifeState
+    {
+        Alive,
+        Dead,
+        Invulnerable
+    }
 
     // 발사자 HUD에서만 사용할 미확정 피해와 마지막 확정 체력
     private const double PredictionTimeout = 2.0;
@@ -34,6 +58,7 @@ public sealed class WaitRoomPlayerHealth : NetworkBehaviour
     private int pendingTotal;
     private int confirmedHealth;
     private int confirmedRevision;
+    private int predictedDamageWindow;
 
     // 피해 표시 및 대상 기준 명중 위치와 탄환 방향 통지
     internal event Action<int, int, bool> DamageDisplayed;
@@ -41,6 +66,11 @@ public sealed class WaitRoomPlayerHealth : NetworkBehaviour
 
     public bool IsInWaitRoom => Object != null && Object.IsValid && this.session != null &&
         this.session.CurrentScreen == SharedSession.Screen.Room;
+    internal bool IsDead => IsInWaitRoom && State == LifeState.Dead;
+    internal int RespawnSeconds => IsDead
+        ? Mathf.Max(1, Mathf.CeilToInt(StateTimer.RemainingTime(Runner) ?? 0f))
+        : 0;
+    private bool CanTakeDamage => IsInWaitRoom && State == LifeState.Alive;
     internal int DisplayHealth => this.pendingDamage.Count > 0
         ? Mathf.Max(0, this.confirmedHealth - this.pendingTotal)
         : LatestConfirmedHealth;
@@ -72,6 +102,9 @@ public sealed class WaitRoomPlayerHealth : NetworkBehaviour
     // 피격 범위 참조 검증
     private void Awake()
     {
+        // 플레이어에만 이동 및 부활 적용
+        TryGetComponent(out this.movement);
+
         // 외형과 동일한 피격 범위에 필요한 참조 누락 기록
         if (this.appearance == null)
         {
@@ -80,11 +113,31 @@ public sealed class WaitRoomPlayerHealth : NetworkBehaviour
     }
 
 
-    // 무피격 대기 종료 후 체력 회복
+    // 상태 전이와 무피격 체력 회복
     public override void FixedUpdateNetwork()
     {
-        // 상태 소유자만 예약한 회복 틱에 체력 변경
-        if (!this.regeneratesHealth || !Object.HasStateAuthority || !IsInWaitRoom || !RecoveryTimer.Expired(Runner))
+        // 상태 소유자의 틱에서만 부활과 무적 종료 확정
+        if (!Object.HasStateAuthority || !IsInWaitRoom)
+        {
+            return;
+        }
+
+        if (State != LifeState.Alive && StateTimer.Expired(Runner))
+        {
+            if (State == LifeState.Dead)
+            {
+                Respawn();
+            }
+            else
+            {
+                State = LifeState.Alive;
+                StateTimer = TickTimer.None;
+                DamageWindow++;
+            }
+        }
+
+        // 사망 및 부활 보호 중 자동 회복 차단
+        if (!this.regeneratesHealth || State != LifeState.Alive || !RecoveryTimer.Expired(Runner))
         {
             return;
         }
@@ -99,11 +152,48 @@ public sealed class WaitRoomPlayerHealth : NetworkBehaviour
     }
 
 
+    // 허수아비 위로 이동하고 최대 체력과 부활 보호 적용
+    private void Respawn()
+    {
+        // 같은 Runner에 등록된 씬 허수아비의 위치 사용
+        Runner.GetAllBehaviours(this.respawnSources);
+        Vector2 position = this.initialPosition;
+        bool hasRespawnPoint = false;
+
+        foreach (WaitRoomPlayerHealth source in this.respawnSources)
+        {
+            if (source.respawnPoint != null)
+            {
+                position = source.respawnPoint.position;
+                hasRespawnPoint = true;
+                break;
+            }
+        }
+
+        this.respawnSources.Clear();
+
+        if (!hasRespawnPoint)
+        {
+            Debug.LogError("WaitRoom 허수아비의 부활 위치 참조 누락", this);
+        }
+
+        // 플레이어 이동 상태와 체력 상태를 같은 틱에 갱신
+        this.movement.TeleportForRespawn(position);
+        CurrentHealth = this.maxHealth;
+        HealthRevision++;
+        State = LifeState.Invulnerable;
+        DamageWindow++;
+        StateTimer = TickTimer.CreateFromSeconds(Runner, InvulnerabilityDuration);
+    }
+
+
     // 대상이 사라질 때 이전 방의 미확정 표시 제거
     public override void Despawned(NetworkRunner runner, bool hasState)
     {
         // 재스폰한 인스턴스가 이전 확정값을 재사용하지 않도록 초기화
         this.pendingDamage.Clear();
+        this.recentHits.Clear();
+        this.hitOrder.Clear();
         this.pendingTotal = 0;
         this.confirmedHealth = 0;
         this.confirmedRevision = 0;
@@ -114,7 +204,8 @@ public sealed class WaitRoomPlayerHealth : NetworkBehaviour
     public override void Render()
     {
         // 대기 중인 첫 탄환이 만료되면 포함 여부를 알 수 없는 예측 묶음 해제
-        if (this.pendingDamage.Count == 0 || Time.unscaledTimeAsDouble < this.pendingDamage[0].ExpiresAt)
+        if (this.pendingDamage.Count == 0 ||
+            (this.predictedDamageWindow == DamageWindow && Time.unscaledTimeAsDouble < this.pendingDamage[0].ExpiresAt))
         {
             return;
         }
@@ -137,6 +228,7 @@ public sealed class WaitRoomPlayerHealth : NetworkBehaviour
 
         if (Object.HasStateAuthority)
         {
+            this.initialPosition = transform.position;
             CurrentHealth = this.maxHealth;
         }
     }
@@ -146,7 +238,7 @@ public sealed class WaitRoomPlayerHealth : NetworkBehaviour
     public bool TryGetHitBounds(out Bounds bounds)
     {
         // 씬 이동 중 표시에서 빠진 캐릭터 제외
-        if (!IsInWaitRoom || this.appearance == null)
+        if (!CanTakeDamage || this.appearance == null)
         {
             bounds = default;
             return false;
@@ -158,7 +250,7 @@ public sealed class WaitRoomPlayerHealth : NetworkBehaviour
     }
 
 
-    // 명중을 받은 화면에서 몸체와 충돌 효과 요청
+    // 승인된 명중의 몸체와 충돌 효과 요청
     internal void PlayHitFeedback(Vector2 hitOffset, Vector2 direction)
     {
         // 대기실에서 명중을 받은 화면에 위치와 진행 방향 전달
@@ -173,7 +265,7 @@ public sealed class WaitRoomPlayerHealth : NetworkBehaviour
     internal void PreviewDamage(int shotId, int damage)
     {
         // 같은 화면에서 실제 피해를 확정할 수 있으면 확정값 사용
-        if (!IsInWaitRoom || Object.HasStateAuthority)
+        if (!CanTakeDamage || Object.HasStateAuthority)
         {
             return;
         }
@@ -181,6 +273,7 @@ public sealed class WaitRoomPlayerHealth : NetworkBehaviour
         // 첫 명중 시 기준 체력을 고정해 확정 RPC보다 먼저 도착한 스냅샷의 이중 차감 방지
         if (this.pendingDamage.Count == 0)
         {
+            this.predictedDamageWindow = DamageWindow;
             this.confirmedHealth = LatestConfirmedHealth;
             this.confirmedRevision = Mathf.Max(this.confirmedRevision, HealthRevision);
         }
@@ -193,11 +286,34 @@ public sealed class WaitRoomPlayerHealth : NetworkBehaviour
 
 
     // 피격 결과를 현재 체력에 반영
-    internal void ApplyDamage(int shotId, int damage, PlayerRef attacker)
+    internal void ApplyDamage(NetworkBehaviourId shooter, int shotId, int damageWindow, int damage,
+        PlayerRef attacker, Vector2 hitOffset, Vector2 direction)
     {
         // 대기실에 있는 대상의 상태 소유자만 체력 변경
         if (!IsInWaitRoom || !Object.HasStateAuthority || damage <= 0)
         {
+            return;
+        }
+
+        // 명중 순서와 무관하게 같은 탄환의 중복 확정 차단
+        var hit = (shooter, shotId);
+
+        if (!this.recentHits.Add(hit))
+        {
+            return;
+        }
+
+        this.hitOrder.Enqueue(hit);
+
+        if (this.hitOrder.Count > RecentHitCapacity)
+        {
+            this.recentHits.Remove(this.hitOrder.Dequeue());
+        }
+
+        // 사망이나 부활 보호 중에 도착한 요청과 이전 생명 구간의 명중 거절
+        if (!CanTakeDamage || damageWindow != DamageWindow)
+        {
+            RPC_ConfirmDamage(shotId, 0, CurrentHealth, HealthRevision, DamageWindow, attacker, hitOffset, direction);
             return;
         }
 
@@ -211,18 +327,33 @@ public sealed class WaitRoomPlayerHealth : NetworkBehaviour
         int appliedDamage = Mathf.Min(CurrentHealth, damage);
         CurrentHealth -= appliedDamage;
         HealthRevision++;
-        RPC_ConfirmDamage(shotId, appliedDamage, CurrentHealth, HealthRevision, attacker);
+        // 플레이어만 체력 소진 시 사망하고 일반 회복 예약 취소
+        if (CurrentHealth == 0 && this.movement != null)
+        {
+            State = LifeState.Dead;
+            StateTimer = TickTimer.CreateFromSeconds(Runner, RespawnDelay);
+            RecoveryTimer = TickTimer.None;
+        }
+
+        RPC_ConfirmDamage(shotId, appliedDamage, CurrentHealth, HealthRevision, DamageWindow, attacker, hitOffset, direction);
     }
 
 
     // 피해 확정값을 모든 화면의 HUD에 전달
     [Rpc(RpcSources.StateAuthority, RpcTargets.All, TickAligned = false)]
-    private void RPC_ConfirmDamage(int shotId, int damage, int health, int revision, PlayerRef attacker, RpcInfo info = default)
+    private void RPC_ConfirmDamage(int shotId, int damage, int health, int revision, int damageWindow,
+        PlayerRef attacker, Vector2 hitOffset, Vector2 direction, RpcInfo info = default)
     {
         // 방을 떠난 클라이언트의 표시 갱신 제외
         if (!IsInWaitRoom)
         {
             return;
+        }
+
+        // 승인된 명중만 효과 재생하고 이전 생명의 늦은 효과 차단
+        if (damage > 0 && damageWindow >= DamageWindow && (State != LifeState.Invulnerable || damageWindow > DamageWindow))
+        {
+            PlayHitFeedback(hitOffset, direction);
         }
 
         // 원격 대상의 피해를 예측한 발사자에게 체력과 기존 숫자 보정
@@ -233,7 +364,10 @@ public sealed class WaitRoomPlayerHealth : NetworkBehaviour
         }
 
         // 피해자와 관전자 및 스스로 확정한 발사자에게 확정 숫자 표시
-        DamageDisplayed?.Invoke(0, damage, false);
+        if (damage > 0 && revision >= HealthRevision)
+        {
+            DamageDisplayed?.Invoke(0, damage, false);
+        }
     }
 
 

@@ -63,6 +63,7 @@ public sealed class WaitRoomPlayerShooting : NetworkBehaviour
         public Vector2 Position;
         public Vector2 Direction;
         public float RemainingDistance;
+        public int LastTick;
         public Transform Visual;
     }
 
@@ -98,6 +99,14 @@ public sealed class WaitRoomPlayerShooting : NetworkBehaviour
         {
             double now = Time.timeAsDouble;
             ReloadAmmo(now);
+
+            if (this.health.IsDead)
+            {
+                // 사망 전에 예약된 점사만 취소
+                this.remainingBurstBullets = 0;
+                return;
+            }
+
             AdvanceBurst(now);
             TryStartBurst(now);
         }
@@ -195,7 +204,7 @@ public sealed class WaitRoomPlayerShooting : NetworkBehaviour
             // 실제 프레임 시각 대신 기존 예약 시각 기준으로 다음 발 계산
             this.remainingBurstBullets--;
             this.nextBulletTime += BulletInterval;
-            RPC_Fire(++this.shotId, transform.position, this.burstDirection);
+            RPC_Fire(++this.shotId, Runner.Tick.Raw, transform.position, this.burstDirection);
         }
     }
 
@@ -226,7 +235,7 @@ public sealed class WaitRoomPlayerShooting : NetworkBehaviour
 
     // 발사자가 계산한 궤적을 각 화면에 생성
     [Rpc(RpcSources.StateAuthority, RpcTargets.All, TickAligned = false)]
-    private void RPC_Fire(int id, Vector3 origin, Vector2 direction)
+    private void RPC_Fire(int id, int fireTick, Vector3 origin, Vector2 direction)
     {
         // 씬 이동 후 도착한 발사 이벤트 제외
         if (!enabled || !this.health.IsInWaitRoom)
@@ -250,6 +259,7 @@ public sealed class WaitRoomPlayerShooting : NetworkBehaviour
             Position = origin,
             Direction = direction,
             RemainingDistance = BulletRange,
+            LastTick = fireTick,
             Visual = visual.transform
         });
     }
@@ -271,18 +281,30 @@ public sealed class WaitRoomPlayerShooting : NetworkBehaviour
             Runner.GetAllBehaviours(this.targets);
         }
 
-        // 제거 뒤의 인덱스가 변하지 않도록 뒤에서부터 처리
+        // 같은 틱의 중복 판정 방지와 제거 순서 유지를 위한 역순 처리
+        int currentTick = Runner.Tick.Raw;
+
         for (int index = this.bullets.Count - 1; index >= 0; index--)
         {
             Bullet bullet = this.bullets[index];
-            float step = Mathf.Min(BulletSpeed * Time.deltaTime, bullet.RemainingDistance);
+            int elapsedTicks = currentTick - bullet.LastTick;
+
+            if (elapsedTicks <= 0)
+            {
+                continue;
+            }
+
+            // 수신이 늦은 원격 탄환과 낮은 프레임에서 경과한 경로 반영
+            bullet.LastTick = currentTick;
+            float step = Mathf.Min(BulletSpeed * Runner.DeltaTime * elapsedTicks, bullet.RemainingDistance);
 
             if (isShooter && TryFindHit(bullet, step, out WaitRoomPlayerHealth target, out float hitDistance))
             {
                 Vector2 hitPoint = bullet.Position + bullet.Direction * hitDistance;
                 Vector2 hitOffset = hitPoint - (Vector2)target.transform.position;
                 target.PreviewDamage(bullet.Id, BulletDamage);
-                RPC_Hit(bullet.Id, target.Id, hitOffset, bullet.Direction);
+                // 피격 가능했던 대상의 상태 버전을 명중 요청에 고정
+                RPC_Hit(bullet.Id, target.Id, target.DamageWindow, hitOffset, bullet.Direction);
                 continue;
             }
 
@@ -331,9 +353,9 @@ public sealed class WaitRoomPlayerShooting : NetworkBehaviour
     }
 
 
-    // 각 화면에서 총알 제거와 피격 연출 실행 후 대상의 피해 확정 요청
+    // 각 화면의 총알을 제거하고 대상에게 피해 확정 요청
     [Rpc(RpcSources.StateAuthority, RpcTargets.All, TickAligned = false)]
-    private void RPC_Hit(int id, NetworkBehaviourId targetId, Vector2 hitOffset, Vector2 direction, RpcInfo info = default)
+    private void RPC_Hit(int id, NetworkBehaviourId targetId, int damageWindow, Vector2 hitOffset, Vector2 direction, RpcInfo info = default)
     {
         // 표시 수명과 피해 적용을 독립 처리해 이미 사라진 원격 총알도 판정 반영
         for (int index = this.bullets.Count - 1; index >= 0; index--)
@@ -347,10 +369,9 @@ public sealed class WaitRoomPlayerShooting : NetworkBehaviour
 
         if (Runner.TryFindBehaviour(targetId, out WaitRoomPlayerHealth target) && target != null && target != this.health)
         {
-            // 발사자도 같은 로컬 RPC로 한 번만 재생하고 원격 화면은 도착 즉시 재생
-            target.PlayHitFeedback(hitOffset, direction);
+            // 대상의 상태 권한에서 피해와 피격 연출 승인
             PlayerRef attacker = info.IsInvokeLocal ? Runner.LocalPlayer : info.Source;
-            target.ApplyDamage(id, BulletDamage, attacker);
+            target.ApplyDamage(Id, id, damageWindow, BulletDamage, attacker, hitOffset, direction);
         }
     }
 

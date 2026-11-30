@@ -15,7 +15,11 @@ public sealed class WaitRoomPlayerMovement : NetworkBehaviour
     // 방에 속한 플레이어 위치와 로컬 및 원격 렌더링 보간 참조
     [Networked]
     private Vector2 Position { get; set; }
+    [Networked]
+    private int TeleportRevision { get; set; }
     private Vector2 previousTickPosition;
+    private PropertyReader<int> teleportReader;
+    private WaitRoomPlayerHealth health;
     private PropertyReader<Vector2> positionReader;
     private SharedSession session;
     private Vector2 moveInput;
@@ -24,10 +28,13 @@ public sealed class WaitRoomPlayerMovement : NetworkBehaviour
     // 외형에 필요한 프리팹 참조 확인
     private void Awake()
     {
+        // 같은 도형의 사망 상태 참조
+        this.health = GetComponent<WaitRoomPlayerHealth>();
+
         // 외형을 표시할 컴포넌트가 누락된 프리팹의 설정 오류 기록
-        if (this.appearance == null)
+        if (this.appearance == null || this.health == null)
         {
-            Debug.LogError("WaitRoomPlayerMovement의 SpriteRenderer 참조 누락", this);
+            Debug.LogError("WaitRoomPlayerMovement의 스프라이트 또는 체력 참조 누락", this);
         }
     }
 
@@ -38,6 +45,7 @@ public sealed class WaitRoomPlayerMovement : NetworkBehaviour
         // 현재 세션과 스냅샷 속성 읽기 참조 보관
         this.session = SharedSession.Instance;
         this.positionReader = GetPropertyReader<Vector2>(nameof(Position));
+        this.teleportReader = GetPropertyReader<int>(nameof(TeleportRevision));
 
         // 로컬 권한만 SharedSession이 정한 스폰 위치 기록
         if (Object.HasStateAuthority)
@@ -96,7 +104,18 @@ public sealed class WaitRoomPlayerMovement : NetworkBehaviour
         return Object != null && Object.IsValid && Object.HasStateAuthority &&
             Runner.LocalPlayer == Object.StateAuthority && this.session != null &&
             this.session.CurrentScreen == SharedSession.Screen.Room && !this.session.IsBusy &&
-            !this.session.IsSceneLoading;
+            !this.session.IsSceneLoading && this.health != null && !this.health.IsDead;
+    }
+
+
+    // 상태 권한의 부활 위치를 보간 없이 적용
+    internal void TeleportForRespawn(Vector2 position)
+    {
+        // 원격 스냅샷의 위치 불연속 표시와 이전 입력 제거
+        Position = position;
+        this.previousTickPosition = position;
+        this.moveInput = Vector2.zero;
+        TeleportRevision++;
     }
 
 
@@ -104,15 +123,15 @@ public sealed class WaitRoomPlayerMovement : NetworkBehaviour
     public override void Render()
     {
         // WaitRoom을 벗어날 때 게임 씬에 대기실 외형이 남지 않도록 숨김
-        if (this.appearance == null)
+        if (this.appearance == null || this.health == null)
         {
             return;
         }
 
         bool isInWaitRoom = this.session != null && this.session.CurrentScreen == SharedSession.Screen.Room;
-        this.appearance.enabled = isInWaitRoom;
+        this.appearance.enabled = isInWaitRoom && this.health != null && !this.health.IsDead;
 
-        if (!isInWaitRoom)
+        if (!this.appearance.enabled)
         {
             return;
         }
@@ -126,7 +145,11 @@ public sealed class WaitRoomPlayerMovement : NetworkBehaviour
         }
         else if (TryGetSnapshotsBuffers(out var from, out var to, out float alpha))
         {
-            position = Vector2.Lerp(this.positionReader.Read(from), this.positionReader.Read(to), alpha);
+            // 부활 전 좌표와 현재 부활 좌표 사이의 보간 차단
+            if (this.teleportReader.Read(from) == TeleportRevision)
+            {
+                position = Vector2.Lerp(this.positionReader.Read(from), this.positionReader.Read(to), alpha);
+            }
         }
 
         transform.position = new Vector3(position.x, position.y, transform.position.z);

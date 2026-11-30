@@ -16,6 +16,12 @@ public sealed class WaitRoomUI : MonoBehaviour
     [SerializeField] private TMP_Text incomingPlayerStatus;
     [SerializeField] private SceneFade sceneFade;
 
+    // 본인 도형의 화면 중앙 부활 안내
+    private TextMeshProUGUI respawnCountdown;
+    private NetworkObject countdownPlayer;
+    private WaitRoomPlayerHealth countdownHealth;
+    private int displayedRespawnSeconds;
+
     // 대기실 패널의 토글 버튼과 페이드 상태
     [SerializeField] private CanvasGroup roomPanelGroup;
     [SerializeField] private Button toggleRoomPanel;
@@ -113,6 +119,7 @@ public sealed class WaitRoomUI : MonoBehaviour
         // 접속 대기 중인 원격 참가자가 생기기 전에는 안내 숨김
         this.incomingPlayerStatus.text = SharedSession.JoiningRoomStatus;
         this.incomingPlayerStatus.gameObject.SetActive(false);
+        CreateRespawnCountdown();
     }
 
 
@@ -133,6 +140,72 @@ public sealed class WaitRoomUI : MonoBehaviour
         // 방장과 참가자 모두 Fusion 씬 이동 때 현재 오버레이 사용
         this.session.SetGameSceneFade(this.sceneFade);
         Subscribe();
+    }
+
+
+    // 기존 화면 Canvas에 카운트다운 표시 생성
+    private void CreateRespawnCountdown()
+    {
+        // 방 패널의 열림 여부와 독립된 화면 중앙 배치
+        Canvas canvas = this.roomStatus.GetComponentInParent<Canvas>();
+
+        if (canvas == null)
+        {
+            Debug.LogError("WaitRoomUI의 카운트다운 Canvas 참조 누락", this);
+            return;
+        }
+
+        var countdown = new GameObject("Respawn Countdown", typeof(RectTransform), typeof(TextMeshProUGUI));
+        countdown.transform.SetParent(canvas.rootCanvas.transform, false);
+        this.respawnCountdown = countdown.GetComponent<TextMeshProUGUI>();
+        this.respawnCountdown.rectTransform.anchorMin = new Vector2(0.5f, 0.5f);
+        this.respawnCountdown.rectTransform.anchorMax = new Vector2(0.5f, 0.5f);
+        this.respawnCountdown.rectTransform.anchoredPosition = Vector2.zero;
+        this.respawnCountdown.rectTransform.sizeDelta = new Vector2(240f, 128f);
+        this.respawnCountdown.alignment = TextAlignmentOptions.Center;
+        this.respawnCountdown.font = this.roomStatus.font;
+        this.respawnCountdown.fontSize = 80f;
+        this.respawnCountdown.fontStyle = FontStyles.Bold;
+        this.respawnCountdown.raycastTarget = false;
+        countdown.SetActive(false);
+    }
+
+
+    // 로컬 플레이어의 네트워크 부활 타이머 표시
+    private void LateUpdate()
+    {
+        // 현재 방의 로컬 플레이어 참조만 연결
+        int seconds = 0;
+        NetworkRunner runner = this.session != null ? this.session.Runner : null;
+
+        if (runner != null && runner.IsRunning && this.session.CurrentScreen == SharedSession.Screen.Room)
+        {
+            if (this.countdownPlayer == null || !this.countdownPlayer.IsValid || this.countdownPlayer.Runner != runner)
+            {
+                this.countdownHealth = runner.TryGetPlayerObject(runner.LocalPlayer, out this.countdownPlayer)
+                    ? this.countdownPlayer.GetComponent<WaitRoomPlayerHealth>()
+                    : null;
+            }
+
+            if (this.countdownHealth != null)
+            {
+                seconds = this.countdownHealth.RespawnSeconds;
+            }
+        }
+
+        // 숫자가 바뀐 순간에만 화면 갱신
+        if (this.respawnCountdown == null || seconds == this.displayedRespawnSeconds)
+        {
+            return;
+        }
+
+        this.displayedRespawnSeconds = seconds;
+        this.respawnCountdown.gameObject.SetActive(seconds > 0);
+
+        if (seconds > 0)
+        {
+            this.respawnCountdown.SetText("{0:0}", seconds);
+        }
     }
 
 

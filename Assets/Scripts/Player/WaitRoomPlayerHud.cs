@@ -134,7 +134,7 @@ public sealed class WaitRoomPlayerHud : MonoBehaviour
     private void LateUpdate()
     {
         // 대기실에서만 표시하고 로컬 캐릭터에만 탄약 표시
-        bool showHud = this.health.IsInWaitRoom;
+        bool showHud = this.health.IsInWaitRoom && !this.health.IsDead;
         bool showAmmo = showHud && this.shooting != null && this.shooting.HasLocalControl;
         this.background.enabled = showHud;
         this.nicknameLabel.enabled = showHud;
