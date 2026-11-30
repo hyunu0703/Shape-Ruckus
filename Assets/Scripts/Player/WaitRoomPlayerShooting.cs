@@ -53,6 +53,17 @@ public sealed class WaitRoomPlayerShooting : NetworkBehaviour
     private EventSystem eventSystem;
     private PointerEventData pointer;
     private readonly List<RaycastResult> uiHits = new();
+    private WaitRoomTouchControls touchControls;
+    private Vector2 requestedTouchShot;
+
+    // 로컬 탄환 경로 미리보기
+    private static readonly Color AimColor = new Color(0.82f, 0.84f, 0.87f, 0.48f);
+    private const int AimSortingOrder = -1;
+    private SpriteRenderer aimPreview;
+    private Sprite aimSprite;
+
+    internal bool CanAim => enabled && HasLocalControl && this.health.IsInWaitRoom &&
+        !this.health.IsDead && SharedSession.Instance is { IsBusy: false, IsSceneLoading: false };
 
     /// <summary>
     /// 한 발의 이동 상태와 각 클라이언트의 표시 객체
@@ -81,7 +92,26 @@ public sealed class WaitRoomPlayerShooting : NetworkBehaviour
     }
 
 
-    // 총알 이동과 로컬 클릭 처리
+    // 모바일 브라우저에만 로컬 조작 UI 연결
+    public override void Spawned()
+    {
+        // 로컬 캐릭터에 연결된 이동 입력 참조 사용
+        if (enabled && HasLocalControl && WaitRoomTouchControls.IsMobileWebGL)
+        {
+            if (this.touchControls == null)
+            {
+                this.touchControls = gameObject.AddComponent<WaitRoomTouchControls>();
+                this.touchControls.Initialize(this, GetComponent<WaitRoomPlayerMovement>());
+            }
+            else
+            {
+                this.touchControls.enabled = true;
+            }
+        }
+    }
+
+
+    // 총알 이동과 로컬 공격 입력 및 범위 표시
     private void LateUpdate()
     {
         // 대기실을 떠날 때 남은 총알 제거와 예약된 점사 취소
@@ -89,6 +119,7 @@ public sealed class WaitRoomPlayerShooting : NetworkBehaviour
         {
             ClearBullets();
             this.remainingBurstBullets = 0;
+            ClearAimInput();
             return;
         }
 
@@ -105,15 +136,17 @@ public sealed class WaitRoomPlayerShooting : NetworkBehaviour
             {
                 // 사망 전에 예약된 점사만 취소
                 this.remainingBurstBullets = 0;
+                ClearAimInput();
                 return;
             }
 
             AdvanceBurst(now);
-            TryStartBurst(now);
+            UpdateLocalAim(now);
         }
         else
         {
             this.remainingBurstBullets = 0;
+            ClearAimInput();
         }
     }
 
@@ -130,36 +163,72 @@ public sealed class WaitRoomPlayerShooting : NetworkBehaviour
     }
 
 
-    // 좌클릭 지점을 월드 좌표로 변환해 점사 시작
-    private void TryStartBurst(double now)
+    // 터치 제스처의 확정 방향을 다음 발사 처리에 전달
+    internal void RequestTouchShot(Vector2 direction)
     {
-        // 탄약 부족과 진행 중인 점사 및 입력 잠금 중 클릭 제외
+        // 이전 입력의 반복 발사를 막기 위한 한 프레임 요청 보관
+        this.requestedTouchShot = direction;
+    }
+
+
+    // 입력 잠금이나 상태 권한 변경 시 조준 표시 및 발사 요청 정리
+    private void ClearAimInput()
+    {
+        // 다음 조작 프레임으로 넘어가는 입력 제거
+        this.requestedTouchShot = Vector2.zero;
+        ShowAimPreview(Vector2.zero);
+    }
+
+
+    // 터치 방향 또는 마우스 방향으로 공격 범위 표시와 발사 처리
+    private void UpdateLocalAim(double now)
+    {
+        // 입력이 잠긴 동안 이전 조준 및 발사 요청 폐기
+        if (!CanAim)
+        {
+            ClearAimInput();
+            return;
+        }
+
+        // 모바일에서 터치가 생성한 브라우저 마우스 이벤트의 중복 발사 차단
+        if (this.touchControls != null)
+        {
+            Vector2 shot = this.requestedTouchShot;
+            this.requestedTouchShot = Vector2.zero;
+            ShowAimPreview(this.touchControls.AimPreviewDirection);
+            TryStartBurst(now, shot);
+            return;
+        }
+
+        // PC 포인터가 게임 영역을 가리킬 때만 해당 방향 표시
         Mouse mouse = Mouse.current;
-        SharedSession session = SharedSession.Instance;
+        Vector2 direction = mouse != null ? ReadPointerDirection(mouse.position.ReadValue()) : Vector2.zero;
+        ShowAimPreview(direction);
 
-        if (mouse == null || !mouse.leftButton.wasPressedThisFrame || AmmoCount == 0 || this.remainingBurstBullets > 0 ||
-            now < this.nextBurstTime || now < this.nextBulletTime ||
-            session.IsBusy || session.IsSceneLoading)
+        if (mouse != null && mouse.leftButton.wasPressedThisFrame)
         {
-            return;
+            TryStartBurst(now, direction);
+        }
+    }
+
+
+    // PC 포인터를 캐릭터와 같은 XY 평면상의 방향으로 변환
+    private Vector2 ReadPointerDirection(Vector2 screenPosition)
+    {
+        // 화면 밖과 방 설정 UI 위에서는 공격과 표시 제외
+        if (!new Rect(0f, 0f, Screen.width, Screen.height).Contains(screenPosition) || IsOverUi(screenPosition))
+        {
+            return Vector2.zero;
         }
 
-        // 방 설정 UI로 향한 클릭은 발사로 전달하지 않음
-        Vector2 screenPosition = mouse.position.ReadValue();
-
-        if (IsOverUi(screenPosition))
-        {
-            return;
-        }
-
+        // 활성 조준 카메라 참조 지연 확보
         if (this.aimCamera == null)
         {
             this.aimCamera = Camera.main;
 
             if (this.aimCamera == null)
             {
-                Debug.LogError("WaitRoomPlayerShooting의 조준 카메라 참조 누락", this);
-                return;
+                return Vector2.zero;
             }
         }
 
@@ -168,14 +237,18 @@ public sealed class WaitRoomPlayerShooting : NetworkBehaviour
         var plane = new Plane(Vector3.forward, origin);
         Ray aim = this.aimCamera.ScreenPointToRay(screenPosition);
 
-        if (!plane.Raycast(aim, out float distance))
-        {
-            return;
-        }
+        return plane.Raycast(aim, out float distance)
+            ? ((Vector2)(aim.GetPoint(distance) - origin)).normalized
+            : Vector2.zero;
+    }
 
-        Vector2 direction = ((Vector2)(aim.GetPoint(distance) - origin)).normalized;
 
-        if (direction == Vector2.zero)
+    // 기존 탄약과 점사 조건으로 한 번의 공격 시작
+    private void TryStartBurst(double now, Vector2 direction)
+    {
+        // 빈 입력과 탄약 부족 및 진행 중인 점사는 발사 없이 종료
+        if (direction == Vector2.zero || AmmoCount == 0 || this.remainingBurstBullets > 0 ||
+            now < this.nextBurstTime || now < this.nextBulletTime)
         {
             return;
         }
@@ -196,6 +269,43 @@ public sealed class WaitRoomPlayerShooting : NetworkBehaviour
     }
 
 
+    // 실제 탄환 사거리와 직경으로 로컬 공격 영역 표시
+    private void ShowAimPreview(Vector2 direction)
+    {
+        // 방향을 표시할 때만 월드 표시 객체 생성
+        if (direction == Vector2.zero)
+        {
+            if (this.aimPreview != null)
+            {
+                this.aimPreview.enabled = false;
+            }
+
+            return;
+        }
+
+        if (this.aimPreview == null)
+        {
+            var visual = new GameObject("Attack Range");
+            visual.transform.SetParent(transform, false);
+            this.aimPreview = visual.AddComponent<SpriteRenderer>();
+            Texture2D texture = Texture2D.whiteTexture;
+            this.aimSprite = Sprite.Create(texture, new Rect(0f, 0f, texture.width, texture.height),
+                new Vector2(0.5f, 0.5f), texture.width);
+            this.aimPreview.sprite = this.aimSprite;
+            this.aimPreview.color = AimColor;
+            this.aimPreview.sortingOrder = AimSortingOrder;
+        }
+
+        // 총알 시작점부터 최대 사거리까지 얇은 사각형 배치
+        Transform visualTransform = this.aimPreview.transform;
+        float angle = Mathf.Atan2(direction.y, direction.x) * Mathf.Rad2Deg;
+        visualTransform.SetPositionAndRotation(transform.position + (Vector3)(direction * (BulletRange * 0.5f)),
+            Quaternion.Euler(0f, 0f, angle));
+        visualTransform.localScale = new Vector3(BulletRange, BulletSize, 1f);
+        this.aimPreview.enabled = true;
+    }
+
+
     // 다음 발의 예약 시간에 점사 진행
     private void AdvanceBurst(double now)
     {
@@ -211,7 +321,7 @@ public sealed class WaitRoomPlayerShooting : NetworkBehaviour
 
 
     // 클릭 프레임의 UI 가림 여부 확인
-    private bool IsOverUi(Vector2 screenPosition)
+    internal bool IsOverUi(Vector2 screenPosition)
     {
         // UI가 없는 씬에서는 월드 입력 허용
         EventSystem current = EventSystem.current;
@@ -465,5 +575,19 @@ public sealed class WaitRoomPlayerShooting : NetworkBehaviour
         this.nextBulletTime = 0;
         this.remainingBurstBullets = 0;
         this.nextReloadTime = 0;
+        ClearAimInput();
+
+        if (this.touchControls != null)
+        {
+            this.touchControls.enabled = false;
+        }
+    }
+
+
+    // 플레이어 제거 시 런타임 미리보기 스프라이트 반환
+    private void OnDestroy()
+    {
+        // 자식 표시 객체와 별개인 스프라이트 리소스 정리
+        Destroy(this.aimSprite);
     }
 }

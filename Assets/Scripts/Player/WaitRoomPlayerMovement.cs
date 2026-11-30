@@ -23,6 +23,7 @@ public sealed class WaitRoomPlayerMovement : NetworkBehaviour
     private PropertyReader<Vector2> positionReader;
     private SharedSession session;
     private Vector2 moveInput;
+    private Vector2 touchMoveInput;
 
 
     // 외형에 필요한 프리팹 참조 확인
@@ -58,15 +59,22 @@ public sealed class WaitRoomPlayerMovement : NetworkBehaviour
     }
 
 
-    // Unity 입력 프레임에서 로컬 WASD 방향을 읽어 틱에 전달
+    // Unity 입력 프레임에서 로컬 조이스틱과 WASD 방향을 읽어 틱에 전달
     private void Update()
     {
         // 다른 참가자와 비활성 입력에서 이전 방향이 남지 않도록 초기화
         Keyboard keyboard = Keyboard.current;
 
-        if (!CanMove() || keyboard == null)
+        if (!CanMove())
         {
             this.moveInput = Vector2.zero;
+            return;
+        }
+
+        // 조이스틱 입력 우선 적용 및 키보드가 없는 환경 지원
+        if (this.touchMoveInput != Vector2.zero || keyboard == null)
+        {
+            this.moveInput = this.touchMoveInput;
             return;
         }
 
@@ -75,6 +83,14 @@ public sealed class WaitRoomPlayerMovement : NetworkBehaviour
             (keyboard.dKey.isPressed ? 1 : 0) - (keyboard.aKey.isPressed ? 1 : 0),
             (keyboard.wKey.isPressed ? 1 : 0) - (keyboard.sKey.isPressed ? 1 : 0));
         this.moveInput = Vector2.ClampMagnitude(direction, 1f);
+    }
+
+
+    // 로컬 터치 컨트롤에서 계산한 이동 방향 보관
+    internal void SetTouchMoveInput(Vector2 direction)
+    {
+        // 다음 입력 프레임에 사용할 조이스틱 방향 저장
+        this.touchMoveInput = direction;
     }
 
 
@@ -135,6 +151,7 @@ public sealed class WaitRoomPlayerMovement : NetworkBehaviour
         Position = position;
         this.previousTickPosition = position;
         this.moveInput = Vector2.zero;
+        this.touchMoveInput = Vector2.zero;
         TeleportRevision++;
     }
 
