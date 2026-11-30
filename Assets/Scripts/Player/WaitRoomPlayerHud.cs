@@ -3,7 +3,7 @@ using TMPro;
 using UnityEngine;
 
 /// <summary>
-/// 대기실 캐릭터 위에 체력과 닉네임 및 로컬 탄약을 표시
+/// 대기실 캐릭터와 경험치 박스의 체력과 피해 수치 및 캐릭터 정보 표시
 /// </summary>
 [DefaultExecutionOrder(20)]
 public sealed class WaitRoomPlayerHud : MonoBehaviour
@@ -15,6 +15,9 @@ public sealed class WaitRoomPlayerHud : MonoBehaviour
     [SerializeField] private string fixedNickname;
     [SerializeField] private Sprite barSprite;
     [SerializeField] private TMP_FontAsset nicknameFont;
+
+    // 캐릭터 대신 표시할 경험치 박스의 상태
+    [SerializeField] private ExperienceBox experienceBox;
 
     // 캐릭터 기준 체력바 위치와 크기
     private const float HealthOffset = 0.87f;
@@ -63,6 +66,7 @@ public sealed class WaitRoomPlayerHud : MonoBehaviour
     private TextMeshPro healthLabel;
     private NetworkString<_32> displayedNickname;
     private readonly DamageLabel[] damageLabels = new DamageLabel[MaxDamageLabels];
+    private float damageAnchor = NicknameOffset;
 
     /// <summary>
     /// 재사용하는 피해 텍스트와 사라질 시간
@@ -81,10 +85,11 @@ public sealed class WaitRoomPlayerHud : MonoBehaviour
     private void Awake()
     {
         // 상태나 표시 에셋 참조가 빠진 경우 이 컴포넌트만 중단
+        bool isBoxHud = this.experienceBox != null;
         bool isFixedTarget = !string.IsNullOrWhiteSpace(this.fixedNickname);
 
-        if (this.health == null || this.barSprite == null || this.nicknameFont == null ||
-            (!isFixedTarget && (this.shooting == null || this.player == null)))
+        if (this.barSprite == null || this.nicknameFont == null ||
+            (!isBoxHud && (this.health == null || (!isFixedTarget && (this.shooting == null || this.player == null)))))
         {
             Debug.LogError("WaitRoomPlayerHud의 상태 또는 표시 에셋 참조 누락", this);
             enabled = false;
@@ -101,6 +106,14 @@ public sealed class WaitRoomPlayerHud : MonoBehaviour
         this.healthLabel.fontStyle = FontStyles.Bold;
         this.healthLabel.outlineColor = Color.black;
         this.healthLabel.outlineWidth = HealthTextOutline;
+
+        // 박스는 체력바 위에 피해 숫자 표시
+        if (isBoxHud)
+        {
+            this.damageAnchor = RemoteHealthOffset;
+            return;
+        }
+
         this.nicknameLabel = CreateLabel("Player Nickname", NicknameOffset, NicknameFontSize);
         this.nicknameLabel.text = this.fixedNickname ?? string.Empty;
     }
@@ -109,8 +122,12 @@ public sealed class WaitRoomPlayerHud : MonoBehaviour
     // 체력 컴포넌트의 피해 표시와 보정 구독
     private void OnEnable()
     {
-        // 필수 참조 검사에 성공한 HUD만 피해 통지 수신
-        if (this.health != null)
+        // HUD가 표시하는 대상의 피해 통지만 구독
+        if (this.experienceBox != null)
+        {
+            this.experienceBox.DamageDisplayed += ShowBoxDamage;
+        }
+        else if (this.health != null)
         {
             this.health.DamageDisplayed += ShowDamage;
         }
@@ -121,7 +138,11 @@ public sealed class WaitRoomPlayerHud : MonoBehaviour
     private void OnDisable()
     {
         // 비활성화된 HUD에 후속 피해 이벤트 전달 차단
-        if (this.health != null)
+        if (this.experienceBox != null)
+        {
+            this.experienceBox.DamageDisplayed -= ShowBoxDamage;
+        }
+        else if (this.health != null)
         {
             this.health.DamageDisplayed -= ShowDamage;
         }
@@ -133,35 +154,35 @@ public sealed class WaitRoomPlayerHud : MonoBehaviour
     // 최신 체력과 탄약 및 닉네임 반영
     private void LateUpdate()
     {
+        // 파괴된 박스의 체력바를 숨긴 뒤에도 마지막 피해 숫자는 수명만큼 표시
+        if (this.experienceBox != null)
+        {
+            int currentHealth = this.experienceBox.CurrentHealth;
+            UpdateHealthBar(currentHealth > 0, currentHealth, currentHealth / (float)ExperienceBox.MaxHealth, RemoteHealthOffset);
+            UpdateDamageLabels(this.experienceBox.IsAvailable, this.damageAnchor);
+            return;
+        }
+
         // 대기실에서만 표시하고 로컬 캐릭터에만 탄약 표시
         bool showHud = this.health.IsInWaitRoom && !this.health.IsDead;
         bool showAmmo = showHud && this.shooting != null && this.shooting.HasLocalControl;
-        this.background.enabled = showHud;
         this.nicknameLabel.enabled = showHud;
-        this.healthLabel.enabled = showHud;
         UpdateAmmo(showAmmo);
+
+        // 로컬과 상대의 체력바 높이를 따로 적용하고 닉네임 간격 유지
+        float healthOffset = showAmmo ? HealthOffset : RemoteHealthOffset;
+        UpdateHealthBar(showHud, showHud ? this.health.DisplayHealth : 0,
+            showHud ? this.health.DisplayHealthFraction : 0f, healthOffset);
 
         if (!showHud)
         {
-            this.fill.enabled = false;
             UpdateDamageLabels(false, 0f);
             return;
         }
 
-        // 로컬과 상대의 체력바 높이를 따로 적용하고 닉네임 간격 유지
-        float healthOffset = showAmmo ? HealthOffset : RemoteHealthOffset;
-        float nicknameOffset = healthOffset + (NicknameOffset - HealthOffset);
-        this.background.transform.localPosition = new Vector3(0f, healthOffset, 0f);
-        this.healthLabel.transform.localPosition = new Vector3(0f, healthOffset, 0f);
-        this.nicknameLabel.transform.localPosition = new Vector3(0f, nicknameOffset, 0f);
-
-        // 왼쪽 끝을 고정하고 오른쪽 끝부터 체력 감소 표시
-        float width = FillWidth * this.health.DisplayHealthFraction;
-        this.fill.enabled = width > 0f;
-        this.fill.transform.localPosition = new Vector3((width - FillWidth) * 0.5f, healthOffset, 0f);
-        this.fill.transform.localScale = new Vector3(width, FillHeight, 1f);
-        this.healthLabel.SetText("{0:0}", this.health.DisplayHealth);
-        UpdateDamageLabels(true, nicknameOffset);
+        this.damageAnchor = healthOffset + (NicknameOffset - HealthOffset);
+        this.nicknameLabel.transform.localPosition = new Vector3(0f, this.damageAnchor, 0f);
+        UpdateDamageLabels(true, this.damageAnchor);
 
         // 고정 닉네임을 쓰는 허수아비는 플레이어 이름 동기화 생략
         if (this.player == null)
@@ -177,6 +198,37 @@ public sealed class WaitRoomPlayerHud : MonoBehaviour
             this.displayedNickname = nickname;
             this.nicknameLabel.text = nickname.ToString();
         }
+    }
+
+
+    // 공통 체력바 크기와 남은 체력 수치 갱신
+    private void UpdateHealthBar(bool showBar, int healthValue, float healthFraction, float height)
+    {
+        // 숨긴 체력바의 표시 상태만 갱신
+        this.background.enabled = showBar;
+        this.healthLabel.enabled = showBar;
+        this.fill.enabled = showBar && healthFraction > 0f;
+
+        if (!showBar)
+        {
+            return;
+        }
+
+        // 왼쪽 끝을 고정하고 오른쪽 끝부터 체력 감소 표시
+        float width = FillWidth * healthFraction;
+        this.background.transform.localPosition = new Vector3(0f, height, 0f);
+        this.healthLabel.transform.localPosition = new Vector3(0f, height, 0f);
+        this.fill.transform.localPosition = new Vector3((width - FillWidth) * 0.5f, height, 0f);
+        this.fill.transform.localScale = new Vector3(width, FillHeight, 1f);
+        this.healthLabel.SetText("{0:0}", healthValue);
+    }
+
+
+    // 박스의 확정 피해를 공통 팝업에 전달
+    private void ShowBoxDamage(int damage)
+    {
+        // 박스의 상태 권한이 확정해 전달한 숫자 사용
+        ShowDamage(0, damage, false);
     }
 
 
@@ -214,7 +266,7 @@ public sealed class WaitRoomPlayerHud : MonoBehaviour
 
         // 첫 줄에서 큰 흰색 숫자로 시작하고 기존 숫자는 다음 프레임부터 이동
         label.Text.SetText("-{0:0}", damage);
-        label.Text.transform.localPosition = new Vector3(0f, this.nicknameLabel.transform.localPosition.y + DamageOffset, 0f);
+        label.Text.transform.localPosition = new Vector3(0f, this.damageAnchor + DamageOffset, 0f);
         label.Text.transform.localScale = Vector3.one * DamagePopScale;
         label.ShotId = shotId;
         label.Damage = damage;

@@ -1816,7 +1816,6 @@ MonoBehaviour:
   startScenePath: Assets/Scenes/Start.unity
   menuScenePath: Assets/Scenes/MainMenu.unity
   waitRoomScenePath: Assets/Scenes/WaitRoom.unity
-  gameScenePath: Assets/Scenes/GameTest.unity
 --- !u!4 &838933625
 Transform:
   m_ObjectHideFlags: 0

@@ -40,7 +40,7 @@ public sealed class SharedSession : MonoBehaviour, INetworkRunnerCallbacks
     [SerializeField] private string startScenePath = "Assets/Scenes/Start.unity";
     [SerializeField] private string menuScenePath = "Assets/Scenes/MainMenu.unity";
     [SerializeField] private string waitRoomScenePath = "Assets/Scenes/WaitRoom.unity";
-    [SerializeField] private string gameScenePath = "Assets/Scenes/GameTest.unity";
+    [SerializeField] private string gameScenePath = "";
 
     // 플레이어 식별 검색과 로비 목록 분류
     private readonly Dictionary<PlayerRef, PlayerRoomState> players = new Dictionary<PlayerRef, PlayerRoomState>(MaxPlayers);
@@ -78,6 +78,8 @@ public sealed class SharedSession : MonoBehaviour, INetworkRunnerCallbacks
     // 작업 가능 여부와 새로고침 제한 시간 조회
     public bool IsBusy => this.isBusy;
     public bool IsSceneLoading { get; private set; }
+    internal bool HasConfiguredGameScene => !string.IsNullOrEmpty(this.gameScenePath) &&
+        SceneUtility.GetBuildIndexByScenePath(this.gameScenePath) >= 0;
     public bool HasSessionList => this.hasSessionList;
     public float RefreshRemaining => Mathf.Max(0f, RefreshInterval - (Time.realtimeSinceStartup - this.lastRefresh));
 
@@ -1316,7 +1318,7 @@ public sealed class SharedSession : MonoBehaviour, INetworkRunnerCallbacks
         // 로딩 잠금을 해제하고 실제 게임 Scene이 있으면 메뉴 숨김 상태로 전환
         IsSceneLoading = false;
 
-        if (SceneManager.GetSceneByPath(this.gameScenePath).isLoaded)
+        if (HasConfiguredGameScene && SceneManager.GetSceneByPath(this.gameScenePath).isLoaded)
         {
             CurrentScreen = Screen.Game;
             CompleteGameFade();

@@ -24,8 +24,9 @@ public sealed class RoomGameState : NetworkBehaviour, IStateAuthorityChanged
     public bool IsMasterSettled => Runner != null && Runner.IsRunning &&
         Runner.GetMasterClient() != PlayerRef.None && Runner.GetMasterClient() == GetNextMaster();
 
-    // 방장 권한과 플레이어 준비 조건 조회
+    // 게임 씬 등록 여부와 방장 권한 및 플레이어 준비 조건 조회
     public bool CanStart => this.session != null &&
+        this.session.HasConfiguredGameScene &&
         Object != null &&
         Object.IsValid &&
         Object.HasStateAuthority &&

@@ -45,6 +45,7 @@ public sealed class WaitRoomPlayerShooting : NetworkBehaviour
     // 총알 상태와 반복 판정용 버퍼
     private readonly List<Bullet> bullets = new();
     private readonly List<WaitRoomPlayerHealth> targets = new(SharedSession.MaxPlayers);
+    private readonly List<ExperienceBox> experienceBoxes = new();
     private int shotId;
 
     // 로컬 조준과 화면 UI 판정용 참조
@@ -275,10 +276,13 @@ public sealed class WaitRoomPlayerShooting : NetworkBehaviour
         }
 
         this.targets.Clear();
+        this.experienceBoxes.Clear();
 
+        // 같은 Runner의 캐릭터와 경험치 박스를 명중 후보에 포함
         if (isShooter)
         {
             Runner.GetAllBehaviours(this.targets);
+            Runner.GetAllBehaviours(this.experienceBoxes);
         }
 
         // 같은 틱의 중복 판정 방지와 제거 순서 유지를 위한 역순 처리
@@ -298,14 +302,26 @@ public sealed class WaitRoomPlayerShooting : NetworkBehaviour
             bullet.LastTick = currentTick;
             float step = Mathf.Min(BulletSpeed * Runner.DeltaTime * elapsedTicks, bullet.RemainingDistance);
 
-            if (isShooter && TryFindHit(bullet, step, out WaitRoomPlayerHealth target, out float hitDistance))
+            // 가장 먼저 닿은 대상에만 피해를 주고 기존 캐릭터 피격 연출 유지
+            if (isShooter)
             {
-                Vector2 hitPoint = bullet.Position + bullet.Direction * hitDistance;
-                Vector2 hitOffset = hitPoint - (Vector2)target.transform.position;
-                target.PreviewDamage(bullet.Id, BulletDamage);
-                // 피격 가능했던 대상의 상태 버전을 명중 요청에 고정
-                RPC_Hit(bullet.Id, target.Id, target.DamageWindow, hitOffset, bullet.Direction);
-                continue;
+                bool hitCharacter = TryFindHit(bullet, step, out WaitRoomPlayerHealth target, out float hitDistance);
+
+                if (TryFindBoxHit(bullet, hitDistance, out ExperienceBox box))
+                {
+                    RPC_Hit(bullet.Id, box.Id, 0, Vector2.zero, bullet.Direction);
+                    continue;
+                }
+
+                if (hitCharacter)
+                {
+                    Vector2 hitPoint = bullet.Position + bullet.Direction * hitDistance;
+                    Vector2 hitOffset = hitPoint - (Vector2)target.transform.position;
+                    target.PreviewDamage(bullet.Id, BulletDamage);
+                    // 피격 가능했던 대상의 상태 버전을 명중 요청에 고정
+                    RPC_Hit(bullet.Id, target.Id, target.DamageWindow, hitOffset, bullet.Direction);
+                    continue;
+                }
             }
 
             // 다음 프레임 판정 시작점과 표시 좌표 갱신
@@ -353,6 +369,35 @@ public sealed class WaitRoomPlayerShooting : NetworkBehaviour
     }
 
 
+    // 이동 구간에서 가장 먼저 닿은 경험치 박스 검색
+    private bool TryFindBoxHit(Bullet bullet, float step, out ExperienceBox target)
+    {
+        // 대기실 피격 범위와 같은 탄환 크기로 박스 경계 확장
+        target = null;
+        float closestDistance = step;
+        var ray = new Ray(bullet.Position, bullet.Direction);
+
+        foreach (ExperienceBox candidate in this.experienceBoxes)
+        {
+            if (candidate == null || !candidate.TryGetHitBounds(out Bounds bounds))
+            {
+                continue;
+            }
+
+            bounds.center = new Vector3(bounds.center.x, bounds.center.y, 0f);
+            bounds.Expand(BulletSize);
+
+            if (bounds.IntersectRay(ray, out float distance) && distance <= closestDistance)
+            {
+                closestDistance = distance;
+                target = candidate;
+            }
+        }
+
+        return target != null;
+    }
+
+
     // 각 화면의 총알을 제거하고 대상에게 피해 확정 요청
     [Rpc(RpcSources.StateAuthority, RpcTargets.All, TickAligned = false)]
     private void RPC_Hit(int id, NetworkBehaviourId targetId, int damageWindow, Vector2 hitOffset, Vector2 direction, RpcInfo info = default)
@@ -367,7 +412,17 @@ public sealed class WaitRoomPlayerShooting : NetworkBehaviour
             }
         }
 
-        if (Runner.TryFindBehaviour(targetId, out WaitRoomPlayerHealth target) && target != null && target != this.health)
+        // 대기실 박스와 캐릭터의 피해를 각 상태 권한에 위임
+        if (!Runner.TryFindBehaviour(targetId, out NetworkBehaviour hitTarget))
+        {
+            return;
+        }
+
+        if (this.health.IsInWaitRoom && hitTarget is ExperienceBox box && box != null)
+        {
+            box.ApplyDamage(BulletDamage);
+        }
+        else if (hitTarget is WaitRoomPlayerHealth target && target != null && target != this.health)
         {
             // 대상의 상태 권한에서 피해와 피격 연출 승인
             PlayerRef attacker = info.IsInvokeLocal ? Runner.LocalPlayer : info.Source;
@@ -403,6 +458,7 @@ public sealed class WaitRoomPlayerShooting : NetworkBehaviour
         // 다음 스폰에 남을 발사 제한과 재사용 버퍼 초기화
         ClearBullets();
         this.targets.Clear();
+        this.experienceBoxes.Clear();
         this.shotId = 0;
         AmmoCount = MaxAmmo;
         this.nextBurstTime = 0;
