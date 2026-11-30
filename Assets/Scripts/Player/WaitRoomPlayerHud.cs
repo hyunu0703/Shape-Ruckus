@@ -16,6 +16,10 @@ public sealed class WaitRoomPlayerHud : MonoBehaviour
     [SerializeField] private Sprite barSprite;
     [SerializeField] private TMP_FontAsset nicknameFont;
 
+    // 플레이어의 원형 레벨 배지 외형과 표시 객체
+    [SerializeField] private Sprite levelDiscSprite;
+    private WaitRoomLevelBadge levelBadge;
+
     // 캐릭터 대신 표시할 경험치 박스의 상태
     [SerializeField] private ExperienceBox experienceBox;
 
@@ -116,6 +120,18 @@ public sealed class WaitRoomPlayerHud : MonoBehaviour
 
         this.nicknameLabel = CreateLabel("Player Nickname", NicknameOffset, NicknameFontSize);
         this.nicknameLabel.text = this.fixedNickname ?? string.Empty;
+
+        // 플레이어만 체력바 옆에 레벨 배지 표시
+        if (this.player != null)
+        {
+            if (this.levelDiscSprite == null)
+            {
+                Debug.LogError("WaitRoomPlayerHud의 레벨 배지 스프라이트 참조 누락", this);
+                return;
+            }
+
+            this.levelBadge = new WaitRoomLevelBadge(transform, this.nicknameFont, this.levelDiscSprite);
+        }
     }
 
 
@@ -148,6 +164,7 @@ public sealed class WaitRoomPlayerHud : MonoBehaviour
         }
 
         UpdateDamageLabels(false, 0f);
+        this.levelBadge?.SetVisible(false);
     }
 
 
@@ -173,6 +190,7 @@ public sealed class WaitRoomPlayerHud : MonoBehaviour
         float healthOffset = showAmmo ? HealthOffset : RemoteHealthOffset;
         UpdateHealthBar(showHud, showHud ? this.health.DisplayHealth : 0,
             showHud ? this.health.DisplayHealthFraction : 0f, healthOffset);
+        this.levelBadge?.SetVisible(showHud);
 
         if (!showHud)
         {
@@ -188,6 +206,13 @@ public sealed class WaitRoomPlayerHud : MonoBehaviour
         if (this.player == null)
         {
             return;
+        }
+
+        // 체력바와 같은 높이의 왼쪽 끝에 복제된 경험치 진행률 표시
+        if (this.levelBadge != null)
+        {
+            this.player.GetLevelProgress(out int level, out float progress);
+            this.levelBadge.UpdateDisplay(level, progress, new Vector2(-BackgroundWidth * 0.5f, healthOffset));
         }
 
         // 네트워크 닉네임이 도착하거나 바뀔 때만 표시 문자열 변환

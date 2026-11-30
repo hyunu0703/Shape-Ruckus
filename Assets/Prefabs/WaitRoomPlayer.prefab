@@ -185,6 +185,7 @@ MonoBehaviour:
   player: {fileID: 4937124629873310602}
   barSprite: {fileID: 21300000, guid: 69480b8be5824b3798d9cfde55fc6f78, type: 3}
   nicknameFont: {fileID: 11400000, guid: 8cdfa53debc964344af7f40348e66f4b, type: 2}
+  levelDiscSprite: {fileID: 21300000, guid: cd53f38746cb44df9239f16d50de8be8, type: 3}
 --- !u!114 &3164254339015722652
 MonoBehaviour:
   m_ObjectHideFlags: 0

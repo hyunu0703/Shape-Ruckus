@@ -1,7 +1,7 @@
 using Fusion;
 
 /// <summary>
-/// 개별 플레이어 식별 정보와 닉네임 및 준비 상태 동기화
+/// 개별 플레이어 식별 정보와 준비 상태 및 누적 경험치 동기화
 /// </summary>
 public sealed class PlayerRoomState : NetworkBehaviour
 {
@@ -16,6 +16,11 @@ public sealed class PlayerRoomState : NetworkBehaviour
     [Networked, OnChangedRender(nameof(OnReadyChanged))]
     public NetworkBool IsReady { get; private set; }
 
+    // 1레벨 시작과 첫 레벨업 기준 및 3레벨부터의 기존 누적 경험치 기준
+    private static readonly int[] LevelThresholds = { 0, 1, 3, 5, 7, 9, 11, 14, 17, 20, 24, 28, 33, 38, 44 };
+    [Networked]
+    public int Experience { get; private set; }
+
     // 로컬 데이터 등록과 해제에 사용하는 참조
     private SharedSession session;
     private PlayerRef registeredPlayer;
@@ -29,6 +34,36 @@ public sealed class PlayerRoomState : NetworkBehaviour
         Nickname = SharedSession.Instance.Nickname;
         IsReady = Runner.IsSharedModeMasterClient && SharedSession.Instance.RoomState != null &&
             SharedSession.Instance.RoomState.IsMasterSettled;
+    }
+
+
+    // 박스가 확정한 경험치 한 개를 획득자의 상태에 누적
+    internal void AddExperience()
+    {
+        // 플레이어 상태 권한에서만 경험치 변경
+        if (Object != null && Object.IsValid && Object.HasStateAuthority && Experience < int.MaxValue)
+        {
+            Experience++;
+        }
+    }
+
+
+    // 누적 경험치에서 현재 레벨과 다음 레벨까지의 진행률 계산
+    internal void GetLevelProgress(out int level, out float progress)
+    {
+        // 가장 높은 레벨부터 누적 경험치 기준 비교
+        int experience = Experience;
+        int levelIndex = LevelThresholds.Length - 1;
+
+        while (experience < LevelThresholds[levelIndex])
+        {
+            levelIndex--;
+        }
+
+        // 다음 레벨까지 필요한 경험치 개수에 비례해 원형 표시 채움
+        level = levelIndex + 1;
+        progress = levelIndex == LevelThresholds.Length - 1 ? 1f :
+            (experience - LevelThresholds[levelIndex]) / (float)(LevelThresholds[levelIndex + 1] - LevelThresholds[levelIndex]);
     }
 
 

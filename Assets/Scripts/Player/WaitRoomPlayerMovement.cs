@@ -108,6 +108,26 @@ public sealed class WaitRoomPlayerMovement : NetworkBehaviour
     }
 
 
+    // 경험치 충돌에 사용할 살아 있는 플레이어의 네트워크 위치와 범위 제공
+    internal bool TryGetPickupBounds(out Vector2 center, out Vector2 extents)
+    {
+        // 유효한 대기실 캐릭터만 경험치 획득 후보에 포함
+        center = default;
+        extents = default;
+
+        if (this.appearance == null || this.health == null || !this.health.IsInWaitRoom || this.health.IsDead)
+        {
+            return false;
+        }
+
+        // 렌더 프레임 보간 위치를 네트워크 틱 위치로 교체
+        Bounds bounds = this.appearance.bounds;
+        center = Position + (Vector2)(bounds.center - transform.position);
+        extents = bounds.extents;
+        return true;
+    }
+
+
     // 상태 권한의 부활 위치를 보간 없이 적용
     internal void TeleportForRespawn(Vector2 position)
     {
