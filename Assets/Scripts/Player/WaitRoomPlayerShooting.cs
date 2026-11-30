@@ -171,37 +171,58 @@ public sealed class WaitRoomPlayerShooting : NetworkBehaviour
     }
 
 
-    // 모바일 공격 탭에서 사거리 안의 가장 가까운 상대 방향 조회
+    // 모바일 공격 탭에서 사거리 안의 가장 가까운 피격 대상 방향 조회
     internal Vector2 FindTouchAutoAimDirection()
     {
-        // 현재 세션의 플레이어 후보만 기존 피격 판정 목록에 수집
+        // 현재 세션의 플레이어, 허수아비, 경험치 상자를 기존 피격 후보 목록에 수집
         this.targets.Clear();
+        this.experienceBoxes.Clear();
         Runner.GetAllBehaviours(this.targets);
+        Runner.GetAllBehaviours(this.experienceBoxes);
         Vector2 origin = transform.position;
         Vector2 closestOffset = Vector2.zero;
         float closestDistanceSquared = BulletRange * BulletRange;
 
         foreach (WaitRoomPlayerHealth candidate in this.targets)
         {
-            // 자신과 현재 피격할 수 없는 플레이어 제외
+            // 자신과 현재 피격할 수 없는 캐릭터 제외
             if (candidate == null || candidate == this.health || !candidate.TryGetHitBounds(out Bounds bounds))
             {
                 continue;
             }
 
-            // 월드 XY 평면에서 피격 범위 중심까지의 거리 비교
-            Vector2 offset = (Vector2)bounds.center - origin;
-            float distanceSquared = offset.sqrMagnitude;
+            ConsiderTouchAimTarget(origin, bounds, ref closestDistanceSquared, ref closestOffset);
+        }
 
-            if (distanceSquared <= closestDistanceSquared && distanceSquared > 0f)
+        foreach (ExperienceBox candidate in this.experienceBoxes)
+        {
+            // 파괴 상태를 포함해 현재 피격할 수 없는 상자 제외
+            if (candidate == null || !candidate.TryGetHitBounds(out Bounds bounds))
             {
-                closestDistanceSquared = distanceSquared;
-                closestOffset = offset;
+                continue;
             }
+
+            ConsiderTouchAimTarget(origin, bounds, ref closestDistanceSquared, ref closestOffset);
         }
 
         // 유효한 조준 방향이 없으면 발사 입력 생략
         return closestOffset.normalized;
+    }
+
+
+    // 모든 후보의 피격 범위 중심을 같은 기준으로 비교
+    private static void ConsiderTouchAimTarget(Vector2 origin, Bounds bounds, ref float closestDistanceSquared,
+        ref Vector2 closestOffset)
+    {
+        // 월드 XY 평면에서 사거리와 기존 최단 거리 비교
+        Vector2 offset = (Vector2)bounds.center - origin;
+        float distanceSquared = offset.sqrMagnitude;
+
+        if (distanceSquared <= closestDistanceSquared && distanceSquared > 0f)
+        {
+            closestDistanceSquared = distanceSquared;
+            closestOffset = offset;
+        }
     }
 
 
