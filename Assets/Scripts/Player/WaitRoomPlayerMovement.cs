@@ -25,6 +25,10 @@ public sealed class WaitRoomPlayerMovement : NetworkBehaviour
     private Vector2 moveInput;
     private Vector2 touchMoveInput;
 
+    // 상태 권한이 멈춘 캐릭터의 피격 불가 표시 투명도
+    private const float FrozenAlphaScale = 0.35f;
+    private float baseAlpha = 1f;
+
 
     // 외형에 필요한 프리팹 참조 확인
     private void Awake()
@@ -36,7 +40,11 @@ public sealed class WaitRoomPlayerMovement : NetworkBehaviour
         if (this.appearance == null || this.health == null)
         {
             Debug.LogError("WaitRoomPlayerMovement의 스프라이트 또는 체력 참조 누락", this);
+            return;
         }
+
+        // 멈춤 표시 후 복구할 원래 투명도 보관
+        this.baseAlpha = this.appearance.color.a;
     }
 
 
@@ -172,6 +180,11 @@ public sealed class WaitRoomPlayerMovement : NetworkBehaviour
         {
             return;
         }
+
+        // 생존 신호가 끊긴 원격 캐릭터는 반투명으로 피격 불가 상태 표시
+        Color color = this.appearance.color;
+        color.a = this.health.IsFrozen ? this.baseAlpha * FrozenAlphaScale : this.baseAlpha;
+        this.appearance.color = color;
 
         // 로컬은 Fusion의 로컬 렌더 시간으로 이전 틱과 현재 틱 사이 보간
         Vector2 position = Position;

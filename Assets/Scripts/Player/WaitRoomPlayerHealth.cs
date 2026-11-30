@@ -27,6 +27,12 @@ public sealed class WaitRoomPlayerHealth : NetworkBehaviour
     private const float RecoveryInterval = 0.5f;
     private const float RecoveryFraction = 0.05f;
 
+    // 상태 권한의 생존 신호 주기와 브라우저 백그라운드 등으로 멈춘 것으로 보는 기준
+    private const float HeartbeatInterval = 0.5f;
+    private const double FrozenTimeout = 2.0;
+    private int observedHeartbeat;
+    private double heartbeatReceivedAt;
+
     // 현재 체력과 대기실 참가 상태
     [Networked]
     public int CurrentHealth { get; private set; }
@@ -40,6 +46,8 @@ public sealed class WaitRoomPlayerHealth : NetworkBehaviour
     private TickTimer StateTimer { get; set; }
     [Networked]
     internal int DamageWindow { get; private set; }
+    [Networked]
+    private int HeartbeatTick { get; set; }
     private SharedSession session;
     private const int RecentHitCapacity = 256;
     private readonly HashSet<(NetworkBehaviourId Shooter, int Shot)> recentHits = new();
@@ -70,7 +78,10 @@ public sealed class WaitRoomPlayerHealth : NetworkBehaviour
     internal int RespawnSeconds => IsDead
         ? Mathf.Max(1, Mathf.CeilToInt(StateTimer.RemainingTime(Runner) ?? 0f))
         : 0;
-    private bool CanTakeDamage => IsInWaitRoom && State == LifeState.Alive;
+    // 다른 화면에서 생존 신호가 끊긴 원격 캐릭터 판정
+    internal bool IsFrozen => IsInWaitRoom && !Object.HasStateAuthority &&
+        Time.unscaledTimeAsDouble - this.heartbeatReceivedAt > FrozenTimeout;
+    private bool CanTakeDamage => IsInWaitRoom && State == LifeState.Alive && !IsFrozen;
     internal int DisplayHealth => this.pendingDamage.Count > 0
         ? Mathf.Max(0, this.confirmedHealth - this.pendingTotal)
         : LatestConfirmedHealth;
@@ -116,8 +127,21 @@ public sealed class WaitRoomPlayerHealth : NetworkBehaviour
     // 상태 전이와 무피격 체력 회복
     public override void FixedUpdateNetwork()
     {
-        // 상태 소유자의 틱에서만 부활과 무적 종료 확정
-        if (!Object.HasStateAuthority || !IsInWaitRoom)
+        // 상태 소유자의 틱에서만 생존 신호와 부활 및 무적 종료 확정
+        if (!Object.HasStateAuthority)
+        {
+            return;
+        }
+
+        // 씬 이동 중에도 일정 주기로 생존 신호를 갱신해 다른 화면의 멈춤 오판 방지
+        int heartbeatTicks = Mathf.Max(1, Mathf.RoundToInt(HeartbeatInterval / Runner.DeltaTime));
+
+        if (Runner.Tick.Raw - HeartbeatTick >= heartbeatTicks)
+        {
+            HeartbeatTick = Runner.Tick.Raw;
+        }
+
+        if (!IsInWaitRoom)
         {
             return;
         }
@@ -197,15 +221,25 @@ public sealed class WaitRoomPlayerHealth : NetworkBehaviour
         this.pendingTotal = 0;
         this.confirmedHealth = 0;
         this.confirmedRevision = 0;
+        this.observedHeartbeat = 0;
+        this.heartbeatReceivedAt = 0;
     }
 
 
-    // 응답이 끊긴 경우 네트워크 체력 표시로 복귀
+    // 원격 생존 신호 수신 기록과 응답이 끊긴 예측 표시 복귀
     public override void Render()
     {
-        // 대기 중인 첫 탄환이 만료되면 포함 여부를 알 수 없는 예측 묶음 해제
+        // 상태 권한이 갱신한 생존 신호를 이 화면의 수신 시각으로 기록
+        if (!Object.HasStateAuthority && HeartbeatTick != this.observedHeartbeat)
+        {
+            this.observedHeartbeat = HeartbeatTick;
+            this.heartbeatReceivedAt = Time.unscaledTimeAsDouble;
+        }
+
+        // 첫 탄환 만료나 대상 멈춤 시 포함 여부를 알 수 없는 예측 묶음 해제
         if (this.pendingDamage.Count == 0 ||
-            (this.predictedDamageWindow == DamageWindow && Time.unscaledTimeAsDouble < this.pendingDamage[0].ExpiresAt))
+            (this.predictedDamageWindow == DamageWindow && !IsFrozen &&
+            Time.unscaledTimeAsDouble < this.pendingDamage[0].ExpiresAt))
         {
             return;
         }
@@ -225,6 +259,10 @@ public sealed class WaitRoomPlayerHealth : NetworkBehaviour
     {
         // 체력은 캐릭터의 상태 권한에서만 초기화
         this.session = SharedSession.Instance;
+
+        // 원격 캐릭터는 스폰 시점부터 생존 신호 대기 시간 측정
+        this.observedHeartbeat = HeartbeatTick;
+        this.heartbeatReceivedAt = Time.unscaledTimeAsDouble;
 
         if (Object.HasStateAuthority)
         {
@@ -310,8 +348,10 @@ public sealed class WaitRoomPlayerHealth : NetworkBehaviour
             this.recentHits.Remove(this.hitOrder.Dequeue());
         }
 
-        // 사망이나 부활 보호 중에 도착한 요청과 이전 생명 구간의 명중 거절
-        if (!CanTakeDamage || damageWindow != DamageWindow)
+        // 사망이나 부활 보호 중 요청과 이전 생명 구간 및 이 화면이 멈춘 동안 쌓인 명중 거절
+        bool resumedFromFreeze = Time.unscaledDeltaTime > FrozenTimeout;
+
+        if (!CanTakeDamage || damageWindow != DamageWindow || resumedFromFreeze)
         {
             RPC_ConfirmDamage(shotId, 0, CurrentHealth, HealthRevision, DamageWindow, attacker, hitOffset, direction);
             return;
