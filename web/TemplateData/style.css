@@ -23,6 +23,7 @@ body { margin: 0 }
 }
 #unity-stage { position: relative }
 #unity-canvas { display: block; width: 100%; height: auto; aspect-ratio: var(--game-ratio); background: #231F20 }
+.unity-mobile #unity-canvas { touch-action: none }
 #unity-rotate { display: none }
 @media (orientation: portrait) {
     /* Unity 이름 입력은 캔버스 밖에서 브라우저의 텍스트 필드로 표시된다. */
