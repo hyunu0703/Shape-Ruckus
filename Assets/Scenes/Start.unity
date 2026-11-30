@@ -518,8 +518,8 @@ MonoBehaviour:
       m_Calls: []
   m_text: SHAPE RUCKUS
   m_isRightToLeft: 0
-  m_fontAsset: {fileID: 11400000, guid: 8cdfa53debc964344af7f40348e66f4b, type: 2}
-  m_sharedMaterial: {fileID: -5353855705606350556, guid: 8cdfa53debc964344af7f40348e66f4b, type: 2}
+  m_fontAsset: {fileID: 11400000, guid: 148cd754b68449d0bd9e7738b213b770, type: 2}
+  m_sharedMaterial: {fileID: -5353855705606350556, guid: 148cd754b68449d0bd9e7738b213b770, type: 2}
   m_fontSharedMaterials: []
   m_fontMaterial: {fileID: 0}
   m_fontMaterials: []
@@ -778,6 +778,8 @@ MonoBehaviour:
   playerPrefab: {fileID: 4937124629873310602, guid: b042330a4de44ae4b2e7d0bc42f7b387, type: 3}
   startScenePath: Assets/Scenes/Start.unity
   menuScenePath: Assets/Scenes/MainMenu.unity
+  waitRoomScenePath: Assets/Scenes/WaitRoom.unity
+  gameScenePath: 
 --- !u!4 &838933625
 Transform:
   m_ObjectHideFlags: 0
@@ -3844,7 +3846,7 @@ MonoBehaviour:
   m_OnCullStateChanged:
     m_PersistentCalls:
       m_Calls: []
-  m_text: "로딩 중…"
+  m_text: "\uB85C\uB529 \uC911\u2026"
   m_isRightToLeft: 0
   m_fontAsset: {fileID: 11400000, guid: 8cdfa53debc964344af7f40348e66f4b, type: 2}
   m_sharedMaterial: {fileID: -5353855705606350556, guid: 8cdfa53debc964344af7f40348e66f4b, type: 2}

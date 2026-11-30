@@ -15,6 +15,8 @@ public sealed class WaitRoomPlayerHud : MonoBehaviour
     [SerializeField] private string fixedNickname;
     [SerializeField] private Sprite barSprite;
     [SerializeField] private TMP_FontAsset nicknameFont;
+    [SerializeField] private TMP_FontAsset healthFont;
+    [SerializeField] private Material healthMaterialPreset;
 
     // 플레이어의 원형 레벨 배지 외형과 표시 객체
     [SerializeField] private Sprite levelDiscSprite;
@@ -23,6 +25,11 @@ public sealed class WaitRoomPlayerHud : MonoBehaviour
     // 캐릭터 대신 표시할 경험치 박스의 상태
     [SerializeField] private ExperienceBox experienceBox;
 
+    // 체력바와 플레이어 공격 게이지의 가로 및 세로 배율
+    [SerializeField] private Vector2 healthBarScale = new(1.3f, 1.2f);
+    [SerializeField] private Vector2 attackGaugeScale = Vector2.one;
+    private const float MinimumGaugeScale = 0.1f;
+
     // 캐릭터 기준 체력바 위치와 크기
     private const float HealthOffset = 0.87f;
     private const float RemoteHealthOffset = 0.74f;
@@ -30,7 +37,9 @@ public sealed class WaitRoomPlayerHud : MonoBehaviour
     private const float BackgroundHeight = 0.22f;
     private const float FillWidth = 1.40f;
     private const float FillHeight = 0.14f;
-    private const float HealthFontSize = 2.6f;
+    private const float HealthFontSize = 3.6f;
+    private const float HealthCharacterSpacing = -10f;
+    private const float HealthCharacterHorizontalScale = 0.9f;
     private const float HealthTextOutline = 0.20f;
     private static readonly Color BarBackground = new(0.08f, 0.12f, 0.16f);
 
@@ -46,7 +55,7 @@ public sealed class WaitRoomPlayerHud : MonoBehaviour
     private static readonly Color AmmoEmpty = new(0.24f, 0.28f, 0.34f);
 
     // 닉네임 위치와 최대 글자 크기
-    private const float NicknameOffset = 1.20f;
+    private const float NicknameOffset = 1.35f;
     private const float NicknameFontSize = 2.6f;
 
     // 닉네임 위 피해 수치 표시 간격과 수명
@@ -93,6 +102,7 @@ public sealed class WaitRoomPlayerHud : MonoBehaviour
         bool isFixedTarget = !string.IsNullOrWhiteSpace(this.fixedNickname);
 
         if (this.barSprite == null || this.nicknameFont == null ||
+            this.healthFont == null || this.healthMaterialPreset == null ||
             (!isBoxHud && (this.health == null || (!isFixedTarget && (this.shooting == null || this.player == null)))))
         {
             Debug.LogError("WaitRoomPlayerHud의 상태 또는 표시 에셋 참조 누락", this);
@@ -103,15 +113,19 @@ public sealed class WaitRoomPlayerHud : MonoBehaviour
         // 어두운 테두리와 왼쪽에 고정된 초록 게이지 생성
         this.background = CreateBarPart("Health Background", BarBackground, 2);
         this.background.transform.localPosition = new Vector3(0f, HealthOffset, 0f);
-        this.background.transform.localScale = new Vector3(BackgroundWidth, BackgroundHeight, 1f);
         this.fill = CreateBarPart("Health Fill", new Color(0.43f, 0.92f, 0.28f), 3);
-        this.healthLabel = CreateLabel("Health Value", HealthOffset, HealthFontSize);
-        this.healthLabel.color = Color.white;
-        this.healthLabel.fontStyle = FontStyles.Bold;
-        this.healthLabel.outlineColor = Color.black;
-        this.healthLabel.outlineWidth = HealthTextOutline;
 
-        // 박스는 체력바 위에 피해 숫자 표시
+        // 모든 대상의 체력 수치에 공통 폰트와 외곽선 적용
+        this.healthLabel = CreateLabel("Health Value", HealthOffset, HealthFontSize);
+        this.healthLabel.font = this.healthFont;
+        this.healthLabel.fontSharedMaterial = this.healthMaterialPreset;
+        this.healthLabel.fontStyle = FontStyles.Bold;
+        this.healthLabel.color = Color.white;
+        this.healthLabel.characterSpacing = HealthCharacterSpacing;
+        this.healthLabel.characterHorizontalScale = HealthCharacterHorizontalScale;
+        this.healthLabel.alignment = TextAlignmentOptions.MidlineGeoAligned;
+
+        // 상자 피해 숫자의 기준 높이 설정
         if (isBoxHud)
         {
             this.damageAnchor = RemoteHealthOffset;
@@ -171,11 +185,15 @@ public sealed class WaitRoomPlayerHud : MonoBehaviour
     // 최신 체력과 탄약 및 닉네임 반영
     private void LateUpdate()
     {
+        // 모든 대상의 체력바에 인스펙터 배율 적용
+        var healthScale = Vector2.Max(this.healthBarScale, Vector2.one * MinimumGaugeScale);
+
         // 파괴된 박스의 체력바를 숨긴 뒤에도 마지막 피해 숫자는 수명만큼 표시
         if (this.experienceBox != null)
         {
             int currentHealth = this.experienceBox.CurrentHealth;
-            UpdateHealthBar(currentHealth > 0, currentHealth, currentHealth / (float)ExperienceBox.MaxHealth, RemoteHealthOffset);
+            UpdateHealthBar(currentHealth > 0, currentHealth, currentHealth / (float)ExperienceBox.MaxHealth,
+                RemoteHealthOffset, healthScale);
             UpdateDamageLabels(this.experienceBox.IsAvailable, this.damageAnchor);
             return;
         }
@@ -184,12 +202,15 @@ public sealed class WaitRoomPlayerHud : MonoBehaviour
         bool showHud = this.health.IsInWaitRoom && !this.health.IsDead;
         bool showAmmo = showHud && this.shooting != null && this.shooting.HasLocalControl;
         this.nicknameLabel.enabled = showHud;
-        UpdateAmmo(showAmmo);
+        var ammoScale = Vector2.Max(this.attackGaugeScale, Vector2.one * MinimumGaugeScale);
+        UpdateAmmo(showAmmo, ammoScale);
 
         // 로컬과 상대의 체력바 높이를 따로 적용하고 닉네임 간격 유지
-        float healthOffset = showAmmo ? HealthOffset : RemoteHealthOffset;
+        float healthHeightIncrease = BackgroundHeight * Mathf.Max(0f, healthScale.y - 1f) * 0.5f;
+        float ammoHeightIncrease = AmmoHeight * Mathf.Max(0f, ammoScale.y - 1f) * 0.5f;
+        float healthOffset = showAmmo ? HealthOffset + healthHeightIncrease + ammoHeightIncrease : RemoteHealthOffset;
         UpdateHealthBar(showHud, showHud ? this.health.DisplayHealth : 0,
-            showHud ? this.health.DisplayHealthFraction : 0f, healthOffset);
+            showHud ? this.health.DisplayHealthFraction : 0f, healthOffset, healthScale);
         this.levelBadge?.SetVisible(showHud);
 
         if (!showHud)
@@ -198,7 +219,7 @@ public sealed class WaitRoomPlayerHud : MonoBehaviour
             return;
         }
 
-        this.damageAnchor = healthOffset + (NicknameOffset - HealthOffset);
+        this.damageAnchor = healthOffset + (NicknameOffset - HealthOffset) + healthHeightIncrease;
         this.nicknameLabel.transform.localPosition = new Vector3(0f, this.damageAnchor, 0f);
         UpdateDamageLabels(true, this.damageAnchor);
 
@@ -212,7 +233,7 @@ public sealed class WaitRoomPlayerHud : MonoBehaviour
         if (this.levelBadge != null)
         {
             this.player.GetLevelProgress(out int level, out float progress);
-            this.levelBadge.UpdateDisplay(level, progress, new Vector2(-BackgroundWidth * 0.5f, healthOffset));
+            this.levelBadge.UpdateDisplay(level, progress, new Vector2(-BackgroundWidth * healthScale.x * 0.5f, healthOffset));
         }
 
         // 네트워크 닉네임이 도착하거나 바뀔 때만 표시 문자열 변환
@@ -227,7 +248,7 @@ public sealed class WaitRoomPlayerHud : MonoBehaviour
 
 
     // 공통 체력바 크기와 남은 체력 수치 갱신
-    private void UpdateHealthBar(bool showBar, int healthValue, float healthFraction, float height)
+    private void UpdateHealthBar(bool showBar, int healthValue, float healthFraction, float height, Vector2 scale)
     {
         // 숨긴 체력바의 표시 상태만 갱신
         this.background.enabled = showBar;
@@ -240,11 +261,15 @@ public sealed class WaitRoomPlayerHud : MonoBehaviour
         }
 
         // 왼쪽 끝을 고정하고 오른쪽 끝부터 체력 감소 표시
-        float width = FillWidth * healthFraction;
+        float fullWidth = FillWidth * scale.x;
+        float width = fullWidth * healthFraction;
+        float backgroundHeight = BackgroundHeight * scale.y;
+        this.background.transform.localScale = new Vector3(BackgroundWidth * scale.x, backgroundHeight, 1f);
         this.background.transform.localPosition = new Vector3(0f, height, 0f);
-        this.healthLabel.transform.localPosition = new Vector3(0f, height, 0f);
-        this.fill.transform.localPosition = new Vector3((width - FillWidth) * 0.5f, height, 0f);
-        this.fill.transform.localScale = new Vector3(width, FillHeight, 1f);
+        // 체력바 윗변에 숫자의 시각적 중심 정렬
+        this.healthLabel.transform.localPosition = new Vector3(0f, height + backgroundHeight * 0.5f, 0f);
+        this.fill.transform.localPosition = new Vector3((width - fullWidth) * 0.5f, height, 0f);
+        this.fill.transform.localScale = new Vector3(width, FillHeight * scale.y, 1f);
         this.healthLabel.SetText("{0:0}", healthValue);
     }
 
@@ -364,7 +389,7 @@ public sealed class WaitRoomPlayerHud : MonoBehaviour
 
 
     // 로컬 탄약의 칸별 표시 갱신
-    private void UpdateAmmo(bool showAmmo)
+    private void UpdateAmmo(bool showAmmo, Vector2 scale)
     {
         // 완충된 칸 수와 다음 한 칸의 진행률로 각 너비 계산
         int readyAmmo = showAmmo ? this.shooting.AmmoCount : 0;
@@ -383,22 +408,23 @@ public sealed class WaitRoomPlayerHud : MonoBehaviour
                 }
 
                 part = CreateBarPart($"Ammo Slot {index + 1}", AmmoEmpty, 2);
-                float x = (index - (this.ammoParts.Length - 1) * 0.5f) * (AmmoWidth + AmmoGap);
-                part.transform.localPosition = new Vector3(x, AmmoOffset, 0f);
-                part.transform.localScale = new Vector3(AmmoWidth, AmmoHeight, 1f);
                 this.ammoParts[index] = part;
                 this.ammoFills[index] = CreateBarPart($"Ammo Fill {index + 1}", AmmoCharging, 3);
             }
 
             // 충전 중에는 회색으로 채우고 완충된 칸은 주황색으로 표시
             SpriteRenderer ammoFill = this.ammoFills[index];
-            float width = AmmoFillWidth * Mathf.Clamp01(ammo - index);
-            float xOffset = (width - AmmoFillWidth) * 0.5f;
+            float x = (index - (this.ammoParts.Length - 1) * 0.5f) * (AmmoWidth + AmmoGap) * scale.x;
+            part.transform.localPosition = new Vector3(x, AmmoOffset, 0f);
+            part.transform.localScale = new Vector3(AmmoWidth * scale.x, AmmoHeight * scale.y, 1f);
+            float fullWidth = AmmoFillWidth * scale.x;
+            float width = fullWidth * Mathf.Clamp01(ammo - index);
+            float xOffset = (width - fullWidth) * 0.5f;
             part.enabled = showAmmo;
             ammoFill.enabled = showAmmo && width > 0f;
             ammoFill.color = index < readyAmmo ? AmmoReady : AmmoCharging;
             ammoFill.transform.localPosition = part.transform.localPosition + new Vector3(xOffset, 0f, 0f);
-            ammoFill.transform.localScale = new Vector3(width, AmmoFillHeight, 1f);
+            ammoFill.transform.localScale = new Vector3(width, AmmoFillHeight * scale.y, 1f);
         }
     }
 
