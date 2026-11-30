@@ -143,7 +143,7 @@ public sealed class WaitRoomPlayerHud : MonoBehaviour
                 return;
             }
 
-            this.levelBadge = new WaitRoomLevelBadge(transform, this.nicknameFont, this.levelDiscSprite);
+            this.levelBadge = new WaitRoomLevelBadge(transform, this.healthLabel, this.levelDiscSprite);
         }
     }
 
