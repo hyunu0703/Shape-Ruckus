@@ -38,9 +38,8 @@ public sealed class WaitRoomPlayerHud : MonoBehaviour
     private const float FillWidth = 1.40f;
     private const float FillHeight = 0.14f;
     private const float HealthFontSize = 3.6f;
-    private const float HealthCharacterSpacing = -10f;
-    private const float HealthCharacterHorizontalScale = 0.9f;
-    private const float HealthTextOutline = 0.20f;
+    private const float NumericCharacterSpacing = -10f;
+    private const float NumericCharacterHorizontalScale = 0.9f;
     private static readonly Color BarBackground = new(0.08f, 0.12f, 0.16f);
 
     // 탄약 칸 위치와 채움 색상
@@ -68,7 +67,7 @@ public sealed class WaitRoomPlayerHud : MonoBehaviour
     private const float DamagePopTime = 0.14f;
     private const float DamagePopScale = 1.35f;
     private const float DamageShiftTime = 0.12f;
-    private static readonly Color DamageColor = new(1f, 0.38f, 0.28f);
+    private static readonly Color DamageColor = new(1f, 0.25f, 0.25f);
 
     // 상태를 적용할 표시 객체와 최신 닉네임
     private SpriteRenderer background;
@@ -121,8 +120,8 @@ public sealed class WaitRoomPlayerHud : MonoBehaviour
         this.healthLabel.fontSharedMaterial = this.healthMaterialPreset;
         this.healthLabel.fontStyle = FontStyles.Bold;
         this.healthLabel.color = Color.white;
-        this.healthLabel.characterSpacing = HealthCharacterSpacing;
-        this.healthLabel.characterHorizontalScale = HealthCharacterHorizontalScale;
+        this.healthLabel.characterSpacing = NumericCharacterSpacing;
+        this.healthLabel.characterHorizontalScale = NumericCharacterHorizontalScale;
         this.healthLabel.alignment = TextAlignmentOptions.MidlineGeoAligned;
 
         // 상자 피해 숫자의 기준 높이 설정
@@ -309,13 +308,16 @@ public sealed class WaitRoomPlayerHud : MonoBehaviour
         if (label.Text == null)
         {
             label.Text = CreateLabel("Damage Value", 0f, DamageFontSize);
+            label.Text.font = this.healthFont;
+            label.Text.fontSharedMaterial = this.healthMaterialPreset;
             label.Text.fontStyle = FontStyles.Bold;
-            label.Text.outlineColor = Color.black;
-            label.Text.outlineWidth = HealthTextOutline;
+            label.Text.characterSpacing = NumericCharacterSpacing;
+            label.Text.characterHorizontalScale = NumericCharacterHorizontalScale;
         }
 
-        // 첫 줄에서 큰 흰색 숫자로 시작하고 기존 숫자는 다음 프레임부터 이동
+        // 첫 줄에서 큰 빨간색 숫자로 시작하고 기존 숫자는 다음 프레임부터 이동
         label.Text.SetText("-{0:0}", damage);
+        label.Text.color = DamageColor;
         label.Text.transform.localPosition = new Vector3(0f, this.damageAnchor + DamageOffset, 0f);
         label.Text.transform.localScale = Vector3.one * DamagePopScale;
         label.ShotId = shotId;
@@ -372,9 +374,9 @@ public sealed class WaitRoomPlayerHud : MonoBehaviour
 
             if (label.Text.enabled)
             {
-                // 새 피해의 크기와 색상을 원래 상태로 복귀시키며 자리 이동
+                // 피해 숫자의 크기와 투명도 및 위치 갱신
                 float pop = Mathf.Clamp01((float)(1.0 - (DamageLifetime - remaining) / DamagePopTime));
-                var color = Color.Lerp(DamageColor, Color.white, pop);
+                var color = DamageColor;
                 color.a = Mathf.Clamp01((float)(remaining / DamageFadeTime));
                 label.Text.color = color;
                 label.Text.transform.localScale = Vector3.one * Mathf.Lerp(1f, DamagePopScale, pop * pop);
