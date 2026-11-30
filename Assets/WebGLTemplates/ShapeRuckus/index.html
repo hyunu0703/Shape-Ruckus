@@ -45,6 +45,7 @@
     <script src="TemplateData/layout.js"></script>
     <script>
       var canvas = document.querySelector("#unity-canvas");
+      canvas.addEventListener("contextmenu", (event) => event.preventDefault());
 
       // Shows a temporary message banner/ribbon for a few seconds, or
       // a permanent error message on top of the canvas if type=='error'.

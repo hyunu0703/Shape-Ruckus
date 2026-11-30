@@ -48,16 +48,16 @@ public sealed class WaitRoomTouchControls : MonoBehaviour
     private Texture2D circleTexture;
     private Sprite circleSprite;
 
-    // 손가락별 점유 상태와 마지막 조준 방향
+    // 손가락별 점유 상태와 공격 드래그 기록
     private Finger moveFinger;
     private Finger attackFinger;
     private Vector2 attackStart;
+    private bool hasDraggedAttack;
     private Vector2 moveDirection;
     private Vector2 lastAim = Vector2.right;
     private Vector2Int inputSize;
-    private bool isDraggingAim;
 
-    internal Vector2 AimPreviewDirection => isActiveAndEnabled && this.isDraggingAim
+    internal Vector2 AimPreviewDirection => isActiveAndEnabled && this.attackFinger != null
         ? this.lastAim
         : Vector2.zero;
 
@@ -177,7 +177,6 @@ public sealed class WaitRoomTouchControls : MonoBehaviour
         if (!attackSeen)
         {
             this.attackFinger = null;
-            this.isDraggingAim = false;
         }
 
         this.movement.SetTouchMoveInput(this.moveDirection);
@@ -214,6 +213,7 @@ public sealed class WaitRoomTouchControls : MonoBehaviour
         {
             // 드래그 변위를 캔버스 단위로 비교할 시작 위치 보관
             this.attackFinger = touch.finger;
+            this.hasDraggedAttack = false;
             RectTransformUtility.ScreenPointToLocalPointInRectangle(this.attackArea, position, null, out this.attackStart);
         }
     }
@@ -246,7 +246,6 @@ public sealed class WaitRoomTouchControls : MonoBehaviour
         if (touch.phase == TouchPhase.Canceled)
         {
             this.attackFinger = null;
-            this.isDraggingAim = false;
             return;
         }
 
@@ -254,18 +253,34 @@ public sealed class WaitRoomTouchControls : MonoBehaviour
         RectTransformUtility.ScreenPointToLocalPointInRectangle(this.attackArea, touch.screenPosition, null, out Vector2 localPoint);
         Vector2 aimOffset = localPoint - this.attackStart;
 
-        if (aimOffset.sqrMagnitude >= AimDragThreshold * AimDragThreshold)
+        bool isOutsideStart = aimOffset.sqrMagnitude >= AimDragThreshold * AimDragThreshold;
+
+        if (isOutsideStart)
         {
             this.lastAim = aimOffset.normalized;
-            this.isDraggingAim = true;
+            this.hasDraggedAttack = true;
         }
 
-        if (touch.phase == TouchPhase.Ended)
+        if (touch.phase != TouchPhase.Ended)
         {
-            // 첫 조준 전에도 우측 기본 방향으로 한 번만 발사
-            this.shooting.RequestTouchShot(this.lastAim);
-            this.attackFinger = null;
-            this.isDraggingAim = false;
+            return;
+        }
+
+        // 조준선을 닫고 시작 영역으로 돌아온 드래그의 발사 취소
+        this.attackFinger = null;
+
+        if (this.hasDraggedAttack && !isOutsideStart)
+        {
+            return;
+        }
+
+        // 유효한 드래그 방향 또는 탭으로 찾은 적 방향만 발사에 전달
+        Vector2 shotDirection = this.hasDraggedAttack ? this.lastAim : this.shooting.FindTouchAutoAimDirection();
+
+        if (shotDirection != Vector2.zero)
+        {
+            this.lastAim = shotDirection;
+            this.shooting.RequestTouchShot(shotDirection);
         }
     }
 
@@ -290,7 +305,6 @@ public sealed class WaitRoomTouchControls : MonoBehaviour
         // 남은 조준 표시 및 이동 입력 제거
         ResetStick();
         this.attackFinger = null;
-        this.isDraggingAim = false;
 
         if (this.movement != null)
         {

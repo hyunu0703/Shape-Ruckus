@@ -33,7 +33,7 @@ public sealed class WaitRoomPlayerShooting : NetworkBehaviour
 
     // 총알 이동 및 피해 규칙
     private const float BulletSpeed = 14f;
-    private const float BulletRange = 14f;
+    private const float BulletRange = 7f;
     private const float BulletSize = 0.16f;
     private const int BulletDamage = 100;
 
@@ -171,6 +171,40 @@ public sealed class WaitRoomPlayerShooting : NetworkBehaviour
     }
 
 
+    // 모바일 공격 탭에서 사거리 안의 가장 가까운 상대 방향 조회
+    internal Vector2 FindTouchAutoAimDirection()
+    {
+        // 현재 세션의 플레이어 후보만 기존 피격 판정 목록에 수집
+        this.targets.Clear();
+        Runner.GetAllBehaviours(this.targets);
+        Vector2 origin = transform.position;
+        Vector2 closestOffset = Vector2.zero;
+        float closestDistanceSquared = BulletRange * BulletRange;
+
+        foreach (WaitRoomPlayerHealth candidate in this.targets)
+        {
+            // 자신과 현재 피격할 수 없는 플레이어 제외
+            if (candidate == null || candidate == this.health || !candidate.TryGetHitBounds(out Bounds bounds))
+            {
+                continue;
+            }
+
+            // 월드 XY 평면에서 피격 범위 중심까지의 거리 비교
+            Vector2 offset = (Vector2)bounds.center - origin;
+            float distanceSquared = offset.sqrMagnitude;
+
+            if (distanceSquared <= closestDistanceSquared && distanceSquared > 0f)
+            {
+                closestDistanceSquared = distanceSquared;
+                closestOffset = offset;
+            }
+        }
+
+        // 유효한 조준 방향이 없으면 발사 입력 생략
+        return closestOffset.normalized;
+    }
+
+
     // 입력 잠금이나 상태 권한 변경 시 조준 표시 및 발사 요청 정리
     private void ClearAimInput()
     {
@@ -200,10 +234,10 @@ public sealed class WaitRoomPlayerShooting : NetworkBehaviour
             return;
         }
 
-        // PC 포인터가 게임 영역을 가리킬 때만 해당 방향 표시
+        // PC에서 우클릭을 누르는 동안 유효한 포인터 방향 표시
         Mouse mouse = Mouse.current;
         Vector2 direction = mouse != null ? ReadPointerDirection(mouse.position.ReadValue()) : Vector2.zero;
-        ShowAimPreview(direction);
+        ShowAimPreview(mouse != null && mouse.rightButton.isPressed ? direction : Vector2.zero);
 
         if (mouse != null && mouse.leftButton.wasPressedThisFrame)
         {
