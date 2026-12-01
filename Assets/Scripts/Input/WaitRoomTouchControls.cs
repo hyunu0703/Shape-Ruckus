@@ -21,22 +21,22 @@ public sealed class WaitRoomTouchControls : MonoBehaviour
     private WaitRoomPlayerMovement movement;
     private WaitRoomPlayerShooting shooting;
 
-    // 화면 하단 조작 영역과 버튼 표현
-    private const float StickSize = 112f;
-    private const float HandleSize = 44f;
-    private const float AttackSize = 86f;
-    private const float AttackVisualSize = 74f;
-    private const float CrosshairSize = 28f;
-    private const float CrosshairWidth = 3f;
-    private const float ScreenMargin = 25f;
-    private const float StickRadius = 38f;
-    private const float StickDeadZone = 5f;
-    private const float AimDragThreshold = 10f;
+    // 1280×720 기준 하단 조작 영역과 캔버스 단위 입력 거리
+    private const float StickSize = 168f;
+    private const float HandleSize = 66f;
+    private const float AttackSize = 129f;
+    private const float AttackVisualSize = 111f;
+    private const float CrosshairSize = 42f;
+    private const float CrosshairWidth = 4.5f;
+    private const float ScreenMargin = 37.5f;
+    private const float StickRadius = 57f;
+    private const float StickDeadZone = 7.5f;
+    private const float AimDragThreshold = 15f;
     private const float AttackHighlightSpeed = 16f;
     private const float PressedAttackScale = 1.10f;
     private const int OverlaySortingOrder = 90;
     private const int CircleResolution = 64;
-    private static readonly Vector2 CanvasResolution = new Vector2(854f, 480f);
+    private static readonly Vector2 CanvasResolution = new Vector2(1280f, 720f);
     private static readonly Color StickColor = new Color32(42, 54, 75, 150);
     private static readonly Color AttackIdleColor = new Color32(112, 50, 65, 210);
     private static readonly Color AttackActiveColor = new Color32(224, 101, 117, 244);

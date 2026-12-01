@@ -21,9 +21,9 @@ internal sealed class AugmentSelectionView
     private const float CardGap = 36f;
     private const float RerollButtonSize = 32f;
     private const float RerollButtonGap = 9f;
-    private const float CandidateFontSize = 30f;
-    private const float CandidateMinimumFontSize = 18f;
-    private const float CandidateMargin = 14f;
+    private const float CandidateFontSize = 45f;
+    private const float CandidateMinimumFontSize = 27f;
+    private const float CandidateMargin = 21f;
     private static readonly Color BackdropColor = new Color32(0, 0, 0, 153);
     private static readonly Color CardColor = new Color32(238, 238, 238, 255);
     private static readonly Color HighlightColor = new Color32(228, 228, 228, 255);

@@ -1,6 +1,6 @@
 html {
-    --game-width: 854px;
-    --game-ratio: calc(854 / 480);
+    --game-width: 1280px;
+    --game-ratio: calc(1280 / 720);
     --safe-width: calc(100vw - env(safe-area-inset-left) - env(safe-area-inset-right));
     --safe-height: calc(100dvh - env(safe-area-inset-top) - env(safe-area-inset-bottom));
     --footer-height: 38px;

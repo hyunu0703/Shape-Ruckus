@@ -16,7 +16,9 @@ public sealed class WaitRoomUI : MonoBehaviour
     [SerializeField] private TMP_Text incomingPlayerStatus;
     [SerializeField] private SceneFade sceneFade;
 
-    // 본인 도형의 화면 중앙 부활 안내
+    // 1280×720 기준 화면 중앙 부활 안내
+    private const float RespawnFontSize = 120f;
+    private static readonly Vector2 RespawnLabelSize = new Vector2(360f, 192f);
     private TextMeshProUGUI respawnCountdown;
     private NetworkObject countdownPlayer;
     private WaitRoomPlayerHealth countdownHealth;
@@ -164,10 +166,10 @@ public sealed class WaitRoomUI : MonoBehaviour
         this.respawnCountdown.rectTransform.anchorMin = new Vector2(0.5f, 0.5f);
         this.respawnCountdown.rectTransform.anchorMax = new Vector2(0.5f, 0.5f);
         this.respawnCountdown.rectTransform.anchoredPosition = Vector2.zero;
-        this.respawnCountdown.rectTransform.sizeDelta = new Vector2(240f, 128f);
+        this.respawnCountdown.rectTransform.sizeDelta = RespawnLabelSize;
         this.respawnCountdown.alignment = TextAlignmentOptions.Center;
         this.respawnCountdown.font = this.roomStatus.font;
-        this.respawnCountdown.fontSize = 80f;
+        this.respawnCountdown.fontSize = RespawnFontSize;
         this.respawnCountdown.fontStyle = FontStyles.Bold;
         this.respawnCountdown.raycastTarget = false;
         countdown.SetActive(false);
