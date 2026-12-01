@@ -796,7 +796,7 @@ public sealed class WaitRoomPlayerHealth : NetworkBehaviour
                 if (!isSecondary && !isSkill)
                 {
                     this.player.SilverAugments.OnIncomingNormalHit(source, source.player, shooter,
-                        attackId, damage, Runner.SimulationTime);
+                        attackId, damage, Runner.SimulationTime, isArea);
                 }
             }
 
@@ -927,7 +927,7 @@ public sealed class WaitRoomPlayerHealth : NetworkBehaviour
         if (isNormalAttack && actualDamage > 0)
         {
             // 승인 이후 부활한 대상에게 이전 생명의 전환 추가 피해 적용 차단
-            source.player.SilverAugments.OnConfirmedNormalHit(Id, hitWindow, attackId, rawDamage, Runner.SimulationTime);
+            source.player.SilverAugments.OnConfirmedNormalHit(Id, hitWindow, attackId, rawDamage, Runner.SimulationTime, isArea);
         }
     }
 

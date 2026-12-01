@@ -309,6 +309,42 @@ public static partial class SilverAugmentPlayModeVerification
         await WaitUntil(() => visibleHealth.CurrentHealth == health.CurrentHealth &&
             Mathf.Approximately(visibleHealth.SilverReloadMultiplier, 1f), 3f);
         Check(true, "Shared 화상 확정 체력과 견제 만료의 두 클라이언트 동기화");
+
+        // 광역 공격의 이차 피해도 원격 승인에서 동일 흡혈 효율을 유지하는지 확인
+        first.Despawn(source.Object);
+        second.Despawn(victim.Object);
+        source = await SpawnSharedPlayer(first, Vector2.zero);
+        victim = await SpawnSharedPlayer(second, Vector2.right * 2f);
+        Check(source.TrySelectAugment(1, 1) && victim.TrySelectAugment(1, 4), "Shared 광역 흡혈 검증의 두 직업 선택");
+        SetField(source, "lastAugmentSelectionFrame", -1);
+        Choose(source, SilverAugmentCatalog.Id.EmberBullets);
+        Choose(source, SilverAugmentCatalog.Id.SwitchFire);
+        ChooseDiamond(source, DiamondAugmentCatalog.Id.Vampirism);
+        var sourceHealth = source.GetComponent<WaitRoomPlayerHealth>();
+        health = victim.GetComponent<WaitRoomPlayerHealth>();
+        health.SetMaxHealth(MatrixTargetHealth);
+        SetProperty(sourceHealth, "CurrentHealth", sourceHealth.MaxHealth / 4);
+        SetField(source.SilverAugments, "previousTarget", sourceHealth.Id);
+        source.GetComponent<WaitRoomPlayerMovement>().TeleportForRespawn(Vector2.zero);
+        victim.GetComponent<WaitRoomPlayerMovement>().TeleportForRespawn(Vector2.right * 2f);
+        await WaitUntil(() => second.TryFindBehaviour(source.Id, out PlayerRoomState remote) &&
+            remote.HasDiamondAugment(DiamondAugmentCatalog.Id.Vampirism) &&
+            first.TryFindBehaviour(victim.Id, out PlayerRoomState visible) &&
+            visible.GetComponent<WaitRoomPlayerHealth>().MaxHealth == health.MaxHealth, 5f);
+        int sourceBefore = sourceHealth.CurrentHealth;
+        before = health.CurrentHealth;
+        rawDamage = source.GetAttackDamage(source.SelectedStartingAugment.Damage);
+        int expectedDamage = rawDamage + Mathf.RoundToInt(rawDamage * 0.12f) + Mathf.RoundToInt(rawDamage * 0.08f);
+        await FireAndDrive(source.GetComponent<WaitRoomPlayerShooting>());
+        await Wait(2.3f);
+        Check(before - health.CurrentHealth == expectedDamage &&
+            sourceHealth.CurrentHealth - sourceBefore == Mathf.FloorToInt(expectedDamage * 0.15f),
+            "Shared 즉발 광역·화상·전환 사격 전체에 흡혈 효율 절반 적용");
+        second.TryFindBehaviour(source.Id, out PlayerRoomState remoteSource);
+        first.TryFindBehaviour(victim.Id, out visibleVictim);
+        await WaitUntil(() => remoteSource.GetComponent<WaitRoomPlayerHealth>().CurrentHealth == sourceHealth.CurrentHealth &&
+            visibleVictim.GetComponent<WaitRoomPlayerHealth>().CurrentHealth == health.CurrentHealth, 3f);
+        Check(true, "Shared 광역 추가 피해와 흡혈 확정 체력의 두 권한 동기화");
     }
 
 

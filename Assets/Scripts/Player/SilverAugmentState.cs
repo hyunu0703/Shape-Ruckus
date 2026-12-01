@@ -69,6 +69,7 @@ internal sealed class SilverAugmentState
         internal NetworkBehaviourId Shooter;
         internal int Attack;
         internal int Window;
+        internal bool Area;
         internal double StartedAt;
         internal double NextTickAt;
         internal float TotalDamage;
@@ -343,7 +344,7 @@ internal sealed class SilverAugmentState
 
 
     // 승인된 일반 공격의 대상 전환 추가 피해 처리
-    internal void OnConfirmedNormalHit(NetworkBehaviourId target, int window, int attackId, int rawDamage, double now)
+    internal void OnConfirmedNormalHit(NetworkBehaviourId target, int window, int attackId, int rawDamage, double now, bool isArea)
     {
         // 사망 후 도착한 승인과 중복 RPC는 기존 피해 승인 경계에서 차단
         if (!this.health.CanUseAugments || rawDamage <= 0)
@@ -380,7 +381,8 @@ internal sealed class SilverAugmentState
             int additional = total - hit.ReleasedDamage;
             hit.ReleasedDamage = total;
             this.switchHits[attackId] = hit;
-            this.health.RequestAugmentDamage(target, window, additional, false);
+            // 원래 공격의 광역 구분을 유지해 흡혈 효율의 재분류 방지
+            this.health.RequestAugmentDamage(target, window, additional, isArea);
         }
         else
         {
@@ -391,7 +393,7 @@ internal sealed class SilverAugmentState
 
     // 대상 권한에서 승인된 일반 공격의 화상과 약화 처리
     internal void OnIncomingNormalHit(WaitRoomPlayerHealth source, PlayerRoomState attacker,
-        NetworkBehaviourId shooter, int attackId, int rawDamage, double now)
+        NetworkBehaviourId shooter, int attackId, int rawDamage, double now, bool isArea)
     {
         // 죽은 대상에 상태 효과를 남기지 않는 생존 경계
         if (!this.health.CanUseAugments)
@@ -451,6 +453,7 @@ internal sealed class SilverAugmentState
             Shooter = shooter,
             Attack = attackId,
             Window = this.health.DamageWindow,
+            Area = isArea,
             StartedAt = now,
             NextTickAt = now + SilverAugmentCatalog.BurnInterval,
             TotalDamage = rawDamage * SilverAugmentCatalog.BurnFraction
@@ -521,7 +524,7 @@ internal sealed class SilverAugmentState
             }
 
             this.health.ApplyDamage(effect.Shooter, --this.burnEventId, effect.Window, damage,
-                source.Object.StateAuthority, Vector2.zero, Vector2.zero, isSecondary: true);
+                source.Object.StateAuthority, Vector2.zero, Vector2.zero, isSecondary: true, isArea: effect.Area);
 
             // 화상 사망으로 ResetLife가 목록을 비운 경우 순회 즉시 종료
             if (!this.health.CanUseAugments)
