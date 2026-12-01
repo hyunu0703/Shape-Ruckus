@@ -76,9 +76,7 @@ public sealed class WaitRoomPlayerHud : MonoBehaviour
     private SpriteRenderer background;
     private SpriteRenderer fill;
 
-    // 보호막 수치와 사망 폭발 예고의 월드 표시
-    private const float ShieldBarHeight = 0.04f;
-    private const float ShieldBarGap = 0.035f;
+    // 체력바 위 보호막과 사망 폭발 예고의 월드 표시
     private const int ExplosionSegments = 48;
     private const float ExplosionLineWidth = 0.045f;
     private SpriteRenderer shieldFill;
@@ -127,8 +125,8 @@ public sealed class WaitRoomPlayerHud : MonoBehaviour
 
         if (!isBoxHud)
         {
-            // 보호막은 체력바 아래 청색 게이지로 별도 표시
-            this.shieldFill = CreateBarPart("Shield Fill", new Color(0.25f, 0.80f, 1f), 4);
+            // 초록 체력 위에 흰 보호막을 겹치도록 표시 순서 설정
+            this.shieldFill = CreateBarPart("Shield Fill", Color.white, 4);
             this.shieldFill.enabled = false;
             var warning = new GameObject("Explosion Warning");
             warning.transform.SetParent(transform, false);
@@ -300,7 +298,7 @@ public sealed class WaitRoomPlayerHud : MonoBehaviour
     }
 
 
-    // 체력과 구분되는 보호막 게이지와 남은 수치 표시
+    // 체력바 오른쪽에 겹치는 흰 보호막 표시
     private void UpdateShieldBar(bool showHud, float height, Vector2 scale)
     {
         // 명중 예측에 사용한 보호막과 같은 표시값 조회
@@ -312,12 +310,11 @@ public sealed class WaitRoomPlayerHud : MonoBehaviour
             return;
         }
 
+        // 최대 체력 기준 너비와 오른쪽 끝 고정으로 왼쪽부터 보호막 소모 표시
         float fullWidth = FillWidth * scale.x;
         float width = fullWidth * Mathf.Clamp01(shield / (float)this.health.MaxHealth);
-        this.shieldFill.transform.localPosition = new Vector3((width - fullWidth) * 0.5f,
-            height - BackgroundHeight * scale.y * 0.5f - ShieldBarGap, 0f);
-        this.shieldFill.transform.localScale = new Vector3(width, ShieldBarHeight * scale.y, 1f);
-        this.healthLabel.SetText("{0:0} +{1:0}", this.health.DisplayHealth, shield);
+        this.shieldFill.transform.localPosition = new Vector3((fullWidth - width) * 0.5f, height, 0f);
+        this.shieldFill.transform.localScale = new Vector3(width, FillHeight * scale.y, 1f);
     }
 
 

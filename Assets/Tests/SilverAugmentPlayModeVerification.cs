@@ -83,6 +83,7 @@ public static class SilverAugmentPlayModeVerification
         try
         {
             await StartRunner();
+            await VerifyShieldOverlay();
             await VerifySelection();
             await VerifyAttackAndMovement();
             await VerifyHealing();
@@ -292,6 +293,62 @@ public static class SilverAugmentPlayModeVerification
         before = health.CurrentHealth;
         Damage(victim, health, victim.MaxHealth);
         Check(health.CurrentHealth - before == Mathf.RoundToInt(health.MaxHealth * 0.1f), "사냥의 보상 승인된 처치 회복");
+        ClearPlayers();
+    }
+
+
+    // 실제 피해 경로와 HUD에서 보호막 겹침 및 양방향 감소 검증
+    private static async Task VerifyShieldOverlay()
+    {
+        // 회복 증강 없이 요청 예시의 체력과 보호막 구성
+        PlayerRoomState player = SpawnPlayer();
+        var health = player.GetComponent<WaitRoomPlayerHealth>();
+        var hud = player.GetComponent<WaitRoomPlayerHud>();
+        var attacker = SpawnPlayer().GetComponent<WaitRoomPlayerHealth>();
+        SetProperty(health, "MaxHealth", 1000);
+        SetProperty(health, "CurrentHealth", 1000);
+        health.GrantShield(500, 10f);
+        await Wait(0.1f);
+        Invoke(hud, "LateUpdate");
+        var fill = (SpriteRenderer)GetField(hud, "fill");
+        var shield = (SpriteRenderer)GetField(hud, "shieldFill");
+        float fullWidth = fill.transform.localScale.x;
+        float rightEdge = fullWidth * 0.5f;
+        Check(shield.enabled && shield.color == Color.white && shield.sortingOrder > fill.sortingOrder,
+            "흰 보호막을 초록 체력보다 앞에 표시");
+        Check(Mathf.Approximately(shield.transform.localScale.x, fullWidth * 0.5f) &&
+            Mathf.Approximately(shield.transform.localPosition.x, fullWidth * 0.25f) &&
+            Mathf.Approximately(shield.transform.localPosition.y, fill.transform.localPosition.y) &&
+            Mathf.Approximately(shield.transform.localScale.y, fill.transform.localScale.y),
+            "체력 1000과 보호막 500에서 같은 높이의 오른쪽 절반 덮기");
+
+        // 보호막만 감소할 때 체력 유지와 흰 영역 왼쪽 경계 이동 확인
+        Damage(health, attacker, 250);
+        Invoke(hud, "LateUpdate");
+        Check(health.CurrentHealth == 1000 && health.Shield == 250 &&
+            Mathf.Approximately(fill.transform.localScale.x, fullWidth), "보호막 250 흡수 중 초록 체력 유지");
+        Check(Mathf.Approximately(shield.transform.localScale.x, fullWidth * 0.25f) &&
+            Mathf.Approximately(shield.transform.localPosition.x + shield.transform.localScale.x * 0.5f, rightEdge),
+            "보호막 오른쪽 끝 고정 및 왼쪽에서 오른쪽으로 감소");
+
+        // 보호막 초과 피해만 체력에 전달하고 기존 체력 감소 방향 확인
+        Damage(health, attacker, 400);
+        Invoke(hud, "LateUpdate");
+        Check(health.Shield == 0 && health.CurrentHealth == 850 && !shield.enabled,
+            "보호막 소진 후 초과 피해 150만 체력 차감 및 흰 영역 숨김");
+        Damage(health, attacker, 100);
+        Invoke(hud, "LateUpdate");
+        Check(health.CurrentHealth == 750 && Mathf.Approximately(fill.transform.localScale.x, fullWidth * 0.75f) &&
+            Mathf.Approximately(fill.transform.localPosition.x - fill.transform.localScale.x * 0.5f, -rightEdge),
+            "보호막 소진 후 초록 체력의 왼쪽 끝 고정 및 오른쪽부터 감소");
+
+        // 최대 체력 초과 보호막도 테두리 안에 표시하고 실제 흡수량 유지
+        health.GrantShield(1500, 10f);
+        Invoke(hud, "LateUpdate");
+        Check(Mathf.Approximately(shield.transform.localScale.x, fullWidth) &&
+            Mathf.Approximately(shield.transform.localPosition.x, 0f), "최대 체력 초과 보호막 표시 너비 제한");
+        Damage(health, attacker, 1000);
+        Check(health.Shield == 500 && health.CurrentHealth == 750, "표시 너비와 무관하게 실제 보호막 전량 흡수");
         ClearPlayers();
     }
 
