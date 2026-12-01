@@ -8,7 +8,7 @@ using UnityEngine;
 /// </summary>
 public sealed class WaitRoomPlayerHealth : NetworkBehaviour
 {
-    // 최대 체력과 피격 범위의 기준 스프라이트
+    // 시작 최대 체력과 피격 범위의 기준 스프라이트
     [Min(1)]
     [SerializeField] private int maxHealth = 1000;
     [SerializeField] private SpriteRenderer appearance;
@@ -33,7 +33,9 @@ public sealed class WaitRoomPlayerHealth : NetworkBehaviour
     private int observedHeartbeat;
     private double heartbeatReceivedAt;
 
-    // 현재 체력과 대기실 참가 상태
+    // 최대 및 현재 체력과 대기실 참가 상태
+    [Networked]
+    internal int MaxHealth { get; private set; }
     [Networked]
     public int CurrentHealth { get; private set; }
     [Networked]
@@ -85,7 +87,7 @@ public sealed class WaitRoomPlayerHealth : NetworkBehaviour
     internal int DisplayHealth => this.pendingDamage.Count > 0
         ? Mathf.Max(0, this.confirmedHealth - this.pendingTotal)
         : LatestConfirmedHealth;
-    internal float DisplayHealthFraction => Mathf.Clamp01((float)DisplayHealth / this.maxHealth);
+    internal float DisplayHealthFraction => Mathf.Clamp01((float)DisplayHealth / MaxHealth);
     private int LatestConfirmedHealth => this.confirmedRevision > HealthRevision ? this.confirmedHealth : CurrentHealth;
 
     /// <summary>
@@ -167,10 +169,10 @@ public sealed class WaitRoomPlayerHealth : NetworkBehaviour
         }
 
         // 최대 체력 이내에서 회복하고 부족한 경우에만 다음 회복 예약
-        int recovered = Mathf.CeilToInt(this.maxHealth * RecoveryFraction);
-        CurrentHealth = Mathf.Min(this.maxHealth, CurrentHealth + recovered);
+        int recovered = Mathf.CeilToInt(MaxHealth * RecoveryFraction);
+        CurrentHealth += Mathf.Min(MaxHealth - CurrentHealth, recovered);
         HealthRevision++;
-        RecoveryTimer = CurrentHealth < this.maxHealth
+        RecoveryTimer = CurrentHealth < MaxHealth
             ? TickTimer.CreateFromSeconds(Runner, RecoveryInterval)
             : TickTimer.None;
     }
@@ -203,7 +205,7 @@ public sealed class WaitRoomPlayerHealth : NetworkBehaviour
 
         // 플레이어 이동 상태와 체력 상태를 같은 틱에 갱신
         this.movement.TeleportForRespawn(position);
-        CurrentHealth = this.maxHealth;
+        CurrentHealth = MaxHealth;
         HealthRevision++;
         State = LifeState.Invulnerable;
         DamageWindow++;
@@ -267,7 +269,28 @@ public sealed class WaitRoomPlayerHealth : NetworkBehaviour
         if (Object.HasStateAuthority)
         {
             this.initialPosition = transform.position;
-            CurrentHealth = this.maxHealth;
+            MaxHealth = this.maxHealth;
+            CurrentHealth = MaxHealth;
+        }
+    }
+
+
+    // 레벨업으로 최대 체력을 올리고 생존 중인 캐릭터의 체력 회복
+    internal void IncreaseMaxHealth(int increase)
+    {
+        // 상태 권한에서만 성장 결과 확정
+        if (increase <= 0 || Object == null || !Object.IsValid || !Object.HasStateAuthority)
+        {
+            return;
+        }
+
+        // 생존 중에는 잃은 체력량을 유지하고 사망 중에는 부활 시 새 최대 체력 적용
+        MaxHealth += increase;
+
+        if (State != LifeState.Dead)
+        {
+            CurrentHealth += increase;
+            HealthRevision++;
         }
     }
 

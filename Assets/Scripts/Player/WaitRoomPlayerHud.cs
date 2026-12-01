@@ -42,6 +42,9 @@ public sealed class WaitRoomPlayerHud : MonoBehaviour
     private const float NumericCharacterHorizontalScale = 0.9f;
     private static readonly Color BarBackground = new(0.08f, 0.12f, 0.16f);
 
+    // 레벨업 시 HP 숫자의 최대 확대 배율
+    private const float HealthPopPeakScale = 1.20f;
+
     // 탄약 칸 위치와 채움 색상
     private const float AmmoOffset = 0.62f;
     private const float AmmoWidth = 0.34f;
@@ -178,6 +181,12 @@ public sealed class WaitRoomPlayerHud : MonoBehaviour
 
         UpdateDamageLabels(false, 0f);
         this.levelBadge?.SetVisible(false);
+
+        // 비활성화 시 진행 중이던 숫자 확대 초기화
+        if (this.healthLabel != null)
+        {
+            this.healthLabel.rectTransform.localScale = Vector3.one;
+        }
     }
 
 
@@ -229,11 +238,13 @@ public sealed class WaitRoomPlayerHud : MonoBehaviour
             return;
         }
 
-        // 체력바 왼쪽에 레벨을 표시하고 경험치 게이지는 로컬 플레이어에게만 표시
+        // 레벨 숫자와 같은 타이밍에 HP 전용 최대 배율 적용
         if (this.levelBadge != null)
         {
-            this.player.GetLevelProgress(out int level, out float progress);
-            this.levelBadge.UpdateDisplay(level, progress, new Vector2(-BackgroundWidth * healthScale.x * 0.5f, healthOffset), hasLocalControl);
+            this.player.GetLevelProgress(out int level, out float progress, out float? levelUpRemaining);
+            float popAmount = this.levelBadge.UpdateDisplay(level, progress, levelUpRemaining,
+                new Vector2(-BackgroundWidth * healthScale.x * 0.5f, healthOffset), hasLocalControl);
+            this.healthLabel.rectTransform.localScale = Vector3.one * Mathf.Lerp(1f, HealthPopPeakScale, popAmount);
         }
 
         // 네트워크 닉네임이 도착하거나 바뀔 때만 표시 문자열 변환

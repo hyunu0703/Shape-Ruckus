@@ -12,6 +12,7 @@ public sealed class WaitRoomPlayerShooting : NetworkBehaviour
     // 조준 및 발사에 필요한 캐릭터 상태와 총알 외형
     [SerializeField] private WaitRoomPlayerHealth health;
     [SerializeField] private Sprite bulletSprite;
+    private PlayerRoomState player;
 
     // 점사 간격과 탄약 회복 규칙
     public const int MaxAmmo = 3;
@@ -35,7 +36,7 @@ public sealed class WaitRoomPlayerShooting : NetworkBehaviour
     private const float BulletSpeed = 14f;
     private const float BulletRange = 7f;
     private const float BulletSize = 0.16f;
-    private const int BulletDamage = 100;
+    private const int BaseBulletDamage = 100;
 
     // 클릭 시 고정한 조준 방향과 예약된 점사
     private Vector2 burstDirection;
@@ -70,8 +71,9 @@ public sealed class WaitRoomPlayerShooting : NetworkBehaviour
     /// </summary>
     private struct Bullet
     {
-        // 발사자 내 식별자와 직선 궤적
+        // 발사자 내 식별자와 발사 시 피해 및 직선 궤적
         public int Id;
+        public int Damage;
         public Vector2 Position;
         public Vector2 Direction;
         public float RemainingDistance;
@@ -83,10 +85,10 @@ public sealed class WaitRoomPlayerShooting : NetworkBehaviour
     // 발사에 필요한 프리팹 참조 검증
     private void Awake()
     {
-        // 누락 시 발사 입력과 원격 총알 생성 중단
-        if (this.health == null || this.bulletSprite == null)
+        // 공격력 계산과 발사에 필요한 참조 누락 시 발사 입력과 원격 총알 생성 중단
+        if (!TryGetComponent(out this.player) || this.health == null || this.bulletSprite == null)
         {
-            Debug.LogError("WaitRoomPlayerShooting의 체력 또는 스프라이트 참조 누락", this);
+            Debug.LogError("WaitRoomPlayerShooting의 플레이어 상태, 체력 또는 스프라이트 참조 누락", this);
             enabled = false;
         }
     }
@@ -370,7 +372,10 @@ public sealed class WaitRoomPlayerShooting : NetworkBehaviour
             // 실제 프레임 시각 대신 기존 예약 시각 기준으로 다음 발 계산
             this.remainingBurstBullets--;
             this.nextBulletTime += BulletInterval;
-            RPC_Fire(++this.shotId, Runner.Tick.Raw, transform.position, this.burstDirection);
+
+            // 발사 시점의 공격력을 각 탄환에 고정
+            int damage = this.player.GetAttackDamage(BaseBulletDamage);
+            RPC_Fire(++this.shotId, Runner.Tick.Raw, damage, transform.position, this.burstDirection);
         }
     }
 
@@ -401,7 +406,7 @@ public sealed class WaitRoomPlayerShooting : NetworkBehaviour
 
     // 발사자가 계산한 궤적을 각 화면에 생성
     [Rpc(RpcSources.StateAuthority, RpcTargets.All, TickAligned = false)]
-    private void RPC_Fire(int id, int fireTick, Vector3 origin, Vector2 direction)
+    private void RPC_Fire(int id, int fireTick, int damage, Vector3 origin, Vector2 direction)
     {
         // 씬 이동 후 도착한 발사 이벤트 제외
         if (!enabled || !this.health.IsInWaitRoom)
@@ -422,6 +427,7 @@ public sealed class WaitRoomPlayerShooting : NetworkBehaviour
         this.bullets.Add(new Bullet
         {
             Id = id,
+            Damage = damage,
             Position = origin,
             Direction = direction,
             RemainingDistance = BulletRange,
@@ -474,7 +480,7 @@ public sealed class WaitRoomPlayerShooting : NetworkBehaviour
 
                 if (TryFindBoxHit(bullet, hitDistance, out ExperienceBox box))
                 {
-                    RPC_Hit(bullet.Id, box.Id, 0, Vector2.zero, bullet.Direction);
+                    RPC_Hit(bullet.Id, box.Id, 0, bullet.Damage, Vector2.zero, bullet.Direction);
                     continue;
                 }
 
@@ -482,9 +488,9 @@ public sealed class WaitRoomPlayerShooting : NetworkBehaviour
                 {
                     Vector2 hitPoint = bullet.Position + bullet.Direction * hitDistance;
                     Vector2 hitOffset = hitPoint - (Vector2)target.transform.position;
-                    target.PreviewDamage(bullet.Id, BulletDamage);
-                    // 피격 가능했던 대상의 상태 버전을 명중 요청에 고정
-                    RPC_Hit(bullet.Id, target.Id, target.DamageWindow, hitOffset, bullet.Direction);
+                    // 같은 탄환 피해를 미리 표기하고 대상의 상태 버전과 함께 명중 요청
+                    target.PreviewDamage(bullet.Id, bullet.Damage);
+                    RPC_Hit(bullet.Id, target.Id, target.DamageWindow, bullet.Damage, hitOffset, bullet.Direction);
                     continue;
                 }
             }
@@ -565,7 +571,8 @@ public sealed class WaitRoomPlayerShooting : NetworkBehaviour
 
     // 각 화면의 총알을 제거하고 대상에게 피해 확정 요청
     [Rpc(RpcSources.StateAuthority, RpcTargets.All, TickAligned = false)]
-    private void RPC_Hit(int id, NetworkBehaviourId targetId, int damageWindow, Vector2 hitOffset, Vector2 direction, RpcInfo info = default)
+    private void RPC_Hit(int id, NetworkBehaviourId targetId, int damageWindow, int damage,
+        Vector2 hitOffset, Vector2 direction, RpcInfo info = default)
     {
         // 표시 수명과 피해 적용을 독립 처리해 이미 사라진 원격 총알도 판정 반영
         for (int index = this.bullets.Count - 1; index >= 0; index--)
@@ -585,13 +592,13 @@ public sealed class WaitRoomPlayerShooting : NetworkBehaviour
 
         if (this.health.IsInWaitRoom && hitTarget is ExperienceBox box && box != null)
         {
-            box.ApplyDamage(BulletDamage);
+            box.ApplyDamage(damage);
         }
         else if (hitTarget is WaitRoomPlayerHealth target && target != null && target != this.health)
         {
             // 대상의 상태 권한에서 피해와 피격 연출 승인
             PlayerRef attacker = info.IsInvokeLocal ? Runner.LocalPlayer : info.Source;
-            target.ApplyDamage(Id, id, damageWindow, BulletDamage, attacker, hitOffset, direction);
+            target.ApplyDamage(Id, id, damageWindow, damage, attacker, hitOffset, direction);
         }
     }
 

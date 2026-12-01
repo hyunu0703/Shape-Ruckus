@@ -21,17 +21,14 @@ internal sealed class WaitRoomLevelBadge
     private readonly RectTransform root;
     private readonly TextMeshProUGUI levelLabel;
     private readonly Image progressGauge;
-    private int displayedLevel = -1;
+    private int displayedLevel;
+    private int confirmedLevel;
 
-    // 게이지 완주 후 숫자 확대와 복귀까지의 재생 상태
-    private const float FullFillDuration = 0.45f;
-    private const float FullHoldDuration = 0.18f;
-    private const float PopDuration = 0.30f;
+    // 레벨업 숫자의 확대 비율과 게이지 보간 상태
     private const float RiseFraction = 0.25f;
     private const float PeakScale = 1.35f;
-    private double levelPopStartsAt = -1.0;
     private float displayedProgress;
-    private bool hasChangedNumber;
+    private float? levelUpFillStart;
 
 
     // 캐릭터를 따라가는 배경과 링 및 레벨 숫자 구성
@@ -89,86 +86,76 @@ internal sealed class WaitRoomLevelBadge
             if (!isVisible)
             {
                 // 다시 표시될 때 이전 레벨업 대신 현재 스냅샷으로 초기화
-                displayedLevel = -1;
-                levelPopStartsAt = -1.0;
+                confirmedLevel = 0;
+                levelUpFillStart = null;
                 levelLabel.rectTransform.localScale = Vector3.one;
             }
         }
     }
 
 
-    // 누적 경험치에서 계산한 레벨과 진행률 표시
-    internal void UpdateDisplay(int level, float progress, Vector2 position, bool showExperience)
+    // 레벨업 연출 표시와 숫자 확대 강도 반환
+    internal float UpdateDisplay(int level, float progress, float? levelUpRemaining, Vector2 position, bool showExperience)
     {
         // 원격 플레이어의 배지는 숫자와 배경만 표시
         root.localPosition = position;
         progressGauge.enabled = showExperience;
 
-        // 첫 스냅샷은 현재 레벨과 로컬 진행률을 즉시 표시
-
-        if (displayedLevel < 0)
+        // 첫 표시는 최신 진행률을 사용하고 레벨 확정 뒤에는 게이지 초기화
+        if (confirmedLevel != level)
         {
-            displayedLevel = level;
-            levelLabel.SetText("{0:0}", level);
-            SetProgress(showExperience ? progress : 0f);
-            return;
+            SetProgress(confirmedLevel == 0 && showExperience && !levelUpRemaining.HasValue ? progress : 0f);
+            confirmedLevel = level;
+            levelUpFillStart = null;
         }
 
-        // 완주 연출 중 들어오는 경험치는 다음 게이지 목표에 반영
-        if (levelPopStartsAt >= 0.0)
+        // 확정 직전에는 다음 레벨 숫자를 미리 표시하고 남은 시간에 맞춰 확대 후 복귀
+        float popElapsed = PlayerRoomState.LevelUpPopDuration - levelUpRemaining.GetValueOrDefault();
+        bool isPopping = levelUpRemaining.HasValue && popElapsed >= 0f;
+        int visibleLevel = isPopping ? level + 1 : level;
+
+        if (displayedLevel != visibleLevel)
         {
-            AnimateLevelUp();
-            return;
+            displayedLevel = visibleLevel;
+            levelLabel.SetText("{0:0}", displayedLevel);
         }
 
-        // 로컬 게이지만 현재 위치에서 최신 경험치 목표까지 이동
-        bool isLevelUp = level > displayedLevel;
+        float popAmount = isPopping ? GetPopAmount(popElapsed) : 0f;
+        levelLabel.rectTransform.localScale = Vector3.one * Mathf.Lerp(1f, PeakScale, popAmount);
 
-        if (showExperience)
+        // 경험치 게이지가 있는 화면에서만 채우기 연출 적용
+        if (!showExperience)
         {
-            float targetProgress = isLevelUp ? 1f : progress;
-            SetProgress(Mathf.MoveTowards(displayedProgress, targetProgress, Time.unscaledDeltaTime / FullFillDuration));
+            return popAmount;
         }
 
-        // 로컬은 게이지 완주 후, 원격은 레벨 증가 감지 즉시 숫자 연출 예약
-        if (isLevelUp && (!showExperience || displayedProgress >= 1f))
+        if (levelUpRemaining.HasValue)
         {
-            hasChangedNumber = false;
-            levelPopStartsAt = Time.unscaledTimeAsDouble + (showExperience ? FullHoldDuration : 0f);
+            // 현재 게이지 위치에서 시작해 숫자 확대 전에 완주 후 유지
+            levelUpFillStart ??= displayedProgress;
+            float fillRemaining = levelUpRemaining.Value - PlayerRoomState.LevelUpHoldDuration - PlayerRoomState.LevelUpPopDuration;
+            float fillProgress = 1f - Mathf.Clamp01(fillRemaining / PlayerRoomState.LevelUpFillDuration);
+            SetProgress(Mathf.Lerp(levelUpFillStart.Value, 1f, fillProgress));
         }
+        else
+        {
+            // 평상시에는 새로 획득한 경험치까지 게이지 이동
+            SetProgress(Mathf.MoveTowards(displayedProgress, progress,
+                Time.unscaledDeltaTime / PlayerRoomState.LevelUpFillDuration));
+        }
+
+        return popAmount;
     }
 
 
-    // 새 레벨 숫자를 확대했다가 원래 크기로 복귀
-    private void AnimateLevelUp()
+    // 레벨업 숫자에 공통으로 적용할 확대 강도 계산
+    private static float GetPopAmount(float elapsed)
     {
-        // 예약된 숫자 연출 시점부터 경과 시간 계산
-        float popElapsed = (float)(Time.unscaledTimeAsDouble - levelPopStartsAt);
-
-        if (popElapsed < 0f)
-        {
-            return;
-        }
-
-        // 새 레벨을 표시하며 빠르게 커졌다가 정상 크기로 복귀
-        if (!hasChangedNumber)
-        {
-            displayedLevel++;
-            levelLabel.SetText("{0:0}", displayedLevel);
-            hasChangedNumber = true;
-        }
-
-        float popProgress = Mathf.Clamp01(popElapsed / PopDuration);
-        float rise = Mathf.Clamp01(popProgress / RiseFraction);
-        float fall = Mathf.Clamp01((1f - popProgress) / (1f - RiseFraction));
-        levelLabel.rectTransform.localScale = Vector3.one * Mathf.Lerp(1f, PeakScale, Mathf.Min(rise, fall));
-
-        if (popProgress >= 1f)
-        {
-            // 다음 레벨의 진행률은 빈 게이지부터 채움
-            levelPopStartsAt = -1.0;
-            SetProgress(0f);
-        }
+        // 초반에 빠르게 최대 크기에 도달한 뒤 남은 시간 동안 원래 크기로 복귀
+        float progress = Mathf.Clamp01(elapsed / PlayerRoomState.LevelUpPopDuration);
+        float rise = Mathf.Clamp01(progress / RiseFraction);
+        float fall = Mathf.Clamp01((1f - progress) / (1f - RiseFraction));
+        return Mathf.Min(rise, fall);
     }
 
 

@@ -1,7 +1,8 @@
 using Fusion;
+using UnityEngine;
 
 /// <summary>
-/// 개별 플레이어 식별 정보와 준비 상태 및 누적 경험치 동기화
+/// 개별 플레이어 식별 정보와 준비 상태 및 경험치 기반 성장 관리
 /// </summary>
 public sealed class PlayerRoomState : NetworkBehaviour
 {
@@ -20,6 +21,25 @@ public sealed class PlayerRoomState : NetworkBehaviour
     private static readonly int[] LevelThresholds = { 0, 1, 3, 5, 7, 9, 11, 14, 17, 20, 24, 28, 33, 38, 44 };
     [Networked]
     public int Experience { get; private set; }
+
+    // 레벨업 게이지 완주와 숫자 연출이 끝나는 네트워크 시점
+    internal const float LevelUpFillDuration = 0.45f;
+    internal const float LevelUpHoldDuration = 0.18f;
+    internal const float LevelUpPopDuration = 0.30f;
+    private const float LevelUpDuration = LevelUpFillDuration + LevelUpHoldDuration + LevelUpPopDuration;
+    [Networked]
+    private int ConfirmedLevelIndex { get; set; }
+    [Networked]
+    private TickTimer LevelUpTimer { get; set; }
+
+    // 도달한 레벨에 따른 최대 체력 및 공격력 상승률
+    private const int BonusLevelInterval = 3;
+    private const int HealthGrowthPercent = 10;
+    private const int BonusHealthGrowthPercent = 20;
+    private const int AttackGrowthPercent = 5;
+    private const int BonusAttackGrowthPercent = 10;
+    private const int PercentScale = 100;
+    private WaitRoomPlayerHealth health;
 
     // 로컬 데이터 등록과 해제에 사용하는 참조
     private SharedSession session;
@@ -41,35 +61,105 @@ public sealed class PlayerRoomState : NetworkBehaviour
     internal void AddExperience()
     {
         // 플레이어 상태 권한에서만 경험치 변경
-        if (Object != null && Object.IsValid && Object.HasStateAuthority && Experience < int.MaxValue)
+        if (Object == null || !Object.IsValid || !Object.HasStateAuthority || Experience == int.MaxValue)
         {
-            Experience++;
+            return;
         }
+
+        // 경험치를 먼저 쌓고 다음 레벨 기준을 충족하면 연출 시간 확보
+        Experience++;
+        TryScheduleLevelUp();
     }
 
 
-    // 누적 경험치에서 현재 레벨과 다음 레벨까지의 진행률 계산
-    internal void GetLevelProgress(out int level, out float progress)
+    // 다음 레벨을 한 번에 하나씩 확정하도록 예약
+    private void TryScheduleLevelUp()
     {
-        // 가장 높은 레벨부터 누적 경험치 기준 비교
-        int experience = Experience;
-        int levelIndex = LevelThresholds.Length - 1;
+        // 진행 중에 추가 경험치를 얻어도 기존 확정 시각 유지
+        int nextLevelIndex = ConfirmedLevelIndex + 1;
 
-        while (experience < LevelThresholds[levelIndex])
+        if (LevelUpTimer.IsRunning || nextLevelIndex >= LevelThresholds.Length ||
+            Experience < LevelThresholds[nextLevelIndex])
         {
-            levelIndex--;
+            return;
         }
 
-        // 다음 레벨까지 필요한 경험치 개수에 비례해 원형 표시 채움
+        // 연출 전체 시간을 포함하도록 다음 네트워크 틱으로 올림
+        int delayTicks = Mathf.CeilToInt(LevelUpDuration / Runner.DeltaTime);
+        LevelUpTimer = TickTimer.CreateFromTicks(Runner, delayTicks);
+    }
+
+
+    // 레벨 숫자 연출이 끝나는 틱에 레벨 확정 및 최대 체력 상승
+    public override void FixedUpdateNetwork()
+    {
+        // 상태 권한에서만 예약된 레벨업 처리
+        if (!Object.HasStateAuthority || !LevelUpTimer.Expired(Runner))
+        {
+            return;
+        }
+
+        // 확정 레벨을 공격력 계산에 반영하고 같은 틱에서 최대 체력 갱신
+        LevelUpTimer = TickTimer.None;
+        ConfirmedLevelIndex++;
+        int level = ConfirmedLevelIndex + 1;
+
+        if (this.health != null)
+        {
+            int growthPercent = level % BonusLevelInterval == 0 ? BonusHealthGrowthPercent : HealthGrowthPercent;
+            this.health.IncreaseMaxHealth(CalculateStatGrowth(this.health.MaxHealth, growthPercent));
+        }
+
+        // 연출 중 쌓인 경험치가 다음 레벨 기준도 충족하면 이어서 예약
+        TryScheduleLevelUp();
+    }
+
+
+    // 기본 탄환 피해에 현재 레벨까지의 공격력 상승 누적
+    internal int GetAttackDamage(int baseDamage)
+    {
+        // 각 레벨 직전의 정수 공격력을 기준으로 다음 상승량 계산
+        int level = ConfirmedLevelIndex + 1;
+        int damage = baseDamage;
+
+        for (int reachedLevel = 2; reachedLevel <= level; reachedLevel++)
+        {
+            int growthPercent = reachedLevel % BonusLevelInterval == 0 ? BonusAttackGrowthPercent : AttackGrowthPercent;
+            damage += CalculateStatGrowth(damage, growthPercent);
+        }
+
+        return damage;
+    }
+
+
+    // 정수 능력치에 적용할 상승량 계산
+    private static int CalculateStatGrowth(int stat, int growthPercent)
+    {
+        // 소수점 첫째 자리에서 반올림하고 정수 상한 이내의 상승량 반환
+        long roundedGrowth = ((long)stat * growthPercent + PercentScale / 2) / PercentScale;
+        return (int)System.Math.Min(roundedGrowth, int.MaxValue - stat);
+    }
+
+
+    // 확정 레벨과 경험치 진행률 및 레벨업까지 남은 시간 조회
+    internal void GetLevelProgress(out int level, out float progress, out float? levelUpRemaining)
+    {
+        // 확정 레벨 기준으로 경험치 표시를 계산하고 배지에 공통 타이머 전달
+        int levelIndex = ConfirmedLevelIndex;
         level = levelIndex + 1;
         progress = levelIndex == LevelThresholds.Length - 1 ? 1f :
-            (experience - LevelThresholds[levelIndex]) / (float)(LevelThresholds[levelIndex + 1] - LevelThresholds[levelIndex]);
+            Mathf.Clamp01((Experience - LevelThresholds[levelIndex]) /
+                (float)(LevelThresholds[levelIndex + 1] - LevelThresholds[levelIndex]));
+        levelUpRemaining = LevelUpTimer.IsRunning ? (LevelUpTimer.RemainingTime(Runner) ?? 0f) : null;
     }
 
 
     // 네트워크 부착 완료 후 플레이어 사전에 등록
     public override void Spawned()
     {
+        // 전투 캐릭터에만 있는 체력 컴포넌트 확인
+        TryGetComponent(out this.health);
+
         // 디스폰 이후에도 등록을 해제할 수 있도록 세션과 플레이어 식별자 보관
         this.session = SharedSession.Instance;
         EnsureHostReady();
