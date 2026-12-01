@@ -145,7 +145,7 @@ public static partial class SilverAugmentPlayModeVerification
         int checkedAugments = 0;
         int checkedCards = 0;
 
-        // 직업이 유효한 원거리 캐릭터로 활성 46개를 개별 획득
+        // 직업이 유효한 원거리 캐릭터로 활성 61개를 개별 획득
         for (int index = 0; index < SilverAugmentCatalog.Count + GoldAugmentCatalog.Count + DiamondAugmentCatalog.Count; index++)
         {
             int candidate = index < SilverAugmentCatalog.Count ? index + 1 :
@@ -204,7 +204,7 @@ public static partial class SilverAugmentPlayModeVerification
             }
         }
 
-        Check(checkedAugments == 46, "활성 증강 46개 전체의 보유 제외 확인, 리롤 카드 " + checkedCards + "개 검사");
+        Check(checkedAugments == 61, "활성 증강 61개 전체의 보유 제외 확인, 리롤 카드 " + checkedCards + "개 검사");
     }
 }
 #endif

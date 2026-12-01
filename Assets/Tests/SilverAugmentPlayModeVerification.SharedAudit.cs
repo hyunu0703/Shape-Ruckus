@@ -219,6 +219,11 @@ public static partial class SilverAugmentPlayModeVerification
                 remoteSource.GetComponent<WaitRoomPlayerHealth>().CurrentHealth == sourceHealth.CurrentHealth, 3f);
             Check(true, "두 Shared 클라이언트의 보호막과 영구 성장 상태 동기화");
 
+            // 원래 조합 검증을 마친 뒤 새 실버의 원격 권한 경로 확인
+            first.Despawn(source.Object);
+            second.Despawn(victim.Object);
+            await VerifySharedOffensiveSilver(first, second);
+
         }
         finally
         {
@@ -250,6 +255,60 @@ public static partial class SilverAugmentPlayModeVerification
                 await first.Shutdown();
             }
         }
+    }
+
+
+    // 두 상태 권한 사이의 공격형 실버 피해와 약화 및 화상 검증
+    private static async Task VerifySharedOffensiveSilver(NetworkRunner first, NetworkRunner second)
+    {
+        // 이전 빌드의 일시 상태와 성장 중첩이 없는 새 플레이어 준비
+        PlayerRoomState source = await SpawnSharedPlayer(first, Vector2.zero);
+        PlayerRoomState victim = await SpawnSharedPlayer(second, Vector2.right * 3f);
+        Check(source.TrySelectAugment(1, 4) && victim.TrySelectAugment(1, 1), "Shared 실버 검증의 두 직업 선택");
+        SetField(source, "lastAugmentSelectionFrame", -1);
+        SetField(victim, "lastAugmentSelectionFrame", -1);
+        Choose(source, SilverAugmentCatalog.Id.SharpBullets);
+        Choose(source, SilverAugmentCatalog.Id.FirstStrike);
+        Choose(source, SilverAugmentCatalog.Id.EmberBullets);
+        Choose(source, SilverAugmentCatalog.Id.OpenWounds);
+        Choose(source, SilverAugmentCatalog.Id.SuppressiveFire);
+        Choose(victim, SilverAugmentCatalog.Id.QuickReload);
+        Choose(victim, SilverAugmentCatalog.Id.Riposte);
+        var health = victim.GetComponent<WaitRoomPlayerHealth>();
+        var victimShooting = victim.GetComponent<WaitRoomPlayerShooting>();
+        health.SetMaxHealth(100000);
+        source.GetComponent<WaitRoomPlayerMovement>().TeleportForRespawn(Vector2.zero);
+        victim.GetComponent<WaitRoomPlayerMovement>().TeleportForRespawn(Vector2.right * 3f);
+        await WaitUntil(() => second.TryFindBehaviour(source.Id, out PlayerRoomState remote) &&
+            remote.HasSilverAugment(SilverAugmentCatalog.Id.SuppressiveFire) &&
+            first.TryFindBehaviour(victim.Id, out PlayerRoomState visible) &&
+            visible.GetComponent<WaitRoomPlayerHealth>().MaxHealth == health.MaxHealth, 5f);
+        first.TryFindBehaviour(victim.Id, out PlayerRoomState visibleVictim);
+        var visibleHealth = visibleVictim.GetComponent<WaitRoomPlayerHealth>();
+        int rawDamage = Mathf.RoundToInt(source.GetAttackDamage(source.SelectedStartingAugment.Damage) * 1.06f);
+        int directDamage = Mathf.RoundToInt(rawDamage * 1.15f);
+        int burnDamage = Mathf.RoundToInt(rawDamage * SilverAugmentCatalog.BurnFraction);
+        int before = health.CurrentHealth;
+        await FireAndDrive(source.GetComponent<WaitRoomPlayerShooting>());
+        await WaitUntil(() => health.CurrentHealth < before && visibleHealth.SilverReloadMultiplier < 1f, 3f);
+        Check(Mathf.Approximately(health.SilverReloadMultiplier, 0.85f) &&
+            Mathf.Approximately(visibleHealth.SilverReloadMultiplier, 0.85f), "Shared 견제 사격 대상 권한 적용과 원격 타이머 동기화");
+        int beforeHeal = health.CurrentHealth;
+        health.Heal(100);
+        Check(health.CurrentHealth - beforeHeal == 80, "Shared 상처 벌리기 원격 명중의 실제 회복 감소");
+        SetProperty(victimShooting, "AmmoCount", 0);
+        SetField(victimShooting, "nextReloadTime", Time.timeAsDouble + 2.0);
+        Invoke(victimShooting, "ReloadAmmo", Time.timeAsDouble);
+        Check(Mathf.Abs((float)(double)GetField(victimShooting, "reloadDuration") - 2f / (1.2f * 0.85f)) < 0.001f,
+            "Shared 신속 장전과 견제 사격의 속도 합산 후 감속");
+        Check(Mathf.Approximately(victim.SilverAugments.BeginNormalAttack(3, 3, true), 1.12f),
+            "Shared 원격 일반 공격 피격의 응수 준비");
+        await Wait(2.3f);
+        Check(before - health.CurrentHealth + 80 == directDamage + burnDamage,
+            "Shared 실제 투사체의 날카로운 탄환·선제 타격·화상 총 피해");
+        await WaitUntil(() => visibleHealth.CurrentHealth == health.CurrentHealth &&
+            Mathf.Approximately(visibleHealth.SilverReloadMultiplier, 1f), 3f);
+        Check(true, "Shared 화상 확정 체력과 견제 만료의 두 클라이언트 동기화");
     }
 
 

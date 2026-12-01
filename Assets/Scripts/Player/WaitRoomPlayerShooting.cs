@@ -195,7 +195,7 @@ public sealed class WaitRoomPlayerShooting : NetworkBehaviour
     {
         // 충전 도중 증강을 선택해도 기존 진행 비율을 보존하며 남은 시간 변환
         double duration = ReloadInterval / (this.player.SilverAugments.GetReloadSpeedMultiplier() +
-            this.player.GoldAugments.GetReloadBonus(Runner.SimulationTime) + this.player.DiamondAugments.GetReloadBonus());
+            this.player.GoldAugments.GetReloadBonus(Runner.SimulationTime) + this.player.DiamondAugments.GetReloadBonus()) / this.health.SilverReloadMultiplier;
 
         if (duration != this.reloadDuration)
         {
@@ -438,7 +438,7 @@ public sealed class WaitRoomPlayerShooting : NetworkBehaviour
         var diamond = this.player.DiamondAugments.BeginNormalAttack(this.attackId, AmmoCount, AmmoCapacity,
             augment.UsesTriangleBullet, Runner.SimulationTime);
         this.burstGoldModifiers = this.player.GoldAugments.BeginNormalAttack(Runner.SimulationTime);
-        this.burstDamageMultiplier = this.player.SilverAugments.GetAttackMultiplier(AmmoCount, AmmoCapacity, !diamond.IsFree) +
+        this.burstDamageMultiplier = this.player.SilverAugments.BeginNormalAttack(AmmoCount, AmmoCapacity, !diamond.IsFree) +
             this.burstGoldModifiers.DamageBonus + diamond.DamageBonus;
         this.burstFlatDamage = this.burstGoldModifiers.FlatDamage + diamond.FlatDamage;
         int baseDamage = augment.Damage > 0 ? augment.Damage : DefaultBulletDamage;

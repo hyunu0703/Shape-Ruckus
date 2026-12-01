@@ -393,6 +393,14 @@ public sealed class PlayerRoomState : NetworkBehaviour
         // 즉발 직업의 무효 효과와 최대 게이지가 충돌하는 조합 제외
         if (SilverAugmentCatalog.IsValid(candidate))
         {
+            // 도달할 수 없는 거리 조건의 카드 제외와 장거리 사격 조합 반영
+            if (candidate == (int)SilverAugmentCatalog.Id.DistanceAdvantage)
+            {
+                float range = SelectedStartingAugment.Range +
+                    (HasGoldAugment(GoldAugmentCatalog.Id.LongRange) ? GoldAugmentCatalog.RangeBonus : 0f);
+                return range >= SilverAugmentCatalog.FarRange;
+            }
+
             return candidate != (int)SilverAugmentCatalog.Id.SteadyAim || !SelectedStartingAugment.UsesTriangleBullet;
         }
 

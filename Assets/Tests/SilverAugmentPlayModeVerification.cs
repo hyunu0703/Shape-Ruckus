@@ -98,6 +98,12 @@ public static partial class SilverAugmentPlayModeVerification
         {
             await StartRunner();
 
+            if (SessionState.GetBool(OffenseKey, false))
+            {
+                await VerifyOffensiveSilver();
+                await VerifyAllOwnedCandidates();
+            }
+
             if (SessionState.GetBool(SharedOnlyKey, false))
             {
                 await VerifySharedInputAudit();
@@ -162,7 +168,8 @@ public static partial class SilverAugmentPlayModeVerification
             }
 
             Directory.CreateDirectory(Path.GetDirectoryName(ResultPath));
-            string resultPath = SessionState.GetBool(SharedOnlyKey, false) ? "Logs/AugmentSharedAuditVerification.txt" :
+            string resultPath = SessionState.GetBool(OffenseKey, false) ? "Logs/SilverOffenseVerification.txt" :
+                SessionState.GetBool(SharedOnlyKey, false) ? "Logs/AugmentSharedAuditVerification.txt" :
                 SessionState.GetBool(AuditKey, false) ? "Logs/AugmentAuditVerification.txt" :
                 SessionState.GetBool(DiamondKey, false) ? "Logs/DiamondAugmentVerification.txt" :
                 SessionState.GetBool(GoldKey, false) ? "Logs/GoldAugmentVerification.txt" : ResultPath;
@@ -171,6 +178,7 @@ public static partial class SilverAugmentPlayModeVerification
             SessionState.SetBool(DiamondKey, false);
             SessionState.SetBool(AuditKey, false);
             SessionState.SetBool(SharedOnlyKey, false);
+            SessionState.SetBool(OffenseKey, false);
             SessionState.SetInt(ExitKey, exitCode);
             EditorApplication.ExitPlaymode();
         }

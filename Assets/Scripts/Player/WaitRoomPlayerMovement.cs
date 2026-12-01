@@ -23,6 +23,11 @@ public sealed class WaitRoomPlayerMovement : NetworkBehaviour
     private PlayerRoomState player;
     private PropertyReader<Vector2> positionReader;
     private SharedSession session;
+
+    // 전투 조건에 사용할 렌더 보간 이전의 네트워크 위치
+    internal Vector2 CombatPosition => Position;
+
+    // 키보드와 터치 이동 입력
     private Vector2 moveInput;
     private Vector2 touchMoveInput;
 

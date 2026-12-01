@@ -71,6 +71,11 @@ public sealed class WaitRoomPlayerHealth : NetworkBehaviour
     [Networked]
     private TickTimer StunReadyTimer { get; set; }
     [Networked]
+    private TickTimer SilverWoundTimer { get; set; }
+    [Networked]
+    private TickTimer SilverSuppressionTimer { get; set; }
+    private float healingRemainder;
+    [Networked]
     private TickTimer ExplosionTimer { get; set; }
     [Networked]
     internal Vector2 ExplosionPosition { get; private set; }
@@ -121,9 +126,12 @@ public sealed class WaitRoomPlayerHealth : NetworkBehaviour
     private bool CanTakeDamage => IsInWaitRoom && State == LifeState.Alive && !IsFrozen;
     internal bool CanUseAugments => CanTakeDamage && this.player != null && this.player.SilverAugments != null;
     internal bool IsPlayer => this.movement != null;
+    internal Vector2 CombatPosition => this.movement != null ? this.movement.CombatPosition : (Vector2)transform.position;
     internal bool IsStunned => IsInWaitRoom && StunTimer.IsRunning && !StunTimer.Expired(Runner);
     internal float SlowMultiplier => IsInWaitRoom && SlowTimer.IsRunning && !SlowTimer.Expired(Runner)
         ? 1f - GoldAugmentCatalog.SlowFraction : 1f;
+    internal float SilverReloadMultiplier => IsInWaitRoom && SilverSuppressionTimer.IsRunning && !SilverSuppressionTimer.Expired(Runner)
+        ? 1f - SilverAugmentCatalog.SuppressionReduction : 1f;
     internal float ShieldGenerationMultiplier => this.player != null &&
         this.player.HasGoldAugment(GoldAugmentCatalog.Id.ShieldAmplification) ? 1f + GoldAugmentCatalog.ShieldBonus : 1f;
     internal float? ExplosionRemaining => IsInWaitRoom && ExplosionTimer.IsRunning
@@ -287,6 +295,7 @@ public sealed class WaitRoomPlayerHealth : NetworkBehaviour
         ClearShield();
         SlowTimer = TickTimer.None;
         StunTimer = TickTimer.None;
+        ClearSilverDebuffs();
         this.player.SilverAugments.ResetLife(Runner.SimulationTime);
         this.player.GoldAugments.ResetLife(Runner.SimulationTime);
         this.player.DiamondAugments.ResetLife(Runner.SimulationTime);
@@ -372,6 +381,11 @@ public sealed class WaitRoomPlayerHealth : NetworkBehaviour
             return;
         }
 
+        // 회복 감소의 소수를 누적해 작은 회복 틱에서 반올림 손실 방지
+        bool wounded = SilverWoundTimer.IsRunning && !SilverWoundTimer.Expired(Runner);
+        float effectiveAmount = amount * (wounded ? 1f - SilverAugmentCatalog.WoundReduction : 1f) + this.healingRemainder;
+        amount = Mathf.FloorToInt(effectiveAmount);
+        this.healingRemainder = effectiveAmount - amount;
         int recovered = Mathf.Min(MaxHealth - CurrentHealth, amount);
 
         if (recovered > 0)
@@ -527,6 +541,38 @@ public sealed class WaitRoomPlayerHealth : NetworkBehaviour
         {
             SlowTimer = TickTimer.CreateFromSeconds(Runner, GoldAugmentCatalog.SlowDuration);
         }
+    }
+
+
+    // 승인된 실버 명중의 회복 감소 적용
+    internal void ApplySilverWounds()
+    {
+        // 대상 권한에서 동일 상태의 지속시간만 갱신
+        if (Object.HasStateAuthority && CanUseAugments)
+        {
+            SilverWoundTimer = TickTimer.CreateFromSeconds(Runner, SilverAugmentCatalog.WoundDuration);
+        }
+    }
+
+
+    // 승인된 실버 명중의 공격 게이지 회복 억제 적용
+    internal void ApplySilverSuppression()
+    {
+        // 서로 다른 공격자의 견제도 감속 수치를 중첩하지 않는 갱신
+        if (Object.HasStateAuthority && CanUseAugments)
+        {
+            SilverSuppressionTimer = TickTimer.CreateFromSeconds(Runner, SilverAugmentCatalog.SuppressionDuration);
+        }
+    }
+
+
+    // 사망과 부활에서 실버 약화 및 회복 소수 정리
+    private void ClearSilverDebuffs()
+    {
+        // 이전 생명의 회복 감소와 장전 억제가 새 생명으로 이어지는 상태 차단
+        SilverWoundTimer = TickTimer.None;
+        SilverSuppressionTimer = TickTimer.None;
+        this.healingRemainder = 0f;
     }
 
 
@@ -687,7 +733,8 @@ public sealed class WaitRoomPlayerHealth : NetworkBehaviour
         // 이미 만료된 보호막으로 늦은 명중 피해를 흡수하지 않도록 정리
         ExpireShields();
         WaitRoomPlayerHealth source = FindCombatHealth(shooter);
-        CalculateDamageParts(damage, Shield, CurrentHealth, source, !isReflected, out int absorbed, out int appliedDamage);
+        CalculateDamageParts(damage, Shield, CurrentHealth, source, !isReflected, out int absorbed, out int appliedDamage,
+            !isSecondary && !isSkill);
         ConsumeShield(absorbed);
         bool brokeShield = absorbed > 0 && Shield == 0;
 
@@ -709,6 +756,7 @@ public sealed class WaitRoomPlayerHealth : NetworkBehaviour
             ClearShield();
             SlowTimer = TickTimer.None;
             StunTimer = TickTimer.None;
+            ClearSilverDebuffs();
             this.player.SilverAugments.ResetLife(Runner.SimulationTime);
             this.player.GoldAugments.ResetLife(Runner.SimulationTime);
             this.player.DiamondAugments.ResetLife(Runner.SimulationTime);
@@ -740,6 +788,18 @@ public sealed class WaitRoomPlayerHealth : NetworkBehaviour
             this.player.SilverAugments.RecordCombat(Runner.SimulationTime);
             this.player.DiamondAugments.RecordCombat(Runner.SimulationTime);
 
+            // 실제 승인 피해에만 반격을 준비하고 일반 공격에만 공격형 약화 적용
+            if (appliedDamage + absorbed > 0)
+            {
+                this.player.SilverAugments.OnDamaged(Runner.SimulationTime);
+
+                if (!isSecondary && !isSkill)
+                {
+                    this.player.SilverAugments.OnIncomingNormalHit(source, source.player, shooter,
+                        attackId, damage, Runner.SimulationTime);
+                }
+            }
+
             if (!isSecondary && !isSkill && source.player.HasDiamondAugment(DiamondAugmentCatalog.Id.ShockBullet) &&
                 (!StunReadyTimer.IsRunning || StunReadyTimer.Expired(Runner)) && CanTakeDamage)
             {
@@ -749,7 +809,7 @@ public sealed class WaitRoomPlayerHealth : NetworkBehaviour
             }
 
             RPC_PlayerHit(shooter, attackId, State == LifeState.Dead, !isSecondary && !isSkill,
-                brokeShield, isSkill && !isSecondary, appliedDamage + absorbed, isReflected, isArea);
+                brokeShield, isSkill && !isSecondary, appliedDamage + absorbed, isReflected, isArea, damage, damageWindow);
 
             if (!isSecondary && appliedDamage > 0 && this.player.HasSilverAugment(SilverAugmentCatalog.Id.ThornArmor))
             {
@@ -768,19 +828,25 @@ public sealed class WaitRoomPlayerHealth : NetworkBehaviour
     internal int PreviewIncomingDamage(int damage, WaitRoomPlayerHealth source)
     {
         // 표시 중 체력과 보호막을 사용해 기존 예측 수치에 대상 조건 반영
-        CalculateDamageParts(damage, DisplayShield, DisplayHealth, source, true, out int shieldDamage, out int healthDamage);
+        CalculateDamageParts(damage, DisplayShield, DisplayHealth, source, true, out int shieldDamage, out int healthDamage, true);
         return shieldDamage + healthDamage;
     }
 
 
     // 마무리와 보호막 전용 증폭을 체력 초과 피해와 분리 계산
     private void CalculateDamageParts(int damage, int shield, int health, WaitRoomPlayerHealth source,
-        bool allowAugments, out int shieldDamage, out int healthDamage)
+        bool allowAugments, out int shieldDamage, out int healthDamage, bool isNormalAttack = false)
     {
         // 플레이어 간 일반 공격과 스킬 및 폭발에 대상 조건 적용하고 반사 증폭 제외
         bool canModify = allowAugments && IsPlayer && source != null && source.IsPlayer && source.player != null;
 
         float targetBonus = 0f;
+
+        // 상태 의존 실버는 일반 공격에만 적용하고 화상 및 추가 피해의 재증폭 제외
+        if (canModify && isNormalAttack)
+        {
+            targetBonus += source.player.SilverAugments.GetTargetBonus(this, health);
+        }
 
         if (canModify && health <= MaxHealth * SilverAugmentCatalog.LowHealthThreshold &&
             source.player.HasGoldAugment(GoldAugmentCatalog.Id.FinishingBlow))
@@ -836,7 +902,7 @@ public sealed class WaitRoomPlayerHealth : NetworkBehaviour
     // 피격 대상이 승인한 명중 결과를 발신자 상태 권한에 전달
     [Rpc(RpcSources.StateAuthority, RpcTargets.All, TickAligned = false)]
     private void RPC_PlayerHit(NetworkBehaviourId sourceId, int attackId, bool killed, bool isNormalAttack,
-        bool brokeShield, bool isSkill, int actualDamage, bool isReflected, bool isArea)
+        bool brokeShield, bool isSkill, int actualDamage, bool isReflected, bool isArea, int rawDamage, int hitWindow)
     {
         // 허수아비와 사라진 발신자 및 방 이탈 후 보상 제외
         WaitRoomPlayerHealth source = FindCombatHealth(sourceId);
@@ -857,6 +923,12 @@ public sealed class WaitRoomPlayerHealth : NetworkBehaviour
         source.player.DiamondAugments.OnConfirmedHit(Id, DamageWindow, attackId, actualDamage,
             isNormalAttack, isSkill, killed, isReflected, isArea, Runner.SimulationTime);
         source.player.SilverAugments.OnPlayerHit(attackId, killed, isNormalAttack, Runner.SimulationTime);
+
+        if (isNormalAttack && actualDamage > 0)
+        {
+            // 승인 이후 부활한 대상에게 이전 생명의 전환 추가 피해 적용 차단
+            source.player.SilverAugments.OnConfirmedNormalHit(Id, hitWindow, attackId, rawDamage, Runner.SimulationTime);
+        }
     }
 
 
