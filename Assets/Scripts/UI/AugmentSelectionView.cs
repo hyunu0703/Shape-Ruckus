@@ -22,6 +22,8 @@ internal sealed class AugmentSelectionView
     private const float RerollButtonSize = 32f;
     private const float RerollButtonGap = 9f;
     private const float CandidateFontSize = 30f;
+    private const float CandidateMinimumFontSize = 18f;
+    private const float CandidateMargin = 14f;
     private static readonly Color BackdropColor = new Color32(0, 0, 0, 153);
     private static readonly Color CardColor = new Color32(238, 238, 238, 255);
     private static readonly Color HighlightColor = new Color32(228, 228, 228, 255);
@@ -243,6 +245,10 @@ internal sealed class AugmentSelectionView
         SetAnchors(label.rectTransform, Vector2.zero, Vector2.one);
         label.font = font;
         label.fontSize = CandidateFontSize;
+        label.enableAutoSizing = true;
+        label.fontSizeMin = CandidateMinimumFontSize;
+        label.fontSizeMax = CandidateFontSize;
+        label.margin = Vector4.one * CandidateMargin;
         label.alignment = TextAlignmentOptions.Center;
         label.color = Color.black;
         label.raycastTarget = false;
@@ -433,11 +439,12 @@ internal sealed class AugmentSelectionView
     }
 
 
-    // 카드에 번호가 붙은 증강 자리표시자 표시
+    // 실버 카드에 등급과 이름 및 실제 효과 표시
     private static void SetCandidateLabel(TextMeshProUGUI label, int candidate)
     {
-        // 위치 번호와 무관하게 현재 후보 번호 사용
-        label.SetText("증강 {0:0}", candidate);
+        // 전투 규칙과 같은 카탈로그 원본에서 이름과 수치 설명 조회
+        var definition = SilverAugmentCatalog.Get(candidate);
+        label.SetText($"<size=60%><color=#666666>실버</color></size>\n\n{definition.Name}\n\n<size=60%>{definition.Description}</size>");
     }
 
 

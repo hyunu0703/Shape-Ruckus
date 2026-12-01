@@ -117,7 +117,9 @@ public sealed class WaitRoomPlayerMovement : NetworkBehaviour
 
         if (CanMove())
         {
-            Position += this.moveInput * (this.moveSpeed * Runner.DeltaTime);
+            // 상태 권한의 증강 이동 배율을 기존 입력과 위치 동기화에 반영
+            float multiplier = this.player.SilverAugments.GetMovementMultiplier(Runner.SimulationTime);
+            Position += this.moveInput * (this.moveSpeed * multiplier * Runner.DeltaTime);
         }
     }
 

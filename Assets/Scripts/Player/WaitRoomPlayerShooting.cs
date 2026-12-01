@@ -23,12 +23,18 @@ public sealed class WaitRoomPlayerShooting : NetworkBehaviour
     private const double ReloadInterval = 2.0;
     private double nextBurstTime;
     private double nextReloadTime;
+    private double reloadDuration = ReloadInterval;
+    private float burstDamageMultiplier = 1f;
+    private int attackId;
 
     public int AmmoCount { get; private set; } = MaxAmmo;
     // 현재 충전 중인 한 칸의 완료 비율
     public float ReloadProgress => AmmoCount < MaxAmmo
-        ? Mathf.Clamp01((float)(1.0 - (this.nextReloadTime - Time.timeAsDouble) / ReloadInterval))
+        ? Mathf.Clamp01((float)(1.0 - (this.nextReloadTime - Time.timeAsDouble) / this.reloadDuration))
         : 0f;
+
+    // 승인된 명중 결과를 전달할 발사자의 체력 소유자
+    internal WaitRoomPlayerHealth CombatHealth => this.health;
 
     public bool HasLocalControl => Object != null && Object.IsValid && Object.HasStateAuthority &&
         Object.StateAuthority == Runner.LocalPlayer;
@@ -87,6 +93,7 @@ public sealed class WaitRoomPlayerShooting : NetworkBehaviour
     {
         // 발사자 내 식별자와 발사 시 피해, 크기 및 직선 궤적
         public int Id;
+        public int AttackId;
         public int Damage;
         public Vector2 Position;
         public Vector2 Direction;
@@ -173,11 +180,21 @@ public sealed class WaitRoomPlayerShooting : NetworkBehaviour
     // 사용한 탄약의 순차 회복
     private void ReloadAmmo(double now)
     {
+        // 충전 도중 증강을 선택해도 기존 진행 비율을 보존하며 남은 시간 변환
+        double duration = ReloadInterval / this.player.SilverAugments.GetReloadSpeedMultiplier();
+
+        if (duration != this.reloadDuration)
+        {
+            double remainingFraction = System.Math.Clamp((this.nextReloadTime - now) / this.reloadDuration, 0.0, 1.0);
+            this.nextReloadTime = now + duration * remainingFraction;
+            this.reloadDuration = duration;
+        }
+
         // 프레임 사이에 지난 충전 시간까지 반영하고 최대 탄약 유지
         while (AmmoCount < MaxAmmo && now >= this.nextReloadTime)
         {
             AmmoCount++;
-            this.nextReloadTime += ReloadInterval;
+            this.nextReloadTime += this.reloadDuration;
         }
     }
 
@@ -331,10 +348,12 @@ public sealed class WaitRoomPlayerShooting : NetworkBehaviour
         // 가득 찬 상태에서 첫 탄약 사용 시 충전 시작
         if (AmmoCount == MaxAmmo)
         {
-            this.nextReloadTime = now + ReloadInterval;
+            this.nextReloadTime = now + this.reloadDuration;
         }
 
         // 점사 전체에 탄약 한 칸을 사용하고 첫 발 즉시 발사
+        this.burstDamageMultiplier = this.player.SilverAugments.GetAttackMultiplier(AmmoCount, MaxAmmo);
+        this.attackId++;
         AmmoCount--;
         this.nextBurstTime = now + BurstInterval;
         this.burstDirection = direction;
@@ -449,8 +468,10 @@ public sealed class WaitRoomPlayerShooting : NetworkBehaviour
 
             // 직업의 타격당 피해, 사거리, 속도 및 탄환 크기를 발사 이벤트에 고정
             int baseDamage = augment.Damage;
-            int damage = this.player.GetAttackDamage(baseDamage > 0 ? baseDamage : DefaultBulletDamage);
+            int damage = Mathf.RoundToInt(this.player.GetAttackDamage(baseDamage > 0 ? baseDamage : DefaultBulletDamage) *
+                this.burstDamageMultiplier);
             float speed = augment.BulletSpeed > 0f ? augment.BulletSpeed : DefaultBulletSpeed;
+            speed *= this.player.SilverAugments.GetProjectileSpeedMultiplier();
             int index = augment.BulletCount - this.remainingBurstBullets - 1;
             Vector2 direction = GetShotDirection(this.burstDirection, augment.BulletCount, index, augment.BulletSpreadAngle);
             int id = ++this.shotId;
@@ -469,6 +490,7 @@ public sealed class WaitRoomPlayerShooting : NetworkBehaviour
                 TryApplyHit(new Bullet
                 {
                     Id = id,
+                    AttackId = this.attackId,
                     Damage = damage,
                     Position = origin,
                     Direction = direction,
@@ -479,7 +501,7 @@ public sealed class WaitRoomPlayerShooting : NetworkBehaviour
             }
             else
             {
-                RPC_Fire(id, Runner.Tick.Raw, damage, range, speed, size, origin, direction);
+                RPC_Fire(id, this.attackId, Runner.Tick.Raw, damage, range, speed, size, origin, direction);
             }
         }
     }
@@ -511,7 +533,7 @@ public sealed class WaitRoomPlayerShooting : NetworkBehaviour
 
     // 발사자가 계산한 크기와 궤적으로 각 화면에 탄환 생성
     [Rpc(RpcSources.StateAuthority, RpcTargets.All, TickAligned = false)]
-    private void RPC_Fire(int id, int fireTick, int damage, float range, float speed, float size, Vector3 origin,
+    private void RPC_Fire(int id, int attackId, int fireTick, int damage, float range, float speed, float size, Vector3 origin,
         Vector2 direction)
     {
         // 씬 이동 후 도착한 발사 이벤트 제외
@@ -538,6 +560,7 @@ public sealed class WaitRoomPlayerShooting : NetworkBehaviour
         this.bullets.Add(new Bullet
         {
             Id = id,
+            AttackId = attackId,
             Damage = damage,
             Position = origin,
             Direction = direction,
@@ -667,7 +690,7 @@ public sealed class WaitRoomPlayerShooting : NetworkBehaviour
 
         if (TryFindBoxHit(bullet, hitDistance, out ExperienceBox box))
         {
-            RPC_Hit(bullet.Id, box.Id, 0, bullet.Damage, Vector2.zero, bullet.Direction);
+            RPC_Hit(bullet.Id, bullet.AttackId, box.Id, 0, bullet.Damage, Vector2.zero, bullet.Direction);
             return true;
         }
 
@@ -680,7 +703,7 @@ public sealed class WaitRoomPlayerShooting : NetworkBehaviour
         Vector2 hitPoint = bullet.Position + bullet.Direction * hitDistance;
         Vector2 hitOffset = hitPoint - (Vector2)target.transform.position;
         target.PreviewDamage(bullet.Id, bullet.Damage);
-        RPC_Hit(bullet.Id, target.Id, target.DamageWindow, bullet.Damage, hitOffset, bullet.Direction);
+        RPC_Hit(bullet.Id, bullet.AttackId, target.Id, target.DamageWindow, bullet.Damage, hitOffset, bullet.Direction);
         return true;
     }
 
@@ -845,7 +868,7 @@ public sealed class WaitRoomPlayerShooting : NetworkBehaviour
 
     // 각 화면의 총알을 제거하고 대상에게 피해 확정 요청
     [Rpc(RpcSources.StateAuthority, RpcTargets.All, TickAligned = false)]
-    private void RPC_Hit(int id, NetworkBehaviourId targetId, int damageWindow, int damage,
+    private void RPC_Hit(int id, int attackId, NetworkBehaviourId targetId, int damageWindow, int damage,
         Vector2 hitOffset, Vector2 direction, RpcInfo info = default)
     {
         // 표시 수명과 피해 적용을 독립 처리해 이미 사라진 원격 총알도 판정 반영
@@ -872,7 +895,7 @@ public sealed class WaitRoomPlayerShooting : NetworkBehaviour
         {
             // 대상의 상태 권한에서 피해와 피격 연출 승인
             PlayerRef attacker = info.IsInvokeLocal ? Runner.LocalPlayer : info.Source;
-            target.ApplyDamage(Id, id, damageWindow, damage, attacker, hitOffset, direction);
+            target.ApplyDamage(Id, id, damageWindow, damage, attacker, hitOffset, direction, attackId);
         }
     }
 
@@ -906,6 +929,9 @@ public sealed class WaitRoomPlayerShooting : NetworkBehaviour
         this.targets.Clear();
         this.experienceBoxes.Clear();
         this.shotId = 0;
+        this.attackId = 0;
+        this.burstDamageMultiplier = 1f;
+        this.reloadDuration = ReloadInterval;
         AmmoCount = MaxAmmo;
         this.nextBurstTime = 0;
         this.nextBulletTime = 0;

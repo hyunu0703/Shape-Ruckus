@@ -47,17 +47,21 @@ public sealed class PlayerRoomState : NetworkBehaviour
             cameraSizeOverride: 10f)
     };
     private const int LaterAugmentOptionCount = 3;
-    private const int LaterAugmentCandidateCount = 6;
     private static readonly int[] AugmentLevels = new int[AugmentSlotCount] { 1, 3, 6, 9, 12, 15 };
     [Networked, Capacity(AugmentSlotCount)]
     private NetworkArray<int> SelectedAugments => default;
     private readonly int[] rerollOptions = new int[LaterAugmentOptionCount];
+    private readonly bool[] usedRerolls = new bool[LaterAugmentOptionCount];
+    private readonly int[] availableCandidates = new int[SilverAugmentCatalog.Count];
     private int rerollLevel;
     private int lastAugmentSelectionFrame = -1;
 
     internal bool BlocksCombatInput => this.lastAugmentSelectionFrame == Time.frameCount || GetPendingAugmentLevel() != 0;
     internal event System.Action AugmentSelectionChanged;
     internal StartingAugment SelectedStartingAugment => GetStartingAugment(SelectedAugments[0]);
+
+    // 선택 원본에서 파생되는 실버 일시 효과 소유자
+    internal SilverAugmentState SilverAugments { get; private set; }
 
     // 도달한 레벨에 따른 최대 체력 및 공격력 상승률
     private const int BonusLevelInterval = 3;
@@ -123,6 +127,17 @@ public sealed class PlayerRoomState : NetworkBehaviour
     {
         // 미선택 값과 범위를 벗어난 번호는 빈 정의로 처리
         return option >= 1 && option <= StartingAugments.Length ? StartingAugments[option - 1] : default;
+    }
+
+
+    // 전투 캐릭터의 증강 실행 상태 연결
+    private void Awake()
+    {
+        // 로비 전용 플레이어는 체력과 전투 증강 상태 생성 제외
+        if (TryGetComponent(out this.health))
+        {
+            SilverAugments = new SilverAugmentState(this, this.health);
+        }
     }
 
 
@@ -233,16 +248,22 @@ public sealed class PlayerRoomState : NetworkBehaviour
     // 현재 선택창의 카드 위치에 해당하는 후보 번호 조회
     internal int GetAugmentOption(int level, int option)
     {
-        // 리롤 전에는 카드 위치와 동일한 기본 후보 번호 사용
-        return level == this.rerollLevel ? this.rerollOptions[option - 1] : option;
+        // 시작 직업의 고정 순서를 유지하고 이후 선택창에는 무작위 실버 후보 제공
+        if (level == AugmentLevels[0])
+        {
+            return option;
+        }
+
+        EnsureSilverOptions(level);
+        return this.rerollOptions[option - 1];
     }
 
 
     // 현재 레벨에서 해당 카드의 리롤 사용 여부 조회
     internal bool HasRerolledAugment(int level, int option)
     {
-        // 리롤은 기존 후보와 다른 번호를 배정하므로 기본 번호와 비교
-        return level == this.rerollLevel && GetAugmentOption(level, option) != option;
+        // 무작위 초기 후보와 별개로 카드별 한 번 사용 여부 확인
+        return level == this.rerollLevel && this.usedRerolls[option - 1];
     }
 
 
@@ -257,35 +278,79 @@ public sealed class PlayerRoomState : NetworkBehaviour
             return false;
         }
 
-        // 새 선택창의 후보를 기본 번호 순서로 초기화
-        if (this.rerollLevel != level)
-        {
-            this.rerollLevel = level;
+        // 현재 카드와 기보유 증강을 제외한 실버 후보로 교체
+        EnsureSilverOptions(level);
+        candidate = DrawSilverCandidate();
 
-            for (int index = 0; index < this.rerollOptions.Length; index++)
-            {
-                this.rerollOptions[index] = index + 1;
-            }
+        if (candidate == 0)
+        {
+            return false;
         }
 
-        // 현재 표시 중인 세 번호를 제외한 후보 중 하나를 균등 추첨
-        int remainingIndex = Random.Range(0, LaterAugmentCandidateCount - this.rerollOptions.Length);
+        this.rerollOptions[option - 1] = candidate;
+        this.usedRerolls[option - 1] = true;
+        return true;
+    }
 
-        for (int number = 1; number <= LaterAugmentCandidateCount; number++)
+
+    // 새 선택 레벨의 실버 후보 세 장을 한 번만 추첨
+    private void EnsureSilverOptions(int level)
+    {
+        // UI 재연결과 일반 갱신에서 기존 후보 및 리롤 사용 상태 유지
+        if (this.rerollLevel == level)
         {
-            if (System.Array.IndexOf(this.rerollOptions, number) >= 0)
+            return;
+        }
+
+        this.rerollLevel = level;
+        System.Array.Clear(this.rerollOptions, 0, this.rerollOptions.Length);
+        System.Array.Clear(this.usedRerolls, 0, this.usedRerolls.Length);
+
+        for (int index = 0; index < this.rerollOptions.Length; index++)
+        {
+            this.rerollOptions[index] = DrawSilverCandidate();
+        }
+    }
+
+
+    // 보유 여부와 직업 조건을 반영한 후보 균등 추첨
+    private int DrawSilverCandidate()
+    {
+        // 이미 보이는 카드와 선택한 증강 및 즉발 직업의 투사체 속도 증강 제외
+        int count = 0;
+
+        for (int candidate = 1; candidate <= SilverAugmentCatalog.Count; candidate++)
+        {
+            var id = (SilverAugmentCatalog.Id)candidate;
+
+            if (HasSilverAugment(id) || System.Array.IndexOf(this.rerollOptions, candidate) >= 0 ||
+                (id == SilverAugmentCatalog.Id.SteadyAim && SelectedStartingAugment.UsesTriangleBullet))
             {
                 continue;
             }
 
-            if (remainingIndex == 0)
+            this.availableCandidates[count++] = candidate;
+        }
+
+        return count > 0 ? this.availableCandidates[Random.Range(0, count)] : 0;
+    }
+
+
+    // 시작 직업 슬롯을 제외한 네트워크 선택 원본 조회
+    internal bool HasSilverAugment(SilverAugmentCatalog.Id id)
+    {
+        // 초기화 전과 잘못된 식별자의 네트워크 배열 접근 차단
+        if (Object == null || !Object.IsValid || id == SilverAugmentCatalog.Id.None)
+        {
+            return false;
+        }
+
+        for (int slot = 1; slot < AugmentSlotCount; slot++)
+        {
+            if (SelectedAugments[slot] == (int)id)
             {
-                this.rerollOptions[option - 1] = number;
-                candidate = number;
                 return true;
             }
-
-            remainingIndex--;
         }
 
         return false;
@@ -315,10 +380,22 @@ public sealed class PlayerRoomState : NetworkBehaviour
             var augment = GetStartingAugment(candidate);
             this.health.SetMaxHealth(CalculateGrownStat(augment.Health, augment.HealthGrowthPercent));
         }
+        else if (SilverAugments == null || !SilverAugmentCatalog.IsValid(candidate) ||
+            HasSilverAugment((SilverAugmentCatalog.Id)candidate))
+        {
+            // 유효한 전투 캐릭터의 미보유 실버 증강만 확정
+            return false;
+        }
 
         // 카드 위치의 최신 후보 번호를 동기화하고 같은 프레임의 추가 입력 차단
         var selectedAugments = SelectedAugments;
         selectedAugments.Set(System.Array.IndexOf(AugmentLevels, level), candidate);
+
+        if (level != AugmentLevels[0])
+        {
+            SilverAugments.OnSelected((SilverAugmentCatalog.Id)candidate, Runner.SimulationTime);
+        }
+
         this.lastAugmentSelectionFrame = Time.frameCount;
         AugmentSelectionChanged?.Invoke();
         return true;

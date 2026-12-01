@@ -75,6 +75,14 @@ public sealed class WaitRoomPlayerHud : MonoBehaviour
     // 상태를 적용할 표시 객체와 최신 닉네임
     private SpriteRenderer background;
     private SpriteRenderer fill;
+
+    // 보호막 수치와 사망 폭발 예고의 월드 표시
+    private const float ShieldBarHeight = 0.04f;
+    private const float ShieldBarGap = 0.035f;
+    private const int ExplosionSegments = 48;
+    private const float ExplosionLineWidth = 0.045f;
+    private SpriteRenderer shieldFill;
+    private LineRenderer explosionRing;
     private readonly SpriteRenderer[] ammoParts = new SpriteRenderer[WaitRoomPlayerShooting.MaxAmmo];
     private readonly SpriteRenderer[] ammoFills = new SpriteRenderer[WaitRoomPlayerShooting.MaxAmmo];
     private TextMeshPro nicknameLabel;
@@ -116,6 +124,32 @@ public sealed class WaitRoomPlayerHud : MonoBehaviour
         this.background = CreateBarPart("Health Background", BarBackground, 2);
         this.background.transform.localPosition = new Vector3(0f, HealthOffset, 0f);
         this.fill = CreateBarPart("Health Fill", new Color(0.43f, 0.92f, 0.28f), 3);
+
+        if (!isBoxHud)
+        {
+            // 보호막은 체력바 아래 청색 게이지로 별도 표시
+            this.shieldFill = CreateBarPart("Shield Fill", new Color(0.25f, 0.80f, 1f), 4);
+            this.shieldFill.enabled = false;
+            var warning = new GameObject("Explosion Warning");
+            warning.transform.SetParent(transform, false);
+            this.explosionRing = warning.AddComponent<LineRenderer>();
+            this.explosionRing.sharedMaterial = this.fill.sharedMaterial;
+            this.explosionRing.useWorldSpace = false;
+            this.explosionRing.loop = true;
+            this.explosionRing.widthMultiplier = ExplosionLineWidth;
+            this.explosionRing.positionCount = ExplosionSegments;
+            this.explosionRing.sortingOrder = 5;
+            this.explosionRing.startColor = new Color(1f, 0.35f, 0.1f);
+            this.explosionRing.endColor = this.explosionRing.startColor;
+            this.explosionRing.enabled = false;
+
+            for (int index = 0; index < ExplosionSegments; index++)
+            {
+                float angle = index * Mathf.PI * 2f / ExplosionSegments;
+                this.explosionRing.SetPosition(index, new Vector3(Mathf.Cos(angle), Mathf.Sin(angle), 0f) *
+                    SilverAugmentCatalog.ExplosionRadius);
+            }
+        }
 
         // 모든 대상의 체력 수치에 공통 폰트와 외곽선 적용
         this.healthLabel = CreateLabel("Health Value", HealthOffset, HealthFontSize);
@@ -182,6 +216,12 @@ public sealed class WaitRoomPlayerHud : MonoBehaviour
         UpdateDamageLabels(false, 0f);
         this.levelBadge?.SetVisible(false);
 
+        if (this.shieldFill != null)
+        {
+            this.shieldFill.enabled = false;
+            this.explosionRing.enabled = false;
+        }
+
         // 비활성화 시 진행 중이던 숫자 확대 초기화
         if (this.healthLabel != null)
         {
@@ -207,6 +247,7 @@ public sealed class WaitRoomPlayerHud : MonoBehaviour
         }
 
         // 대기실에서만 표시하고 로컬 캐릭터에만 탄약 표시
+        UpdateExplosionWarning();
         bool showHud = this.health.IsInWaitRoom && !this.health.IsDead;
         bool hasLocalControl = this.shooting != null && this.shooting.HasLocalControl;
         bool showAmmo = showHud && hasLocalControl;
@@ -220,6 +261,7 @@ public sealed class WaitRoomPlayerHud : MonoBehaviour
         float healthOffset = showAmmo ? HealthOffset + healthHeightIncrease + ammoHeightIncrease : RemoteHealthOffset;
         UpdateHealthBar(showHud, showHud ? this.health.DisplayHealth : 0,
             showHud ? this.health.DisplayHealthFraction : 0f, healthOffset, healthScale);
+        UpdateShieldBar(showHud, healthOffset, healthScale);
         this.levelBadge?.SetVisible(showHud);
 
         if (!showHud)
@@ -255,6 +297,47 @@ public sealed class WaitRoomPlayerHud : MonoBehaviour
             this.displayedNickname = nickname;
             this.nicknameLabel.text = nickname.ToString();
         }
+    }
+
+
+    // 체력과 구분되는 보호막 게이지와 남은 수치 표시
+    private void UpdateShieldBar(bool showHud, float height, Vector2 scale)
+    {
+        // 명중 예측에 사용한 보호막과 같은 표시값 조회
+        int shield = showHud ? this.health.DisplayShield : 0;
+        this.shieldFill.enabled = shield > 0;
+
+        if (shield <= 0)
+        {
+            return;
+        }
+
+        float fullWidth = FillWidth * scale.x;
+        float width = fullWidth * Mathf.Clamp01(shield / (float)this.health.MaxHealth);
+        this.shieldFill.transform.localPosition = new Vector3((width - fullWidth) * 0.5f,
+            height - BackgroundHeight * scale.y * 0.5f - ShieldBarGap, 0f);
+        this.shieldFill.transform.localScale = new Vector3(width, ShieldBarHeight * scale.y, 1f);
+        this.healthLabel.SetText("{0:0} +{1:0}", this.health.DisplayHealth, shield);
+    }
+
+
+    // 사망 중에도 폭발 범위와 예고 진행 표시
+    private void UpdateExplosionWarning()
+    {
+        // 네트워크 예고 시간이 남아 있는 동안 사망 위치에 원형 경고 유지
+        float? remaining = this.health.ExplosionRemaining;
+        this.explosionRing.enabled = remaining.HasValue && remaining.Value > 0f;
+
+        if (!this.explosionRing.enabled)
+        {
+            return;
+        }
+
+        this.explosionRing.transform.position = this.health.ExplosionPosition;
+        float progress = 1f - Mathf.Clamp01(remaining.Value / SilverAugmentCatalog.ExplosionDelay);
+        Color color = Color.Lerp(new Color(1f, 0.65f, 0.1f), Color.red, progress);
+        this.explosionRing.startColor = color;
+        this.explosionRing.endColor = color;
     }
 
 

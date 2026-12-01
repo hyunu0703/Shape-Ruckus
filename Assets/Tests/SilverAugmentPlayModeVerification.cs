@@ -1,0 +1,541 @@
+#if UNITY_EDITOR
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Reflection;
+using System.Threading.Tasks;
+using Fusion;
+using TMPro;
+using UnityEditor;
+using UnityEditor.SceneManagement;
+using UnityEngine;
+using UnityEngine.UI;
+using LogType = UnityEngine.LogType;
+
+/// <summary>
+/// 실제 플레이어 프리팹과 오프라인 Fusion 틱으로 실버 증강 통합 검증
+/// </summary>
+public static class SilverAugmentPlayModeVerification
+{
+    // 배치 실행과 도메인 재로드 사이 검증 수명 보관
+    private const string PendingKey = "SilverAugmentVerification.Pending";
+    private const string ExitKey = "SilverAugmentVerification.Exit";
+    private const string ResultPath = "Logs/SilverAugmentVerification.txt";
+    private const string PrefabPath = "Assets/Prefabs/WaitRoomPlayer.prefab";
+    private const BindingFlags PrivateInstance = BindingFlags.Instance | BindingFlags.NonPublic;
+    private static readonly List<string> Results = new();
+    private static readonly List<PlayerRoomState> Players = new();
+    private static NetworkRunner runner;
+    private static NetworkObject prefab;
+    private static SharedSession session;
+    private static int shotId;
+    private static int errorCount;
+
+
+    // 도메인 재로드 후 플레이 모드 전환 콜백 복구
+    [InitializeOnLoadMethod]
+    private static void Initialize()
+    {
+        // 중복 콜백 등록 방지
+        EditorApplication.playModeStateChanged -= OnPlayModeChanged;
+        EditorApplication.playModeStateChanged += OnPlayModeChanged;
+    }
+
+
+    // 배치 Unity의 executeMethod 진입점
+    public static void Run()
+    {
+        // 사용자 편집 세션의 장면을 변경하지 않는 배치 실행 전용 제한
+        if (!Application.isBatchMode)
+        {
+            throw new InvalidOperationException("배치 모드에서 실행할 실버 증강 통합 검증");
+        }
+
+        EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Single);
+        SessionState.SetBool(PendingKey, true);
+        EditorApplication.EnterPlaymode();
+    }
+
+
+    // 플레이 진입 시 검증 시작 및 종료 코드 전달
+    private static void OnPlayModeChanged(PlayModeStateChange state)
+    {
+        // 요청된 배치 실행만 자동 진행
+        if (state == PlayModeStateChange.EnteredPlayMode && SessionState.GetBool(PendingKey, false))
+        {
+            VerifyAsync();
+        }
+        else if (state == PlayModeStateChange.EnteredEditMode && SessionState.GetBool(PendingKey, false))
+        {
+            SessionState.SetBool(PendingKey, false);
+            EditorApplication.Exit(SessionState.GetInt(ExitKey, 1));
+        }
+    }
+
+
+    // 네트워크 실행과 전투 및 UI 시나리오 순차 검증
+    private static async void VerifyAsync()
+    {
+        // 예외 발생 시에도 결과 파일과 종료 상태 보존
+        int exitCode = 1;
+        Application.logMessageReceived += CountErrors;
+
+        try
+        {
+            await StartRunner();
+            await VerifySelection();
+            await VerifyAttackAndMovement();
+            await VerifyHealing();
+            await VerifyShield();
+            await VerifyReflectionAndExplosion();
+            Check(errorCount == 0, "플레이 중 오류 로그 없음");
+            exitCode = 0;
+        }
+        catch (Exception exception)
+        {
+            Results.Add("FAIL: " + exception);
+            Debug.LogException(exception);
+        }
+        finally
+        {
+            // 네트워크와 이벤트 수명 정리 후 편집 모드로 복귀
+            Application.logMessageReceived -= CountErrors;
+
+            if (runner != null && runner.IsRunning)
+            {
+                await runner.Shutdown();
+            }
+
+            Directory.CreateDirectory(Path.GetDirectoryName(ResultPath));
+            File.WriteAllLines(ResultPath, Results, new System.Text.UTF8Encoding(false));
+            SessionState.SetInt(ExitKey, exitCode);
+            EditorApplication.ExitPlaymode();
+        }
+    }
+
+
+    // 클라우드 접속 없이 실제 네트워크 프리팹 실행
+    private static async Task StartRunner()
+    {
+        // 비활성 객체에 필수 프리팹을 먼저 연결해 Awake 검증 통과
+        prefab = AssetDatabase.LoadAssetAtPath<NetworkObject>(PrefabPath);
+        Check(prefab != null, "플레이어 프리팹 로드");
+        var sessionObject = new GameObject("Silver Verification Session");
+        sessionObject.SetActive(false);
+        session = sessionObject.AddComponent<SharedSession>();
+        SetField(session, "playerPrefab", prefab.GetComponent<PlayerRoomState>());
+        sessionObject.SetActive(true);
+        SetProperty(session, "CurrentScreen", SharedSession.Screen.Room);
+        runner = new GameObject("Silver Verification Runner").AddComponent<NetworkRunner>();
+        SetField(session, "runner", runner);
+        var sceneManager = runner.gameObject.AddComponent<NetworkSceneManagerDefault>();
+        StartGameResult result = await runner.StartGame(new StartGameArgs
+        {
+            GameMode = GameMode.Single,
+            SceneManager = sceneManager
+        });
+        Check(result.Ok, "오프라인 Fusion 플레이 시작");
+        await Wait(0.2f);
+    }
+
+
+    // 카드 선택과 레벨업 및 리롤을 실제 UI 경로로 검증
+    private static async Task VerifySelection()
+    {
+        // 프리팹 폰트와 기존 선택창의 버튼 및 코루틴 재사용
+        PlayerRoomState player = SpawnPlayer(false);
+        var canvasObject = new GameObject("Silver Verification Canvas", typeof(Canvas));
+        canvasObject.GetComponent<Canvas>().renderMode = RenderMode.ScreenSpaceOverlay;
+        TMP_FontAsset font = (TMP_FontAsset)GetField(player.GetComponent<WaitRoomPlayerHud>(), "nicknameFont");
+        var view = new AugmentSelectionView(canvasObject.transform, session, font);
+        view.Bind(player);
+        await Wait(0.35f);
+        FindButton(canvasObject, "증강 4").onClick.Invoke();
+        await Wait(0.3f);
+        Check(player.GetPendingAugmentLevel() == 0 && player.SelectedStartingAugment.Range == 10f,
+            "시작 직업 카드 선택 및 입력 잠금 해제");
+
+        // 기존 경험치 경로로 3레벨 증강창 진입
+        player.AddExperience();
+        player.AddExperience();
+        player.AddExperience();
+        await WaitUntil(() => player.GetPendingAugmentLevel() == 3, 5f);
+        await Wait(0.35f);
+        int first = player.GetAugmentOption(3, 1);
+        int second = player.GetAugmentOption(3, 2);
+        int third = player.GetAugmentOption(3, 3);
+        Check(first != second && first != third && second != third, "실버 초기 후보 중복 없음");
+        Check(player.BlocksCombatInput, "증강 선택 중 전투 입력 잠금");
+        FindButton(canvasObject, "증강 1 리롤").onClick.Invoke();
+        await Wait(0.5f);
+        int rerolled = player.GetAugmentOption(3, 1);
+        Check(rerolled != first && rerolled != second && rerolled != third, "리롤 후보 교체 및 카드 간 중복 제외");
+        Check(!player.TryRerollAugment(3, 1, out int unusedCandidate), "카드당 리롤 한 번 제한");
+        bool hasDescription = false;
+
+        foreach (TextMeshProUGUI label in canvasObject.GetComponentsInChildren<TextMeshProUGUI>())
+        {
+            hasDescription |= label.text.Contains(SilverAugmentCatalog.Get(rerolled).Name) && label.text.Contains("실버");
+        }
+
+        Check(hasDescription, "선택 카드의 실버 등급 및 이름·효과 표시");
+        FindButton(canvasObject, "증강 1").onClick.Invoke();
+        await Wait(0.3f);
+        Check(player.HasSilverAugment((SilverAugmentCatalog.Id)rerolled), "실버 UI 선택의 실제 보유 상태 반영");
+        SetProperty(player, "ConfirmedLevelIndex", 5);
+        Check(player.GetAugmentOption(6, 1) != rerolled && player.GetAugmentOption(6, 2) != rerolled &&
+            player.GetAugmentOption(6, 3) != rerolled, "다음 레벨에서 기보유 증강 후보 제외");
+        view.Bind(null);
+        UnityEngine.Object.Destroy(canvasObject);
+        ClearPlayers();
+
+        // 즉발 직업의 무효 투사체 속도 증강 제외
+        PlayerRoomState triangle = SpawnPlayer(true, 1);
+        SetProperty(triangle, "ConfirmedLevelIndex", 2);
+
+        for (int option = 1; option <= 3; option++)
+        {
+            Check(triangle.GetAugmentOption(3, option) != (int)SilverAugmentCatalog.Id.SteadyAim,
+                "즉발 직업의 안정된 조준 후보 제외 " + option);
+        }
+
+        ClearPlayers();
+    }
+
+
+    // 공격·장전·이동 효과와 실제 투사체 명중 검증
+    private static async Task VerifyAttackAndMovement()
+    {
+        PlayerRoomState source = SpawnPlayer();
+        Choose(source, SilverAugmentCatalog.Id.LastRound);
+        Choose(source, SilverAugmentCatalog.Id.OpeningRound);
+        Choose(source, SilverAugmentCatalog.Id.SteadyAim);
+        Choose(source, SilverAugmentCatalog.Id.PursuingSteps);
+        Choose(source, SilverAugmentCatalog.Id.QuickReload);
+        SilverAugmentState state = source.SilverAugments;
+        Check(Mathf.Approximately(state.GetAttackMultiplier(3, 3), 1.10f) &&
+            Mathf.Approximately(state.GetAttackMultiplier(1, 3), 1.15f), "첫 탄과 마지막 탄 피해 배율");
+        Check(Mathf.Approximately(state.GetProjectileSpeedMultiplier(), 1.15f), "안정된 조준 투사체 배율");
+        var shooting = source.GetComponent<WaitRoomPlayerShooting>();
+        var target = SpawnPlayer(true, 1).GetComponent<WaitRoomPlayerHealth>();
+        source.GetComponent<WaitRoomPlayerMovement>().TeleportForRespawn(Vector2.zero);
+        target.GetComponent<WaitRoomPlayerMovement>().TeleportForRespawn(new Vector2(3f, 0f));
+        await Wait(0.15f);
+        int before = target.CurrentHealth;
+        Invoke(shooting, "TryStartBurst", Time.timeAsDouble, Vector2.right);
+        // Single 모드의 StateAuthority=None 차이를 시험 어댑터에서만 보완
+        shooting.enabled = false;
+        await DriveShooting(shooting, 0.5f);
+        int expected = Mathf.RoundToInt(source.GetAttackDamage(source.SelectedStartingAugment.Damage) * 1.10f);
+        Check(before - target.CurrentHealth == expected,
+            $"실제 일반 공격 투사체의 첫 탄 피해와 명중 승인 actual={before - target.CurrentHealth}, expected={expected}, " +
+            $"control={shooting.HasLocalControl}, authority={source.Object.StateAuthority}, local={runner.LocalPlayer}, " +
+            $"source={source.transform.position}, target={target.transform.position}, ammo={shooting.AmmoCount}");
+        Check(Mathf.Approximately(state.GetMovementMultiplier(runner.SimulationTime), 1.05f), "추격의 발걸음 명중 발동");
+        await DriveShooting(shooting, 1.35f);
+        Check(shooting.AmmoCount == WaitRoomPlayerShooting.MaxAmmo, "신속 장전 한 칸 약 1.67초 회복");
+        await DriveShooting(shooting, 0.3f);
+        Check(Mathf.Approximately(state.GetMovementMultiplier(runner.SimulationTime), 1f), "추격 보너스 시간 만료");
+        ClearPlayers();
+
+        PlayerRoomState survivor = SpawnPlayer();
+        Choose(survivor, SilverAugmentCatalog.Id.SurvivalInstinct);
+        var health = survivor.GetComponent<WaitRoomPlayerHealth>();
+        SetProperty(health, "CurrentHealth", Mathf.FloorToInt(health.MaxHealth * 0.3f));
+        Check(Mathf.Approximately(survivor.SilverAugments.GetMovementMultiplier(runner.SimulationTime), 1.08f),
+            "생존 본능 30% 임계값 발동");
+        ClearPlayers();
+    }
+
+
+    // 오프라인 권한 표현을 보완해 기존 탄환 이동과 장전 함수 실행
+    private static async Task DriveShooting(WaitRoomPlayerShooting shooting, float duration)
+    {
+        // 실제 Fusion 틱을 사용하되 Shared 전용 로컬 입력 권한 분기만 시험에서 우회
+        double deadline = EditorApplication.timeSinceStartup + duration;
+
+        while (EditorApplication.timeSinceStartup < deadline)
+        {
+            Invoke(shooting, "AdvanceBullets", true);
+            Invoke(shooting, "ReloadAmmo", Time.timeAsDouble);
+            await Wait(0.02f);
+        }
+    }
+
+
+    // 최대 체력과 지속 회복 및 처치 보상 검증
+    private static async Task VerifyHealing()
+    {
+        PlayerRoomState player = SpawnPlayer();
+        var health = player.GetComponent<WaitRoomPlayerHealth>();
+        int originalMax = health.MaxHealth;
+        Choose(player, SilverAugmentCatalog.Id.SturdyFoundation);
+        Check(health.MaxHealth == originalMax + Mathf.RoundToInt(originalMax * 0.08f), "튼튼한 기초 최대 체력 8% 증가");
+        Choose(player, SilverAugmentCatalog.Id.FirstAid);
+        SetProperty(health, "CurrentHealth", Mathf.FloorToInt(health.MaxHealth * 0.2f));
+        int before = health.CurrentHealth;
+        await Wait(4.25f);
+        int recovered = health.CurrentHealth - before;
+        Check(Mathf.Abs(recovered - health.MaxHealth * 0.08f) <= 2f, "응급 처치 4초간 총 8% 회복");
+        await Wait(0.3f);
+        Check(health.CurrentHealth == before + recovered, "응급 처치 쿨타임 중 반복 회복 차단");
+        Choose(player, SilverAugmentCatalog.Id.Recuperation);
+        player.SilverAugments.RecordCombat(runner.SimulationTime);
+        before = health.CurrentHealth;
+        await Wait(4.7f);
+        Check(health.CurrentHealth == before, "재정비 비전투 5초 이전 회복 차단");
+        await Wait(1.3f);
+        Check(health.CurrentHealth > before, "재정비 비전투 5초 후 회복");
+        Choose(player, SilverAugmentCatalog.Id.HuntingReward);
+        var victim = SpawnPlayer().GetComponent<WaitRoomPlayerHealth>();
+        SetProperty(health, "CurrentHealth", health.MaxHealth / 2);
+        before = health.CurrentHealth;
+        Damage(victim, health, victim.MaxHealth);
+        Check(health.CurrentHealth - before == Mathf.RoundToInt(health.MaxHealth * 0.1f), "사냥의 보상 승인된 처치 회복");
+        ClearPlayers();
+    }
+
+
+    // 실제 30초 주기와 보호막 흡수·파괴·만료 검증
+    private static async Task VerifyShield()
+    {
+        PlayerRoomState player = SpawnPlayer();
+        Choose(player, SilverAugmentCatalog.Id.CyclicBarrier);
+        Choose(player, SilverAugmentCatalog.Id.AbsorptionEmber);
+        Choose(player, SilverAugmentCatalog.Id.ShieldAfterglow);
+        var health = player.GetComponent<WaitRoomPlayerHealth>();
+        var attacker = SpawnPlayer().GetComponent<WaitRoomPlayerHealth>();
+        Check(health.Shield == 0, "순환 방벽 선택 직후 즉시 생성 없음");
+        await WaitUntil(() => health.Shield > 0, 32f);
+        int expectedShield = Mathf.RoundToInt(health.MaxHealth * 0.1f);
+        Check(health.Shield == expectedShield, "순환 방벽 실제 30초 후 최대 체력 10% 생성");
+        SetProperty(health, "CurrentHealth", health.MaxHealth / 2);
+        int before = health.CurrentHealth;
+        Damage(health, attacker, expectedShield / 2);
+        Check(health.Shield == expectedShield - expectedShield / 2 &&
+            health.CurrentHealth == before + Mathf.RoundToInt(health.MaxHealth * 0.03f),
+            "보호막 우선 흡수와 흡수의 잔열 3% 회복");
+        before = health.CurrentHealth;
+        Damage(health, attacker, health.Shield + 10);
+        Check(health.Shield == 0 && health.CurrentHealth == before - 10, "보호막 파괴 시 초과 피해와 회복 쿨타임");
+        Check(Mathf.Approximately(player.SilverAugments.GetMovementMultiplier(runner.SimulationTime), 1.08f),
+            "방패의 여운 피해 파괴 시 이동 보너스");
+        await Wait(2.2f);
+        health.GrantShield(expectedShield, 0.2f);
+        await Wait(0.35f);
+        Check(health.Shield == 0 && Mathf.Approximately(player.SilverAugments.GetMovementMultiplier(runner.SimulationTime), 1f),
+            "보호막 자연 만료 시 파괴 보너스 미발동");
+        ClearPlayers();
+    }
+
+
+    // 반사 연쇄 차단과 실제 사망 예고 및 범위 피해 검증
+    private static async Task VerifyReflectionAndExplosion()
+    {
+        PlayerRoomState first = SpawnPlayer();
+        PlayerRoomState second = SpawnPlayer();
+        Choose(first, SilverAugmentCatalog.Id.ThornArmor);
+        Choose(second, SilverAugmentCatalog.Id.ThornArmor);
+        var firstHealth = first.GetComponent<WaitRoomPlayerHealth>();
+        var secondHealth = second.GetComponent<WaitRoomPlayerHealth>();
+        int firstBefore = firstHealth.CurrentHealth;
+        int secondBefore = secondHealth.CurrentHealth;
+        Damage(firstHealth, secondHealth, 100);
+        Check(firstHealth.CurrentHealth == firstBefore - 100 && secondHealth.CurrentHealth == secondBefore - 10,
+            "가시 갑옷 실제 체력 피해 10% 반사 및 재반사 차단");
+        Choose(first, SilverAugmentCatalog.Id.FinalExplosion);
+        PlayerRoomState far = SpawnPlayer();
+        first.GetComponent<WaitRoomPlayerMovement>().TeleportForRespawn(Vector2.zero);
+        second.GetComponent<WaitRoomPlayerMovement>().TeleportForRespawn(Vector2.right);
+        far.GetComponent<WaitRoomPlayerMovement>().TeleportForRespawn(Vector2.right * 8f);
+        await Wait(0.15f);
+        secondBefore = secondHealth.CurrentHealth;
+        int farBefore = far.GetComponent<WaitRoomPlayerHealth>().CurrentHealth;
+        Damage(firstHealth, secondHealth, firstHealth.CurrentHealth);
+        Check(firstHealth.IsDead && firstHealth.ExplosionRemaining > 0f, "최후의 폭발 사망 후 예고 예약");
+        Check(secondHealth.CurrentHealth == secondBefore - Mathf.RoundToInt((firstBefore - 100) * 0.1f),
+            "치명타 직후 반사만 적용하고 폭발 지연");
+        secondBefore = secondHealth.CurrentHealth;
+        await Wait(0.85f);
+        Check(secondBefore - secondHealth.CurrentHealth == Mathf.RoundToInt(firstHealth.MaxHealth * 0.5f),
+            "최후의 폭발 예고 후 반경 내 최대 체력 50% 피해");
+        Check(far.GetComponent<WaitRoomPlayerHealth>().CurrentHealth == farBefore, "폭발 반경 밖 대상 피해 없음");
+        ClearPlayers();
+    }
+
+
+    // 실제 프리팹을 생성하고 선택 및 자동 회복의 시험 조건 구성
+    private static PlayerRoomState SpawnPlayer(bool chooseStarting = true, int startingOption = 4)
+    {
+        // 기존 초기화와 스폰 콜백을 그대로 사용하는 오프라인 플레이어 생성
+        NetworkObject instance = runner.Spawn(prefab, new Vector3(20f + Players.Count * 5f, 0f),
+            onBeforeSpawned: (source, obj) => obj.GetComponent<PlayerRoomState>().Initialize(source.LocalPlayer));
+        var player = instance.GetComponent<PlayerRoomState>();
+        SetField(instance.GetComponent<WaitRoomPlayerHealth>(), "regeneratesHealth", false);
+        Players.Add(player);
+
+        if (chooseStarting)
+        {
+            Check(player.TrySelectAugment(1, startingOption), "시험 직업 선택");
+            SetField(player, "lastAugmentSelectionFrame", -1);
+        }
+
+        return player;
+    }
+
+
+    // 시나리오에 필요한 후보만 고정하고 실제 선택 검증 경로 사용
+    private static void Choose(PlayerRoomState player, SilverAugmentCatalog.Id id)
+    {
+        // 장시간 성장 대신 선택 레벨만 준비하고 보유 상태 변경은 선택 API에 위임
+        int level = player.GetPendingAugmentLevel();
+
+        while (level == 0)
+        {
+            int index = (int)GetProperty(player, "ConfirmedLevelIndex");
+            SetProperty(player, "ConfirmedLevelIndex", index + 1);
+            level = player.GetPendingAugmentLevel();
+        }
+
+        player.GetAugmentOption(level, 1);
+        ((int[])GetField(player, "rerollOptions"))[0] = (int)id;
+        SetField(player, "lastAugmentSelectionFrame", -1);
+        Check(player.TrySelectAugment(level, 1), "시험 증강 선택: " + SilverAugmentCatalog.Get((int)id).Name);
+        SetField(player, "lastAugmentSelectionFrame", -1);
+    }
+
+
+    // 기존 피해 승인과 RPC 보상 경로로 시험 피해 전달
+    private static void Damage(WaitRoomPlayerHealth target, WaitRoomPlayerHealth source, int amount)
+    {
+        // 고유 탄환과 공격 번호로 중복 방지 규칙 유지
+        int id = ++shotId;
+        target.ApplyDamage(source.GetComponent<WaitRoomPlayerShooting>().Id, id, target.DamageWindow,
+            amount, runner.LocalPlayer, Vector2.zero, Vector2.right, id);
+    }
+
+
+    // 시나리오 간 플레이어와 진행 중 공격 정리
+    private static void ClearPlayers()
+    {
+        // 다음 시험의 충돌 후보와 네트워크 상태 간섭 방지
+        foreach (PlayerRoomState player in Players)
+        {
+            if (player != null && player.Object != null && player.Object.IsValid)
+            {
+                runner.Despawn(player.Object);
+            }
+        }
+
+        Players.Clear();
+    }
+
+
+    // 선택창에서 활성 버튼 이름 조회
+    private static Button FindButton(GameObject root, string name)
+    {
+        // 실제 생성된 선택 버튼만 사용
+        foreach (Button button in root.GetComponentsInChildren<Button>())
+        {
+            if (button.name == name)
+            {
+                return button;
+            }
+        }
+
+        throw new InvalidOperationException("선택 버튼 누락: " + name);
+    }
+
+
+    // Unity 프레임을 차단하지 않는 실시간 대기
+    private static async Task Wait(float seconds)
+    {
+        // 플레이 모드가 계속 실행되는 동안 비동기 대기
+        await Task.Delay(Mathf.CeilToInt(seconds * 1000f));
+    }
+
+
+    // 실제 틱 결과에 대한 제한 시간 대기
+    private static async Task WaitUntil(Func<bool> condition, float timeout)
+    {
+        // Unity 프레임마다 갱신되는 조건을 짧은 간격으로 관찰
+        double deadline = EditorApplication.timeSinceStartup + timeout;
+
+        while (!condition())
+        {
+            if (EditorApplication.timeSinceStartup > deadline)
+            {
+                throw new TimeoutException("플레이 검증 조건 대기 시간 초과");
+            }
+
+            await Wait(0.05f);
+        }
+    }
+
+
+    // 시험 결과 기록 및 실패 시 중단
+    private static void Check(bool passed, string message)
+    {
+        // 미실행 결과를 통과로 기록하지 않는 즉시 판정
+        if (!passed)
+        {
+            throw new InvalidOperationException(message);
+        }
+
+        Results.Add("PASS: " + message);
+        Debug.Log("SILVER_VERIFY: " + message);
+    }
+
+
+    // 플레이 중 예외와 오류 로그 계수
+    private static void CountErrors(string message, string stackTrace, LogType type)
+    {
+        // 정상 경고와 정보 로그는 검증 오류에서 제외
+        if (type == LogType.Error || type == LogType.Exception || type == LogType.Assert)
+        {
+            errorCount++;
+            Results.Add("ERROR: " + message);
+        }
+    }
+
+
+    // 시험 설정을 위한 비공개 필드 조회
+    private static object GetField(object target, string name)
+    {
+        // 제품 API를 늘리지 않는 시험 전용 접근
+        return target.GetType().GetField(name, PrivateInstance).GetValue(target);
+    }
+
+
+    // 시험 설정을 위한 비공개 필드 변경
+    private static void SetField(object target, string name, object value)
+    {
+        // 초기 상태와 결정적 후보만 시험에서 직접 설정
+        target.GetType().GetField(name, PrivateInstance).SetValue(target, value);
+    }
+
+
+    // 시험 설정을 위한 비공개 프로퍼티 조회
+    private static object GetProperty(object target, string name)
+    {
+        // 장시간 성장 준비에 필요한 레벨 상태 조회
+        return target.GetType().GetProperty(name, PrivateInstance | BindingFlags.Public).GetValue(target);
+    }
+
+
+    // 시험 설정을 위한 비공개 프로퍼티 변경
+    private static void SetProperty(object target, string name, object value)
+    {
+        // 제품 실행 경로에는 노출하지 않는 시험 조건 구성
+        target.GetType().GetProperty(name, PrivateInstance | BindingFlags.Public).SetValue(target, value);
+    }
+
+
+    // 실제 공격 시작 함수에 대한 시험 입력 전달
+    private static void Invoke(object target, string name, params object[] arguments)
+    {
+        // 기존 탄약 소비와 발사 및 명중 경로 재사용
+        target.GetType().GetMethod(name, PrivateInstance).Invoke(target, arguments);
+    }
+}
+#endif
