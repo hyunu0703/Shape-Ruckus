@@ -117,8 +117,9 @@ public sealed class WaitRoomPlayerHealth : NetworkBehaviour
     internal event Action<int, int, bool> DamageDisplayed;
     internal event Action<Vector2, Vector2> Impact;
 
+    // 기존 전투 호출부를 유지하면서 대기실과 GamePlay에서 같은 체력 규칙 사용
     public bool IsInWaitRoom => Object != null && Object.IsValid && this.session != null &&
-        this.session.CurrentScreen == SharedSession.Screen.Room;
+        this.session.IsCombatActive;
     internal bool IsDead => IsInWaitRoom && State == LifeState.Dead;
     internal int RespawnSeconds => IsDead
         ? Mathf.Max(1, Mathf.CeilToInt(StateTimer.RemainingTime(Runner) ?? 0f))
@@ -269,11 +270,17 @@ public sealed class WaitRoomPlayerHealth : NetworkBehaviour
         // 같은 Runner에 등록된 씬 허수아비의 위치 사용
         Runner.GetAllBehaviours(this.respawnSources);
         Vector2 position = this.initialPosition;
-        bool hasRespawnPoint = false;
+        bool hasRespawnPoint = this.session.CurrentMap != null;
+
+        if (hasRespawnPoint)
+        {
+            // 게임 씬에서는 이미지에 배치된 15개 부활점 중 한 곳 사용
+            position = this.session.CurrentMap.GetRespawnPosition();
+        }
 
         foreach (WaitRoomPlayerHealth source in this.respawnSources)
         {
-            if (source.respawnPoint != null)
+            if (!hasRespawnPoint && source.respawnPoint != null)
             {
                 position = source.respawnPoint.position;
                 hasRespawnPoint = true;

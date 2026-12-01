@@ -63,6 +63,17 @@ public sealed class WaitRoomCameraFollow : MonoBehaviour
 
         // 같은 프레임에 보간된 캐릭터 좌표로 카메라 XY를 맞추고 깊이 유지
         Vector3 targetPosition = this.target.transform.position;
+        // 게임 맵 끝에서는 바깥 빈 공간이 보이지 않도록 카메라 중심 제한
+        GamePlayMap map = this.session.CurrentMap;
+
+        if (map != null)
+        {
+            float horizontalLimit = Mathf.Max(0f, map.HalfSize - cameraSize * this.roomCamera.aspect);
+            float verticalLimit = Mathf.Max(0f, map.HalfSize - cameraSize);
+            targetPosition.x = Mathf.Clamp(targetPosition.x, -horizontalLimit, horizontalLimit);
+            targetPosition.y = Mathf.Clamp(targetPosition.y, -verticalLimit, verticalLimit);
+        }
+
         transform.position = new Vector3(targetPosition.x, targetPosition.y, transform.position.z);
     }
 }

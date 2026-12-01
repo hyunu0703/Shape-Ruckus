@@ -40,7 +40,7 @@ public sealed class SharedSession : MonoBehaviour, INetworkRunnerCallbacks
     [SerializeField] private string startScenePath = "Assets/Scenes/Start.unity";
     [SerializeField] private string menuScenePath = "Assets/Scenes/MainMenu.unity";
     [SerializeField] private string waitRoomScenePath = "Assets/Scenes/WaitRoom.unity";
-    [SerializeField] private string gameScenePath = "";
+    [SerializeField] private string gameScenePath = "Assets/Scenes/GamePlay.unity";
 
     // 플레이어 식별 검색과 로비 목록 분류
     private readonly Dictionary<PlayerRef, PlayerRoomState> players = new Dictionary<PlayerRef, PlayerRoomState>(MaxPlayers);
@@ -78,6 +78,8 @@ public sealed class SharedSession : MonoBehaviour, INetworkRunnerCallbacks
     // 작업 가능 여부와 새로고침 제한 시간 조회
     public bool IsBusy => this.isBusy;
     public bool IsSceneLoading { get; private set; }
+    internal bool IsCombatActive => CurrentScreen == Screen.Room || CurrentScreen == Screen.Game;
+    internal GamePlayMap CurrentMap { get; private set; }
     internal bool HasConfiguredGameScene => !string.IsNullOrEmpty(this.gameScenePath) &&
         SceneUtility.GetBuildIndexByScenePath(this.gameScenePath) >= 0;
     public bool HasSessionList => this.hasSessionList;
@@ -1085,6 +1087,7 @@ public sealed class SharedSession : MonoBehaviour, INetworkRunnerCallbacks
         this.players.Clear();
         this.isRoomAccepted = false;
         this.isWaitRoomSceneReady = false;
+        CurrentMap = null;
         this.roomState = null;
         IsSceneLoading = false;
     }
@@ -1195,7 +1198,7 @@ public sealed class SharedSession : MonoBehaviour, INetworkRunnerCallbacks
         PlayerRoomState state = runner.Spawn(this.playerPrefab, position: spawnPosition, onBeforeSpawned: (source, networkObject) =>
         {
             networkObject.GetComponent<PlayerRoomState>().Initialize(player);
-        });
+        }, flags: NetworkSpawnFlags.DontDestroyOnLoad);
         runner.SetPlayerObject(player, state.Object);
     }
 
@@ -1292,6 +1295,15 @@ public sealed class SharedSession : MonoBehaviour, INetworkRunnerCallbacks
         // 최초 WaitRoom 등록과 실제 게임 시작 전환 구분
         if (this.isWaitRoomSceneReady && (CurrentScreen == Screen.Room || CurrentScreen == Screen.Loading))
         {
+            // 대기실에서 선택한 직업과 경험치를 가진 참가자 객체를 게임 씬까지 유지
+            foreach (PlayerRoomState player in this.players.Values)
+            {
+                if (player != null && player.Object != null && player.Object.IsValid)
+                {
+                    runner.MakeDontDestroyOnLoad(player.gameObject);
+                }
+            }
+
             CurrentScreen = Screen.Loading;
             Status = "게임을 시작하는 중...";
 
@@ -1320,6 +1332,39 @@ public sealed class SharedSession : MonoBehaviour, INetworkRunnerCallbacks
 
         if (HasConfiguredGameScene && SceneManager.GetSceneByPath(this.gameScenePath).isLoaded)
         {
+            // 로드된 게임 씬의 명시적 배치 참조 확보
+            foreach (GameObject root in SceneManager.GetSceneByPath(this.gameScenePath).GetRootGameObjects())
+            {
+                if (root.TryGetComponent(out GamePlayMap map))
+                {
+                    CurrentMap = map;
+                    break;
+                }
+            }
+
+            if (CurrentMap == null || !CurrentMap.enabled)
+            {
+                Debug.LogError("GamePlay 씬의 유효한 GamePlayMap 누락", this);
+                return;
+            }
+
+            // 재입장으로 생긴 PlayerRef 빈 번호를 제외한 실제 참가자 순서로 시작점 배정
+            int startIndex = 0;
+
+            foreach (PlayerRef player in runner.ActivePlayers)
+            {
+                if (player.RawEncoded < runner.LocalPlayer.RawEncoded)
+                {
+                    startIndex++;
+                }
+            }
+
+            if (runner.TryGetPlayerObject(runner.LocalPlayer, out NetworkObject local) &&
+                local.TryGetComponent(out WaitRoomPlayerMovement movement))
+            {
+                movement.TeleportForRespawn(CurrentMap.GetStartPosition(startIndex));
+            }
+
             CurrentScreen = Screen.Game;
             CompleteGameFade();
         }

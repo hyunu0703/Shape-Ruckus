@@ -1,0 +1,3 @@
+System.InvalidOperationException: 이미 생성된 맵 존재 — 수동 수정 보존을 위해 재생성 중단
+  at GamePlayMapBuilder.Build () [0x005a4] in C:\Users\hyunu\OneDrive\Desktop\Unity\Shape-Ruckus\Assets\Editor\GamePlayMapBuilder.cs:238 
+  at TempGamePlayVerification.Poll () [0x00025] in C:\Users\hyunu\OneDrive\Desktop\Unity\Shape-Ruckus\Assets\Editor\TempGamePlayVerification.cs:37 

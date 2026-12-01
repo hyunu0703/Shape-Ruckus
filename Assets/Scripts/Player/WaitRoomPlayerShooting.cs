@@ -813,7 +813,23 @@ public sealed class WaitRoomPlayerShooting : NetworkBehaviour
     // 유효 범위에 있는 가장 가까운 대상 하나에 피해 전달
     private bool TryApplyHit(Bullet bullet, float maxDistance)
     {
-        // 기존과 같은 거리 기준으로 캐릭터와 경험치 상자 비교
+        // 게임 씬 바위 앞에서 명중 구간을 잘라 뒤쪽 대상 피격 차단
+        GamePlayMap map = SharedSession.Instance != null ? SharedSession.Instance.CurrentMap : null;
+        bool hitRock = false;
+
+        if (map != null)
+        {
+            foreach (BoxCollider2D rock in map.Rocks)
+            {
+                if (TryGetHitDistance(bullet, rock.bounds, maxDistance, out float distance))
+                {
+                    maxDistance = distance;
+                    hitRock = true;
+                }
+            }
+        }
+
+        // 바위보다 가까운 캐릭터와 경험치 상자만 비교
         bool hitCharacter = TryFindHit(bullet, maxDistance, out WaitRoomPlayerHealth target, out float hitDistance);
 
         if (TryFindBoxHit(bullet, hitDistance, out ExperienceBox box))
@@ -824,7 +840,12 @@ public sealed class WaitRoomPlayerShooting : NetworkBehaviour
 
         if (!hitCharacter)
         {
-            return false;
+            if (hitRock)
+            {
+                RPC_Hit(bullet.Id, bullet.AttackId, default, 0, 0, Vector2.zero, bullet.Direction, bullet.UsesTriangle);
+            }
+
+            return hitRock;
         }
 
         // 기존 피해 표시와 대상의 상태 버전을 사용한 명중 요청
@@ -1011,7 +1032,7 @@ public sealed class WaitRoomPlayerShooting : NetworkBehaviour
         }
 
         // 대기실 박스와 캐릭터의 피해를 각 상태 권한에 위임
-        if (!Runner.TryFindBehaviour(targetId, out NetworkBehaviour hitTarget))
+        if (targetId == default || !Runner.TryFindBehaviour(targetId, out NetworkBehaviour hitTarget))
         {
             return;
         }

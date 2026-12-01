@@ -18,7 +18,7 @@ TextureImporter:
     wrapW: 1
   nPOTScale: 0
   spriteMode: 1
-  spriteMeshType: 1
+  spriteMeshType: 0
   spritePivot: {x: 0.5, y: 0.5}
   spritePixelsToUnits: 16
   alphaUsage: 1

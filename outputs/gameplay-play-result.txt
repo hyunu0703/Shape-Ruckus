@@ -1,0 +1,15 @@
+FAIL: Fusion.NetworkObjectSpawnException: Failed to spawn: FailedSimulationNotRunning (prefab: [Prefab 3])
+  at Fusion.NetworkSpawnOp.ConsumeSyncSpawn (Fusion.NetworkObjectTypeId typeId) [0x00029] in Fusion/Fusion.Runtime/Runner/NetworkRunner.Spawn.cs:82 
+  at Fusion.NetworkRunner.Spawn (Fusion.NetworkObject prefab, System.Nullable`1[T] position, System.Nullable`1[T] rotation, System.Nullable`1[T] inputAuthority, Fusion.NetworkRunner+OnBeforeSpawned onBeforeSpawned, Fusion.NetworkSpawnFlags flags) [0x0011f] in Fusion/Fusion.Runtime/Runner/NetworkRunner.Spawn.T4.cs:143 
+  at Fusion.NetworkRunner.Spawn[T] (T prefab, System.Nullable`1[T] position, System.Nullable`1[T] rotation, System.Nullable`1[T] inputAuthority, Fusion.NetworkRunner+OnBeforeSpawned onBeforeSpawned, Fusion.NetworkSpawnFlags flags) [0x00081] in Fusion/Fusion.Runtime/Runner/NetworkRunner.Spawn.T4.cs:46 
+  at TempGamePlayVerification.RunPlayChecks () [0x0027f] in C:\Users\hyunu\OneDrive\Desktop\Unity\Shape-Ruckus\Assets\Editor\TempGamePlayVerification.cs:176 
+PASS: Offline Fusion startup and existing WaitRoom player/augment
+FAIL: System.InvalidOperationException: Player survives scene load
+  at TempGamePlayVerification.RunPlayChecks () [0x004ec] in C:\Users\hyunu\OneDrive\Desktop\Unity\Shape-Ruckus\Assets\Editor\TempGamePlayVerification.cs:191 
+PASS: Offline Fusion startup and existing WaitRoom player/augment
+PASS: All 15 start and 15 respawn marker squares and labels hidden; transforms retained
+FAIL: System.InvalidOperationException: Combat remains enabled in GamePlay
+  at TempGamePlayVerification.RunPlayChecks () [0x006b9] in C:\Users\hyunu\OneDrive\Desktop\Unity\Shape-Ruckus\Assets\Editor\TempGamePlayVerification.cs:204 
+PASS: Offline Fusion startup and existing WaitRoom player/augment
+PASS: All 15 start and 15 respawn marker squares and labels hidden; transforms retained
+PASS: WaitRoom -> GamePlay; player survives with selected augment; start 01; 60 live boxes; all 30 markers hidden; SCENE TRANSITION CHECKS COMPLETE (Single mode)

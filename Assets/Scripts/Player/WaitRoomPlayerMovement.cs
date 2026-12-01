@@ -126,7 +126,13 @@ public sealed class WaitRoomPlayerMovement : NetworkBehaviour
             float multiplier = (this.player.SilverAugments.GetMovementMultiplier(Runner.SimulationTime) +
                 this.player.GoldAugments.GetMovementBonus(Runner.SimulationTime) +
                 this.player.DiamondAugments.GetMovementBonus(Runner.SimulationTime)) * this.health.SlowMultiplier;
-            Position += this.moveInput * (this.moveSpeed * multiplier * Runner.DeltaTime);
+            Vector2 displacement = this.moveInput * (this.moveSpeed * multiplier * Runner.DeltaTime);
+            GamePlayMap map = this.session.CurrentMap;
+
+            // 게임 씬 바위와 사각형 경계에만 이동 제한 적용
+            Position = map != null
+                ? map.ResolveMovement(Position, displacement, this.appearance.bounds.extents)
+                : Position + displacement;
         }
     }
 
@@ -137,7 +143,7 @@ public sealed class WaitRoomPlayerMovement : NetworkBehaviour
         // 스폰 완료 전에 Runner와 네트워크 속성 접근 차단
         return Object != null && Object.IsValid && Object.HasStateAuthority &&
             Runner.LocalPlayer == Object.StateAuthority && this.session != null &&
-            this.session.CurrentScreen == SharedSession.Screen.Room && !this.session.IsBusy &&
+            this.session.IsCombatActive && !this.session.IsBusy &&
             !this.session.IsSceneLoading && this.health != null && !this.health.IsDead && !this.health.IsStunned &&
             this.player != null && !this.player.BlocksCombatInput;
     }
@@ -171,6 +177,7 @@ public sealed class WaitRoomPlayerMovement : NetworkBehaviour
         this.previousTickPosition = position;
         this.moveInput = Vector2.zero;
         this.touchMoveInput = Vector2.zero;
+        transform.position = new Vector3(position.x, position.y, transform.position.z);
         TeleportRevision++;
     }
 
@@ -184,7 +191,7 @@ public sealed class WaitRoomPlayerMovement : NetworkBehaviour
             return;
         }
 
-        bool isInWaitRoom = this.session != null && this.session.CurrentScreen == SharedSession.Screen.Room;
+        bool isInWaitRoom = this.session != null && this.session.IsCombatActive;
         this.appearance.enabled = isInWaitRoom && this.health != null && !this.health.IsDead;
 
         if (!this.appearance.enabled)
