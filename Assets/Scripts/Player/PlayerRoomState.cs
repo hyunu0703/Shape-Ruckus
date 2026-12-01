@@ -304,7 +304,7 @@ public sealed class PlayerRoomState : NetworkBehaviour
 
         // 현재 선택창의 등급을 유지하며 표시 중인 카드와 기보유 증강 제외
         EnsureAugmentOptions(level);
-        candidate = DrawAugmentCandidate(this.rerollOptions[0]);
+        candidate = DrawAugmentCandidate(level);
 
         if (candidate == 0)
         {
@@ -317,7 +317,7 @@ public sealed class PlayerRoomState : NetworkBehaviour
     }
 
 
-    // 새 선택 레벨의 같은 등급 후보 세 장을 한 번만 추첨
+    // 새 선택 레벨에 지정된 등급의 후보 세 장을 한 번만 추첨
     private void EnsureAugmentOptions(int level)
     {
         // UI 재연결과 일반 갱신에서 기존 후보 및 리롤 사용 상태 유지
@@ -332,14 +332,14 @@ public sealed class PlayerRoomState : NetworkBehaviour
 
         for (int index = 0; index < this.rerollOptions.Length; index++)
         {
-            // 첫 카드의 등급으로 나머지 카드의 추첨 범위 고정
-            this.rerollOptions[index] = DrawAugmentCandidate(this.rerollOptions[0]);
+            // 레벨별 고정 등급에서 각 카드 추첨
+            this.rerollOptions[index] = DrawAugmentCandidate(level);
         }
     }
 
 
-    // 보유 여부와 직업 조건을 반영한 후보 균등 추첨
-    private int DrawAugmentCandidate(int gradeCandidate)
+    // 레벨별 등급과 보유 여부 및 직업 조건을 반영한 후보 균등 추첨
+    private int DrawAugmentCandidate(int level)
     {
         // 이미 보이는 카드와 선택한 증강 및 즉발 직업의 투사체 속도 증강 제외
         int count = 0;
@@ -351,11 +351,16 @@ public sealed class PlayerRoomState : NetworkBehaviour
                     ? GoldAugmentCatalog.FirstId + index - SilverAugmentCatalog.Count
                     : DiamondAugmentCatalog.FirstId + index - SilverAugmentCatalog.Count - GoldAugmentCatalog.Count;
 
-            // 첫 추첨만 전체 등급을 허용하고 이후 추첨과 리롤은 기준 카드의 등급 유지
-            if (gradeCandidate != 0 &&
-                !(SilverAugmentCatalog.IsValid(gradeCandidate) && SilverAugmentCatalog.IsValid(candidate)) &&
-                !(GoldAugmentCatalog.IsValid(gradeCandidate) && GoldAugmentCatalog.IsValid(candidate)) &&
-                !(DiamondAugmentCatalog.IsValid(gradeCandidate) && DiamondAugmentCatalog.IsValid(candidate)))
+            // 최초 추첨과 리롤 모두 레벨에 지정된 등급만 허용
+            bool matchesGrade = level switch
+            {
+                3 or 6 => SilverAugmentCatalog.IsValid(candidate),
+                9 or 15 => GoldAugmentCatalog.IsValid(candidate),
+                12 or 18 => DiamondAugmentCatalog.IsValid(candidate),
+                _ => false
+            };
+
+            if (!matchesGrade)
             {
                 continue;
             }
