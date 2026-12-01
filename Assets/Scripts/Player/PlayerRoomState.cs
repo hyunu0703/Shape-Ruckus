@@ -36,10 +36,14 @@ public sealed class PlayerRoomState : NetworkBehaviour
     private const int AugmentSlotCount = 6;
     private static readonly StartingAugment[] StartingAugments =
     {
-        new StartingAugment("근거리1", 4000, 500, 3f, 2, 16f, healthGrowthPercent: 6, attackGrowthPercent: 4),
-        new StartingAugment("근거리2", 3200, 250, 4f, 3, 24f, healthGrowthPercent: 5, attackGrowthPercent: 5),
-        new StartingAugment("원거리1", 2200, 100, 7f, 5, 14f, healthGrowthPercent: 4, attackGrowthPercent: 6),
-        new StartingAugment("원거리2", 1800, 800, 10f, 1, 22f, healthGrowthPercent: 3, attackGrowthPercent: 4,
+        new StartingAugment("근거리1", 4000, 500, 3f, 2, 10f, bulletSize: 1f,
+            healthGrowthPercent: 6, attackGrowthPercent: 4),
+        new StartingAugment("근거리2", 3200, 400, 4f, 3, 12f, bulletSize: 0.7f,
+            healthGrowthPercent: 5, attackGrowthPercent: 5, bulletSpreadAngle: 15f),
+        new StartingAugment("원거리1", 2200, 100, 7f, 5, 14f, bulletSize: 0.35f,
+            healthGrowthPercent: 4, attackGrowthPercent: 6),
+        new StartingAugment("원거리2", 1800, 800, 10f, 1, 20f, bulletSize: 0.3f,
+            healthGrowthPercent: 3, attackGrowthPercent: 4,
             cameraSizeOverride: 10f)
     };
     private const int LaterAugmentOptionCount = 3;
@@ -80,6 +84,8 @@ public sealed class PlayerRoomState : NetworkBehaviour
         internal readonly float Range;
         internal readonly int BulletCount;
         internal readonly float BulletSpeed;
+        internal readonly float BulletSize;
+        internal readonly float BulletSpreadAngle;
         internal readonly float CameraSizeOverride;
 
         // 일반 레벨에서 적용할 직업별 능력치 증가율
@@ -89,7 +95,8 @@ public sealed class PlayerRoomState : NetworkBehaviour
 
         // 직업 정의 구성
         internal StartingAugment(string name, int health, int damage, float range, int bulletCount, float bulletSpeed,
-            int healthGrowthPercent, int attackGrowthPercent, float cameraSizeOverride = 0f)
+            float bulletSize, int healthGrowthPercent, int attackGrowthPercent, float cameraSizeOverride = 0f,
+            float bulletSpreadAngle = 0f)
         {
             // 카드 순서에 대응하는 기본 값 보관
             Name = name;
@@ -98,6 +105,8 @@ public sealed class PlayerRoomState : NetworkBehaviour
             Range = range;
             BulletCount = bulletCount;
             BulletSpeed = bulletSpeed;
+            BulletSize = bulletSize;
+            BulletSpreadAngle = bulletSpreadAngle;
             CameraSizeOverride = cameraSizeOverride;
 
             // 보너스 레벨 계산의 기준이 되는 증가율 보관

@@ -35,7 +35,7 @@ public sealed class WaitRoomPlayerShooting : NetworkBehaviour
     // 총알 이동 및 피해 규칙
     private const float DefaultBulletSpeed = 14f;
     private const float DefaultBulletRange = 7f;
-    private const float BulletSize = 0.16f;
+    private const float DefaultBulletSize = 0.20f;
     private const int DefaultBulletDamage = 100;
 
     // 선택한 직업의 사거리를 조준과 발사에 공통 적용
@@ -70,7 +70,7 @@ public sealed class WaitRoomPlayerShooting : NetworkBehaviour
     // 로컬 탄환 경로 미리보기
     private static readonly Color AimColor = new Color(0.82f, 0.84f, 0.87f, 0.48f);
     private const int AimSortingOrder = -1;
-    private SpriteRenderer aimPreview;
+    private readonly List<SpriteRenderer> aimPreviews = new();
     private Sprite aimSprite;
 
     internal bool CanAim => enabled && HasLocalControl && this.health.IsInWaitRoom &&
@@ -82,12 +82,13 @@ public sealed class WaitRoomPlayerShooting : NetworkBehaviour
     /// </summary>
     private struct Bullet
     {
-        // 발사자 내 식별자와 발사 시 피해 및 직선 궤적
+        // 발사자 내 식별자와 발사 시 피해, 크기 및 직선 궤적
         public int Id;
         public int Damage;
         public Vector2 Position;
         public Vector2 Direction;
         public float Speed;
+        public float Size;
         public float RemainingDistance;
         public int LastTick;
         public Transform Visual;
@@ -343,57 +344,104 @@ public sealed class WaitRoomPlayerShooting : NetworkBehaviour
     // 실제 탄환 사거리와 직경으로 로컬 공격 영역 표시
     private void ShowAimPreview(Vector2 direction)
     {
-        // 방향을 표시할 때만 월드 표시 객체 생성
+        // 기존 표시를 숨겨 조준 종료와 표시 방향 수 감소에 대응
+        foreach (SpriteRenderer preview in this.aimPreviews)
+        {
+            preview.enabled = false;
+        }
+
         if (direction == Vector2.zero)
         {
-            if (this.aimPreview != null)
-            {
-                this.aimPreview.enabled = false;
-            }
-
             return;
         }
 
-        if (this.aimPreview == null)
+        // 산탄은 실제 탄 수만큼 표시하고 점사는 공통 경로 하나만 표시
+        var augment = this.player.SelectedStartingAugment;
+        int directionCount = augment.BulletSpreadAngle > 0f ? augment.BulletCount : 1;
+        float range = AttackRange;
+        float size = ResolveBulletSize(augment);
+
+        while (this.aimPreviews.Count < directionCount)
         {
-            var visual = new GameObject("Attack Range");
-            visual.transform.SetParent(transform, false);
-            this.aimPreview = visual.AddComponent<SpriteRenderer>();
-            Texture2D texture = Texture2D.whiteTexture;
-            this.aimSprite = Sprite.Create(texture, new Rect(0f, 0f, texture.width, texture.height),
-                new Vector2(0.5f, 0.5f), texture.width);
-            this.aimPreview.sprite = this.aimSprite;
-            this.aimPreview.color = AimColor;
-            this.aimPreview.sortingOrder = AimSortingOrder;
+            this.aimPreviews.Add(CreateAimPreview());
         }
 
-        // 총알 시작점부터 최대 사거리까지 얇은 사각형 배치
-        Transform visualTransform = this.aimPreview.transform;
-        float angle = Mathf.Atan2(direction.y, direction.x) * Mathf.Rad2Deg;
-        float range = AttackRange;
-        visualTransform.SetPositionAndRotation(transform.position + (Vector3)(direction * (range * 0.5f)),
-            Quaternion.Euler(0f, 0f, angle));
-        visualTransform.localScale = new Vector3(range, BulletSize, 1f);
-        this.aimPreview.enabled = true;
+        // 각 탄환 시작점부터 최대 사거리까지 같은 두께로 경로 표시
+        for (int index = 0; index < directionCount; index++)
+        {
+            Vector2 shotDirection = GetShotDirection(direction, directionCount, index, augment.BulletSpreadAngle);
+            SpriteRenderer preview = this.aimPreviews[index];
+            float angle = Mathf.Atan2(shotDirection.y, shotDirection.x) * Mathf.Rad2Deg;
+            preview.transform.SetPositionAndRotation(transform.position + (Vector3)(shotDirection * (range * 0.5f)),
+                Quaternion.Euler(0f, 0f, angle));
+            preview.transform.localScale = new Vector3(range, size, 1f);
+            preview.enabled = true;
+        }
     }
 
 
-    // 다음 발의 예약 시간에 점사 진행
+    // 각 사거리 방향에 사용할 표시 객체 생성
+    private SpriteRenderer CreateAimPreview()
+    {
+        // 모든 방향에 같은 런타임 스프라이트 공유
+        if (this.aimSprite == null)
+        {
+            Texture2D texture = Texture2D.whiteTexture;
+            this.aimSprite = Sprite.Create(texture, new Rect(0f, 0f, texture.width, texture.height),
+                new Vector2(0.5f, 0.5f), texture.width);
+        }
+
+        // 플레이어와 함께 정리할 자식 표시 생성
+        var visual = new GameObject("Attack Range");
+        visual.transform.SetParent(transform, false);
+        var preview = visual.AddComponent<SpriteRenderer>();
+        preview.sprite = this.aimSprite;
+        preview.color = AimColor;
+        preview.sortingOrder = AimSortingOrder;
+        return preview;
+    }
+
+
+    // 발사와 사거리 표시에서 같은 탄환 방향 계산
+    private static Vector2 GetShotDirection(Vector2 direction, int bulletCount, int index, float spreadAngle)
+    {
+        // 조준 방향을 가운데로 두고 나머지 탄을 양쪽에 배치
+        float angle = (index - (bulletCount - 1) * 0.5f) * spreadAngle;
+        return Quaternion.Euler(0f, 0f, angle) * direction;
+    }
+
+
+    // 조준 표시와 발사에 적용할 직업별 탄환 크기 조회
+    private static float ResolveBulletSize(PlayerRoomState.StartingAugment augment)
+    {
+        // 직업 미선택 상태의 기본 크기 적용
+        return augment.BulletSize > 0f ? augment.BulletSize : DefaultBulletSize;
+    }
+
+
+    // 예약 시각에 점사 또는 산탄 발사
     private void AdvanceBurst(double now)
     {
         // 늦은 프레임에서 점사에 남은 예약탄만 따라잡아 발사
         while (this.remainingBurstBullets > 0 && now >= this.nextBulletTime)
         {
-            // 실제 프레임 시각 대신 기존 예약 시각 기준으로 다음 발 계산
-            this.remainingBurstBullets--;
-            this.nextBulletTime += BulletInterval;
-
-            // 직업의 타격당 피해와 사거리 및 속도를 발사 이벤트에 고정
+            // 산탄은 같은 예약 시각에 모두 발사하고 점사는 탄 간격 적용
             var augment = this.player.SelectedStartingAugment;
+            this.remainingBurstBullets--;
+
+            if (augment.BulletSpreadAngle == 0f || this.remainingBurstBullets == 0)
+            {
+                this.nextBulletTime += BulletInterval;
+            }
+
+            // 직업의 타격당 피해, 사거리, 속도 및 탄환 크기를 발사 이벤트에 고정
             int baseDamage = augment.Damage;
             int damage = this.player.GetAttackDamage(baseDamage > 0 ? baseDamage : DefaultBulletDamage);
             float speed = augment.BulletSpeed > 0f ? augment.BulletSpeed : DefaultBulletSpeed;
-            RPC_Fire(++this.shotId, Runner.Tick.Raw, damage, AttackRange, speed, transform.position, this.burstDirection);
+            int index = augment.BulletCount - this.remainingBurstBullets - 1;
+            Vector2 direction = GetShotDirection(this.burstDirection, augment.BulletCount, index, augment.BulletSpreadAngle);
+            RPC_Fire(++this.shotId, Runner.Tick.Raw, damage, AttackRange, speed, ResolveBulletSize(augment),
+                transform.position, direction);
         }
     }
 
@@ -422,9 +470,10 @@ public sealed class WaitRoomPlayerShooting : NetworkBehaviour
     }
 
 
-    // 발사자가 계산한 궤적을 각 화면에 생성
+    // 발사자가 계산한 크기와 궤적으로 각 화면에 탄환 생성
     [Rpc(RpcSources.StateAuthority, RpcTargets.All, TickAligned = false)]
-    private void RPC_Fire(int id, int fireTick, int damage, float range, float speed, Vector3 origin, Vector2 direction)
+    private void RPC_Fire(int id, int fireTick, int damage, float range, float speed, float size, Vector3 origin,
+        Vector2 direction)
     {
         // 씬 이동 후 도착한 발사 이벤트 제외
         if (!enabled || !this.health.IsInWaitRoom)
@@ -436,12 +485,13 @@ public sealed class WaitRoomPlayerShooting : NetworkBehaviour
         var visual = new GameObject("Bullet");
         visual.transform.SetParent(transform, false);
         visual.transform.position = origin;
-        visual.transform.localScale = new Vector3(BulletSize, BulletSize, 1f);
+        visual.transform.localScale = new Vector3(size, size, 1f);
         var sprite = visual.AddComponent<SpriteRenderer>();
         sprite.sprite = this.bulletSprite;
         sprite.color = new Color(1f, 0.78f, 0.27f);
         sprite.sortingOrder = 1;
 
+        // 발사 이벤트의 크기를 이동 중 명중 판정에 재사용
         this.bullets.Add(new Bullet
         {
             Id = id,
@@ -449,6 +499,7 @@ public sealed class WaitRoomPlayerShooting : NetworkBehaviour
             Position = origin,
             Direction = direction,
             Speed = speed,
+            Size = size,
             RemainingDistance = range,
             LastTick = fireTick,
             Visual = visual.transform
@@ -546,7 +597,7 @@ public sealed class WaitRoomPlayerShooting : NetworkBehaviour
             }
 
             bounds.center = new Vector3(bounds.center.x, bounds.center.y, 0f);
-            bounds.Expand(BulletSize);
+            bounds.Expand(bullet.Size);
 
             if (bounds.IntersectRay(ray, out float distance) && distance <= closestDistance)
             {
@@ -575,7 +626,7 @@ public sealed class WaitRoomPlayerShooting : NetworkBehaviour
             }
 
             bounds.center = new Vector3(bounds.center.x, bounds.center.y, 0f);
-            bounds.Expand(BulletSize);
+            bounds.Expand(bullet.Size);
 
             if (bounds.IntersectRay(ray, out float distance) && distance <= closestDistance)
             {
