@@ -28,11 +28,14 @@ internal sealed class AugmentSelectionView
     private static readonly Color PressedColor = new Color32(215, 215, 215, 255);
     private static Sprite roundedCardSprite;
 
-    // 리롤의 회전 구간과 착지 크기
-    private const float FlipDuration = 0.28f;
+    // 리롤 버튼 눌림과 카드 회전 및 착지
+    private const float ButtonPressDuration = 0.05f;
+    private const float ButtonPressedScale = 0.85f;
+    private const float FlipDuration = 0.20f;
     private const float FlipDegrees = 180f;
-    private const float LandingDuration = 0.16f;
-    private const float LandingScale = 1.1f;
+    private const float RevealDegrees = 90f;
+    private const float LandingDuration = 0.10f;
+    private const float LandingScale = 1.04f;
 
     // 생성한 표시 요소와 현재 연결된 선택 요청
     private readonly GameObject overlay;
@@ -277,27 +280,32 @@ internal sealed class AugmentSelectionView
     }
 
 
-    // 버튼 소모와 오른쪽에서 왼쪽으로 넘기는 카드의 착지 연출
+    // 사용한 리롤 버튼의 눌림과 해당 카드의 제자리 회전 및 착지 연출
     private IEnumerator AnimateReroll(RectTransform card, TextMeshProUGUI label, RectTransform rerollButton, int candidate)
     {
-        // 오른쪽 모서리가 왼쪽으로 접히도록 카드 왼쪽을 회전 기준으로 유지
-        float halfWidth = card.rect.width * 0.5f;
+        // 클릭한 버튼을 즉시 눌린 크기로 줄이고 소모 표시
+        float elapsed = 0f;
+
+        for (; elapsed < ButtonPressDuration; elapsed += Time.unscaledDeltaTime)
+        {
+            float buttonScale = Mathf.Lerp(ButtonPressedScale, 0f, elapsed / ButtonPressDuration);
+            rerollButton.localScale = new Vector3(buttonScale, buttonScale, 1f);
+            yield return null;
+        }
+
+        rerollButton.gameObject.SetActive(false);
+
+        // 프레임 초과분을 다음 구간에 반영하고 카드 중심에서 회전
+        elapsed -= ButtonPressDuration;
         bool showsReplacement = false;
 
-        for (float elapsed = 0f; elapsed < FlipDuration; elapsed += Time.unscaledDeltaTime)
+        for (; elapsed < FlipDuration; elapsed += Time.unscaledDeltaTime)
         {
-            float progress = elapsed / FlipDuration;
-            float angle = progress * FlipDegrees;
-            float widthRatio = Mathf.Abs(Mathf.Cos(angle * Mathf.Deg2Rad));
+            float angle = elapsed / FlipDuration * FlipDegrees;
             card.localRotation = Quaternion.Euler(0f, angle, 0f);
-            card.anchoredPosition = Vector2.left * (halfWidth * (1f - widthRatio));
-
-            // 카드가 뒤집히는 동안 소모된 버튼을 가운데로 축소
-            float buttonScale = Mathf.SmoothStep(1f, 0f, progress);
-            rerollButton.localScale = new Vector3(buttonScale, buttonScale, 1f);
 
             // 옆면을 지난 카드에 새 후보를 표시하고 뒤집힌 글자 방향 보정
-            if (!showsReplacement && progress >= 0.5f)
+            if (!showsReplacement && angle >= RevealDegrees)
             {
                 SetCandidateLabel(label, candidate);
                 label.rectTransform.localScale = new Vector3(-1f, 1f, 1f);
@@ -307,17 +315,21 @@ internal sealed class AugmentSelectionView
             yield return null;
         }
 
-        // 소모된 버튼을 숨기고 회전을 마친 앞면의 착지 준비
-        rerollButton.gameObject.SetActive(false);
-        SetCandidateLabel(label, candidate);
-        card.localRotation = Quaternion.identity;
-        card.anchoredPosition = Vector2.zero;
-        label.rectTransform.localScale = Vector3.one;
-
-        for (float elapsed = 0f; elapsed < LandingDuration; elapsed += Time.unscaledDeltaTime)
+        // 프레임 지연으로 공개 구간을 건너뛴 경우에도 교체 후보 표시
+        if (!showsReplacement)
         {
-            float remaining = 1f - elapsed / LandingDuration;
-            float scale = Mathf.Lerp(1f, LandingScale, remaining * remaining * remaining);
+            SetCandidateLabel(label, candidate);
+        }
+
+        // 앞면 방향 복구 후 기본 크기에서 살짝 커졌다 돌아오는 착지
+        card.localRotation = Quaternion.identity;
+        label.rectTransform.localScale = Vector3.one;
+        elapsed -= FlipDuration;
+
+        for (; elapsed < LandingDuration; elapsed += Time.unscaledDeltaTime)
+        {
+            float progress = elapsed / LandingDuration;
+            float scale = Mathf.Lerp(1f, LandingScale, Mathf.Sin(progress * Mathf.PI));
             card.localScale = new Vector3(scale, scale, 1f);
             yield return null;
         }
