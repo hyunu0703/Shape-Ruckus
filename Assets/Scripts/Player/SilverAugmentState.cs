@@ -101,12 +101,12 @@ internal sealed class SilverAugmentState
 
 
     // 일반 공격 시작 시 탄약 조건의 피해 보너스 고정
-    internal float GetAttackMultiplier(int ammo, int maxAmmo)
+    internal float GetAttackMultiplier(int ammo, int maxAmmo, bool consumesAmmo = true)
     {
         // 같은 공격의 모든 투사체에 동일한 합산 배율 적용
         float bonus = 0f;
 
-        if (ammo == 1 && Has(SilverAugmentCatalog.Id.LastRound))
+        if (ammo == 1 && consumesAmmo && Has(SilverAugmentCatalog.Id.LastRound))
         {
             bonus += SilverAugmentCatalog.LastRoundBonus;
         }

@@ -30,10 +30,14 @@ public sealed class WaitRoomPlayerShooting : NetworkBehaviour
     private int attackId;
     private GoldAugmentState.AttackModifiers burstGoldModifiers;
     private int burstBulletCount;
+    private int burstBaseBulletCount;
+    private int burstBaseDamage;
+    private int burstFlatDamage;
+    private bool burstIsTwin;
 
     public int AmmoCount { get; private set; } = MaxAmmo;
-    internal int AmmoCapacity => this.player != null && this.player.HasGoldAugment(GoldAugmentCatalog.Id.ReserveMagazine)
-        ? MaxSupportedAmmo : MaxAmmo;
+    internal int AmmoCapacity => this.player != null && this.player.HasDiamondAugment(DiamondAugmentCatalog.Id.SingleRound)
+        ? 1 : this.player != null && this.player.HasGoldAugment(GoldAugmentCatalog.Id.ReserveMagazine) ? MaxSupportedAmmo : MaxAmmo;
     // 현재 충전 중인 한 칸의 완료 비율
     public float ReloadProgress => AmmoCount < AmmoCapacity
         ? Mathf.Clamp01((float)(1.0 - (this.nextReloadTime - Time.timeAsDouble) / this.reloadDuration))
@@ -90,7 +94,7 @@ public sealed class WaitRoomPlayerShooting : NetworkBehaviour
     private Sprite aimSprite;
 
     internal bool CanAim => enabled && HasLocalControl && this.health.IsInWaitRoom &&
-        !this.health.IsDead && !this.player.BlocksCombatInput &&
+        !this.health.IsDead && !this.health.IsStunned && !this.player.BlocksCombatInput &&
         SharedSession.Instance is { IsBusy: false, IsSceneLoading: false };
 
     /// <summary>
@@ -167,7 +171,7 @@ public sealed class WaitRoomPlayerShooting : NetworkBehaviour
             double now = Time.timeAsDouble;
             ReloadAmmo(now);
 
-            if (this.health.IsDead)
+            if (this.health.IsDead || this.health.IsStunned)
             {
                 // 사망 전에 예약된 점사만 취소
                 this.remainingBurstBullets = 0;
@@ -191,7 +195,7 @@ public sealed class WaitRoomPlayerShooting : NetworkBehaviour
     {
         // 충전 도중 증강을 선택해도 기존 진행 비율을 보존하며 남은 시간 변환
         double duration = ReloadInterval / (this.player.SilverAugments.GetReloadSpeedMultiplier() +
-            this.player.GoldAugments.GetReloadBonus(Runner.SimulationTime));
+            this.player.GoldAugments.GetReloadBonus(Runner.SimulationTime) + this.player.DiamondAugments.GetReloadBonus());
 
         if (duration != this.reloadDuration)
         {
@@ -216,6 +220,17 @@ public sealed class WaitRoomPlayerShooting : NetworkBehaviour
         if (Object != null && Object.IsValid && Object.HasStateAuthority)
         {
             AmmoCount = Mathf.Min(AmmoCapacity, AmmoCount + 1);
+        }
+    }
+
+
+    // 단발 집중 선택 시 현재 탄약을 새 최대치로 제한
+    internal void ClampAmmoCapacity()
+    {
+        // 추가 탄약 생성 없이 기존 보유량만 상한에 맞게 조정
+        if (Object != null && Object.IsValid && Object.HasStateAuthority)
+        {
+            AmmoCount = Mathf.Min(AmmoCount, AmmoCapacity);
         }
     }
 
@@ -411,28 +426,41 @@ public sealed class WaitRoomPlayerShooting : NetworkBehaviour
     private void TryStartBurst(double now, Vector2 direction)
     {
         // 빈 입력과 탄약 부족 및 진행 중인 점사는 발사 없이 종료
-        if (direction == Vector2.zero || AmmoCount == 0 || this.remainingBurstBullets > 0 ||
+        if (direction == Vector2.zero || AmmoCount == 0 || this.health.IsStunned || this.remainingBurstBullets > 0 ||
             now < this.nextBurstTime || now < this.nextBulletTime)
         {
             return;
         }
 
-        // 가득 찬 상태에서 첫 탄약 사용 시 충전 시작
-        if (AmmoCount == AmmoCapacity)
+        // 발사 시점에 모든 등급의 공격 단위 강화와 소비 여부 고정
+        this.attackId++;
+        var augment = this.player.SelectedStartingAugment;
+        var diamond = this.player.DiamondAugments.BeginNormalAttack(this.attackId, AmmoCount, AmmoCapacity,
+            augment.UsesTriangleBullet, Runner.SimulationTime);
+        this.burstGoldModifiers = this.player.GoldAugments.BeginNormalAttack(Runner.SimulationTime);
+        this.burstDamageMultiplier = this.player.SilverAugments.GetAttackMultiplier(AmmoCount, AmmoCapacity, !diamond.IsFree) +
+            this.burstGoldModifiers.DamageBonus + diamond.DamageBonus;
+        this.burstFlatDamage = this.burstGoldModifiers.FlatDamage + diamond.FlatDamage;
+        int baseDamage = augment.Damage > 0 ? augment.Damage : DefaultBulletDamage;
+        this.burstBaseDamage = this.player.GetAttackDamage(baseDamage);
+
+        // 과충전 공격은 완충 상태를 유지하며 실제 소비하는 경우에만 장전 시작
+        if (AmmoCount == AmmoCapacity && !diamond.IsFree)
         {
             this.nextReloadTime = now + this.reloadDuration;
         }
 
         // 점사 전체에 탄약 한 칸을 사용하고 첫 발 즉시 발사
-        this.burstGoldModifiers = this.player.GoldAugments.BeginNormalAttack(Runner.SimulationTime);
-        this.burstDamageMultiplier = this.player.SilverAugments.GetAttackMultiplier(AmmoCount, AmmoCapacity) +
-            this.burstGoldModifiers.DamageBonus;
-        this.attackId++;
-        AmmoCount--;
+        if (!diamond.IsFree)
+        {
+            AmmoCount--;
+        }
+
         this.nextBurstTime = now + BurstInterval;
         this.burstDirection = direction;
-        int bulletCount = this.player.SelectedStartingAugment.BulletCount;
-        this.remainingBurstBullets = bulletCount > 0 ? bulletCount : DefaultBulletsPerBurst;
+        this.burstBaseBulletCount = augment.BulletCount > 0 ? augment.BulletCount : DefaultBulletsPerBurst;
+        this.burstIsTwin = this.player.HasDiamondAugment(DiamondAugmentCatalog.Id.TwinProjectiles) && !augment.UsesTriangleBullet;
+        this.remainingBurstBullets = this.burstBaseBulletCount * (this.burstIsTwin ? 2 : 1);
         this.burstBulletCount = this.remainingBurstBullets;
         this.nextBulletTime = now;
         AdvanceBurst(now);
@@ -534,30 +562,41 @@ public sealed class WaitRoomPlayerShooting : NetworkBehaviour
         {
             // 산탄은 같은 예약 시각에 모두 발사하고 점사는 탄 간격 적용
             var augment = this.player.SelectedStartingAugment;
+            int index = this.burstBulletCount - this.remainingBurstBullets;
+            bool additional = this.burstIsTwin && index % 2 == 1;
             this.remainingBurstBullets--;
 
-            if (augment.BulletSpreadAngle == 0f || this.remainingBurstBullets == 0)
+            if ((augment.BulletSpreadAngle == 0f && (!this.burstIsTwin || additional)) || this.remainingBurstBullets == 0)
             {
                 this.nextBulletTime += BulletInterval;
             }
 
             // 직업의 타격당 피해, 사거리, 속도 및 탄환 크기를 발사 이벤트에 고정
-            int baseDamage = augment.Damage;
-            int damage = Mathf.RoundToInt(this.player.GetAttackDamage(baseDamage > 0 ? baseDamage : DefaultBulletDamage) *
-                this.burstDamageMultiplier);
+            float projectileScale = additional ? DiamondAugmentCatalog.AdditionalProjectileScale : 1f;
+            int damage = Mathf.RoundToInt(this.burstBaseDamage * this.burstDamageMultiplier * projectileScale);
             float speed = augment.BulletSpeed > 0f ? augment.BulletSpeed : DefaultBulletSpeed;
             speed *= this.player.SilverAugments.GetProjectileSpeedMultiplier();
-            int index = augment.BulletCount - this.remainingBurstBullets - 1;
             // 고정 추가 피해는 공격 전체 수치를 각 투사체에 정수 분배
-            int extraDamage = this.burstGoldModifiers.FlatDamage / this.burstBulletCount;
+            int extraDamage = this.burstFlatDamage / this.burstBulletCount;
 
-            if (index < this.burstGoldModifiers.FlatDamage % this.burstBulletCount)
+            if (index < this.burstFlatDamage % this.burstBulletCount)
             {
                 extraDamage++;
             }
 
+            if (this.burstIsTwin)
+            {
+                // 추가 투사체의 60% 비중을 유지하면서 공격 전체 고정 추가 피해량 보존
+                float pairWeight = 1f + DiamondAugmentCatalog.AdditionalProjectileScale;
+                float before = index / 2 * pairWeight + (additional ? 1f : 0f);
+                float totalWeight = this.burstBaseBulletCount * pairWeight;
+                extraDamage = Mathf.RoundToInt(this.burstFlatDamage * (before + projectileScale) / totalWeight) -
+                    Mathf.RoundToInt(this.burstFlatDamage * before / totalWeight);
+            }
+
             damage += extraDamage;
-            Vector2 direction = GetShotDirection(this.burstDirection, augment.BulletCount, index, augment.BulletSpreadAngle);
+            int directionIndex = this.burstIsTwin ? index / 2 : index;
+            Vector2 direction = GetShotDirection(this.burstDirection, this.burstBaseBulletCount, directionIndex, augment.BulletSpreadAngle);
             int id = ++this.shotId;
             Vector3 origin = transform.position;
             float range = AttackRange;
@@ -779,7 +818,7 @@ public sealed class WaitRoomPlayerShooting : NetworkBehaviour
 
         if (TryFindBoxHit(bullet, hitDistance, out ExperienceBox box))
         {
-            RPC_Hit(bullet.Id, bullet.AttackId, box.Id, 0, bullet.Damage, Vector2.zero, bullet.Direction);
+            RPC_Hit(bullet.Id, bullet.AttackId, box.Id, 0, bullet.Damage, Vector2.zero, bullet.Direction, bullet.UsesTriangle);
             return true;
         }
 
@@ -793,7 +832,7 @@ public sealed class WaitRoomPlayerShooting : NetworkBehaviour
         Vector2 hitOffset = hitPoint - (Vector2)target.transform.position;
         int damage = target.Id == bullet.FocusTarget ? Mathf.RoundToInt(bullet.Damage * (1f + bullet.FocusBonus)) : bullet.Damage;
         target.PreviewDamage(bullet.Id, target.PreviewIncomingDamage(damage, this.health));
-        RPC_Hit(bullet.Id, bullet.AttackId, target.Id, target.DamageWindow, damage, hitOffset, bullet.Direction);
+        RPC_Hit(bullet.Id, bullet.AttackId, target.Id, target.DamageWindow, damage, hitOffset, bullet.Direction, bullet.UsesTriangle);
         return true;
     }
 
@@ -959,7 +998,7 @@ public sealed class WaitRoomPlayerShooting : NetworkBehaviour
     // 각 화면의 총알을 제거하고 대상에게 피해 확정 요청
     [Rpc(RpcSources.StateAuthority, RpcTargets.All, TickAligned = false)]
     private void RPC_Hit(int id, int attackId, NetworkBehaviourId targetId, int damageWindow, int damage,
-        Vector2 hitOffset, Vector2 direction, RpcInfo info = default)
+        Vector2 hitOffset, Vector2 direction, bool isArea, RpcInfo info = default)
     {
         // 표시 수명과 피해 적용을 독립 처리해 이미 사라진 원격 총알도 판정 반영
         for (int index = this.bullets.Count - 1; index >= 0; index--)
@@ -985,7 +1024,7 @@ public sealed class WaitRoomPlayerShooting : NetworkBehaviour
         {
             // 대상의 상태 권한에서 피해와 피격 연출 승인
             PlayerRef attacker = info.IsInvokeLocal ? Runner.LocalPlayer : info.Source;
-            target.ApplyDamage(Id, id, damageWindow, damage, attacker, hitOffset, direction, attackId);
+            target.ApplyDamage(Id, id, damageWindow, damage, attacker, hitOffset, direction, attackId, isArea: isArea);
         }
     }
 

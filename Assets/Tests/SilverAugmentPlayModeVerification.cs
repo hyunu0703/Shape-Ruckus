@@ -15,12 +15,13 @@ using LogType = UnityEngine.LogType;
 /// <summary>
 /// 실제 플레이어 프리팹과 오프라인 Fusion 틱으로 실버 증강 통합 검증
 /// </summary>
-public static class SilverAugmentPlayModeVerification
+public static partial class SilverAugmentPlayModeVerification
 {
     // 배치 실행과 도메인 재로드 사이 검증 수명 보관
     private const string PendingKey = "SilverAugmentVerification.Pending";
     private const string ExitKey = "SilverAugmentVerification.Exit";
     private const string GoldKey = "SilverAugmentVerification.Gold";
+    private const string DiamondKey = "SilverAugmentVerification.Diamond";
     private const string ResultPath = "Logs/SilverAugmentVerification.txt";
     private const string PrefabPath = "Assets/Prefabs/WaitRoomPlayer.prefab";
     private const BindingFlags PrivateInstance = BindingFlags.Instance | BindingFlags.NonPublic;
@@ -112,6 +113,17 @@ public static class SilverAugmentPlayModeVerification
                 await VerifySkillHooks();
             }
 
+            if (SessionState.GetBool(DiamondKey, false))
+            {
+                await VerifyDiamondSelection();
+                await VerifyDiamondProjectiles();
+                await VerifyDiamondAmmoAndLinks();
+                await VerifyDiamondHealingAndBank();
+                await VerifyDiamondSurvival();
+                await VerifyDiamondDuelAndSurround();
+                await VerifyDiamondGrowthAndSkills();
+            }
+
             Check(errorCount == 0, "플레이 중 오류 로그 없음");
             exitCode = 0;
         }
@@ -131,9 +143,11 @@ public static class SilverAugmentPlayModeVerification
             }
 
             Directory.CreateDirectory(Path.GetDirectoryName(ResultPath));
-            string resultPath = SessionState.GetBool(GoldKey, false) ? "Logs/GoldAugmentVerification.txt" : ResultPath;
+            string resultPath = SessionState.GetBool(DiamondKey, false) ? "Logs/DiamondAugmentVerification.txt" :
+                SessionState.GetBool(GoldKey, false) ? "Logs/GoldAugmentVerification.txt" : ResultPath;
             File.WriteAllLines(resultPath, Results, new System.Text.UTF8Encoding(false));
             SessionState.SetBool(GoldKey, false);
+            SessionState.SetBool(DiamondKey, false);
             SessionState.SetInt(ExitKey, exitCode);
             EditorApplication.ExitPlaymode();
         }
@@ -202,8 +216,10 @@ public static class SilverAugmentPlayModeVerification
         foreach (TextMeshProUGUI label in canvasObject.GetComponentsInChildren<TextMeshProUGUI>())
         {
             bool isGold = GoldAugmentCatalog.IsValid(rerolled);
-            var definition = isGold ? GoldAugmentCatalog.Get(rerolled) : SilverAugmentCatalog.Get(rerolled);
-            hasDescription |= label.text.Contains(definition.Name) && label.text.Contains(isGold ? "골드" : "실버");
+            bool isDiamond = DiamondAugmentCatalog.IsValid(rerolled);
+            var definition = isDiamond ? DiamondAugmentCatalog.Get(rerolled) :
+                isGold ? GoldAugmentCatalog.Get(rerolled) : SilverAugmentCatalog.Get(rerolled);
+            hasDescription |= label.text.Contains(definition.Name) && label.text.Contains(isDiamond ? "다이아" : isGold ? "골드" : "실버");
         }
 
         Check(hasDescription, "선택 카드의 등급 및 이름·효과 표시");

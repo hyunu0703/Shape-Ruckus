@@ -52,7 +52,7 @@ public sealed class PlayerRoomState : NetworkBehaviour
     private NetworkArray<int> SelectedAugments => default;
     private readonly int[] rerollOptions = new int[LaterAugmentOptionCount];
     private readonly bool[] usedRerolls = new bool[LaterAugmentOptionCount];
-    private readonly int[] availableCandidates = new int[SilverAugmentCatalog.Count + GoldAugmentCatalog.Count];
+    private readonly int[] availableCandidates = new int[SilverAugmentCatalog.Count + GoldAugmentCatalog.Count + DiamondAugmentCatalog.Count];
     private int rerollLevel;
     private int lastAugmentSelectionFrame = -1;
 
@@ -67,6 +67,17 @@ public sealed class PlayerRoomState : NetworkBehaviour
     internal GoldAugmentState GoldAugments { get; private set; }
     [Networked]
     internal int FeastStacks { get; private set; }
+
+    // 다이아 일시 효과와 영구 공격 성장 및 상대별 방어 상태
+    internal DiamondAugmentState DiamondAugments { get; private set; }
+    [Networked]
+    internal int AdaptationStacks { get; private set; }
+    [Networked]
+    internal NetworkBehaviourId DuelTarget { get; private set; }
+    [Networked]
+    private TickTimer DuelTimer { get; set; }
+    [Networked]
+    internal NetworkBool IsSurrounded { get; private set; }
 
     // 도달한 레벨에 따른 최대 체력 및 공격력 상승률
     private const int BonusLevelInterval = 3;
@@ -143,6 +154,7 @@ public sealed class PlayerRoomState : NetworkBehaviour
         {
             SilverAugments = new SilverAugmentState(this, this.health);
             GoldAugments = new GoldAugmentState(this, this.health, GetComponent<WaitRoomPlayerShooting>());
+            DiamondAugments = new DiamondAugmentState(this, this.health, GetComponent<WaitRoomPlayerShooting>());
         }
     }
 
@@ -334,7 +346,9 @@ public sealed class PlayerRoomState : NetworkBehaviour
         for (int index = 0; index < this.availableCandidates.Length; index++)
         {
             int candidate = index < SilverAugmentCatalog.Count ? index + 1 :
-                GoldAugmentCatalog.FirstId + index - SilverAugmentCatalog.Count;
+                index < SilverAugmentCatalog.Count + GoldAugmentCatalog.Count
+                    ? GoldAugmentCatalog.FirstId + index - SilverAugmentCatalog.Count
+                    : DiamondAugmentCatalog.FirstId + index - SilverAugmentCatalog.Count - GoldAugmentCatalog.Count;
 
             if (!IsSelectableAugment(candidate) || HasAugment(candidate) ||
                 System.Array.IndexOf(this.rerollOptions, candidate) >= 0)
@@ -365,13 +379,101 @@ public sealed class PlayerRoomState : NetworkBehaviour
     }
 
 
+    // 다이아 보유 여부를 공통 선택 원본에서 조회
+    internal bool HasDiamondAugment(DiamondAugmentCatalog.Id id)
+    {
+        // 다른 등급과 겹치지 않는 식별자 범위 확인
+        return DiamondAugmentCatalog.IsValid((int)id) && HasAugment((int)id);
+    }
+
+
     // 직업과 구현 상태에 따른 실제 선택 가능 여부 조회
     internal bool IsSelectableAugment(int candidate)
     {
-        // 즉발 직업의 무효 속도 효과와 스킬 미구현 네 증강 제외
-        return SilverAugmentCatalog.IsValid(candidate)
-            ? candidate != (int)SilverAugmentCatalog.Id.SteadyAim || !SelectedStartingAugment.UsesTriangleBullet
-            : GoldAugmentCatalog.IsSelectable(candidate);
+        // 즉발 직업의 무효 효과와 최대 게이지가 충돌하는 조합 제외
+        if (SilverAugmentCatalog.IsValid(candidate))
+        {
+            return candidate != (int)SilverAugmentCatalog.Id.SteadyAim || !SelectedStartingAugment.UsesTriangleBullet;
+        }
+
+        if (GoldAugmentCatalog.IsValid(candidate))
+        {
+            return GoldAugmentCatalog.IsSelectable(candidate) &&
+                (candidate != (int)GoldAugmentCatalog.Id.ReserveMagazine || !HasDiamondAugment(DiamondAugmentCatalog.Id.SingleRound));
+        }
+
+        if (!DiamondAugmentCatalog.IsSelectable(candidate))
+        {
+            return false;
+        }
+
+        if (candidate == (int)DiamondAugmentCatalog.Id.SingleRound && HasGoldAugment(GoldAugmentCatalog.Id.ReserveMagazine))
+        {
+            return false;
+        }
+
+        if (candidate == (int)DiamondAugmentCatalog.Id.TwinProjectiles && SelectedStartingAugment.UsesTriangleBullet)
+        {
+            return false;
+        }
+
+        // 최대 두 명의 대전 설정에서는 다인전 전용 효과 제외
+        return candidate != (int)DiamondAugmentCatalog.Id.BreakEncirclement || Runner.GameMode == GameMode.Single || Runner.SessionInfo == null ||
+            Runner.SessionInfo.MaxPlayers <= 0 || Runner.SessionInfo.MaxPlayers > DiamondAugmentCatalog.EncirclementEnemies;
+    }
+
+
+    // 승인된 일반 공격 명중의 영구 공격 성장 적용
+    internal void AddAdaptationStack()
+    {
+        // 경기 중 최대 30회까지 기본 공격력 기준의 증가분 누적
+        if (Object.HasStateAuthority && HasDiamondAugment(DiamondAugmentCatalog.Id.CombatAdaptation))
+        {
+            AdaptationStacks = Mathf.Min(DiamondAugmentCatalog.AdaptationMaxStacks, AdaptationStacks + 1);
+        }
+    }
+
+
+    // 승인된 결투 대상을 일정 시간 복제
+    internal void StartDuel(NetworkBehaviourId target)
+    {
+        // 피해 대상의 상태 권한도 읽을 수 있는 결투 원본 생성
+        if (Object.HasStateAuthority && HasDiamondAugment(DiamondAugmentCatalog.Id.DuelDeclaration))
+        {
+            DuelTarget = target;
+            DuelTimer = TickTimer.CreateFromSeconds(Runner, DiamondAugmentCatalog.DuelDuration);
+        }
+    }
+
+
+    // 다른 플레이어 공격과 사망 시 결투 해제
+    internal void ClearDuel()
+    {
+        // 상태 권한에서만 네트워크 결투 원본 변경
+        if (Object != null && Object.IsValid && Object.HasStateAuthority)
+        {
+            DuelTarget = default;
+            DuelTimer = TickTimer.None;
+        }
+    }
+
+
+    // 현재 상대에 대한 유효한 결투 여부 조회
+    internal bool IsDuelAgainst(NetworkBehaviourId target)
+    {
+        // 만료된 결투가 원격 피해 계산에 남지 않도록 타이머까지 확인
+        return Object != null && Object.IsValid && DuelTarget == target && DuelTimer.IsRunning && !DuelTimer.Expired(Runner);
+    }
+
+
+    // 포위 조건을 피해 계산과 이동 및 자원 상태에 공유
+    internal void SetSurrounded(bool surrounded)
+    {
+        // 현재 플레이어의 상태 권한에서만 조건 원본 변경
+        if (Object != null && Object.IsValid && Object.HasStateAuthority)
+        {
+            IsSurrounded = surrounded;
+        }
     }
 
 
@@ -453,7 +555,8 @@ public sealed class PlayerRoomState : NetworkBehaviour
             var augment = GetStartingAugment(candidate);
             this.health.SetMaxHealth(CalculateGrownStat(augment.Health, augment.HealthGrowthPercent));
         }
-        else if (SilverAugments == null || GoldAugments == null || !IsSelectableAugment(candidate) || HasAugment(candidate))
+        else if (SilverAugments == null || GoldAugments == null || DiamondAugments == null ||
+            !IsSelectableAugment(candidate) || HasAugment(candidate))
         {
             // 실버와 골드 모두 미보유이면서 현재 구현된 후보만 확정
             return false;
@@ -469,9 +572,13 @@ public sealed class PlayerRoomState : NetworkBehaviour
             {
                 SilverAugments.OnSelected((SilverAugmentCatalog.Id)candidate, Runner.SimulationTime);
             }
-            else
+            else if (GoldAugmentCatalog.IsValid(candidate))
             {
                 GoldAugments.OnSelected((GoldAugmentCatalog.Id)candidate);
+            }
+            else
+            {
+                DiamondAugments.OnSelected((DiamondAugmentCatalog.Id)candidate, Runner.SimulationTime);
             }
         }
 
@@ -504,7 +611,8 @@ public sealed class PlayerRoomState : NetworkBehaviour
     {
         // 직업 확정 전에는 기존 성장률 사용
         int growthPercent = SelectedStartingAugment.AttackGrowthPercent;
-        return CalculateGrownStat(baseDamage, growthPercent > 0 ? growthPercent : DefaultAttackGrowthPercent);
+        int grownDamage = CalculateGrownStat(baseDamage, growthPercent > 0 ? growthPercent : DefaultAttackGrowthPercent);
+        return Mathf.RoundToInt(grownDamage * (1f + AdaptationStacks * DiamondAugmentCatalog.AdaptationPerStack));
     }
 
 

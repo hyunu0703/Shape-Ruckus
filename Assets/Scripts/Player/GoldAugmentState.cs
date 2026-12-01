@@ -300,6 +300,7 @@ internal sealed class GoldAugmentState
     {
         // 순수 조회와 강화 소비를 분리해 다단 스킬 전체에 동일한 배율 적용 가능
         float bonus = Has(GoldAugmentCatalog.Id.SkillAmplification) ? GoldAugmentCatalog.SkillDamageBonus : 0f;
+        bonus += this.player.DiamondAugments.GetPactDamageBonus();
 
         if (now < this.crossSkillUntil)
         {
@@ -315,6 +316,7 @@ internal sealed class GoldAugmentState
     {
         // 미래 스킬 발사부에서 피해 배율 고정 후 한 번 호출할 소비 경계
         this.crossSkillUntil = 0;
+        this.player.DiamondAugments.OnSkillUsed();
     }
 
 
