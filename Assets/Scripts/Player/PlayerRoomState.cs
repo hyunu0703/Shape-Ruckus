@@ -272,7 +272,7 @@ public sealed class PlayerRoomState : NetworkBehaviour
     // 현재 선택창의 카드 위치에 해당하는 후보 번호 조회
     internal int GetAugmentOption(int level, int option)
     {
-        // 시작 직업의 고정 순서를 유지하고 이후 선택창에는 무작위 실버 후보 제공
+        // 시작 직업의 고정 순서를 유지하고 이후 선택창에는 같은 등급의 무작위 후보 제공
         if (level == AugmentLevels[0])
         {
             return option;
@@ -302,9 +302,9 @@ public sealed class PlayerRoomState : NetworkBehaviour
             return false;
         }
 
-        // 현재 카드와 기보유 증강을 제외한 실버 및 골드 후보로 교체
+        // 현재 선택창의 등급을 유지하며 표시 중인 카드와 기보유 증강 제외
         EnsureAugmentOptions(level);
-        candidate = DrawAugmentCandidate();
+        candidate = DrawAugmentCandidate(this.rerollOptions[0]);
 
         if (candidate == 0)
         {
@@ -317,7 +317,7 @@ public sealed class PlayerRoomState : NetworkBehaviour
     }
 
 
-    // 새 선택 레벨의 실버 및 골드 후보 세 장을 한 번만 추첨
+    // 새 선택 레벨의 같은 등급 후보 세 장을 한 번만 추첨
     private void EnsureAugmentOptions(int level)
     {
         // UI 재연결과 일반 갱신에서 기존 후보 및 리롤 사용 상태 유지
@@ -332,13 +332,14 @@ public sealed class PlayerRoomState : NetworkBehaviour
 
         for (int index = 0; index < this.rerollOptions.Length; index++)
         {
-            this.rerollOptions[index] = DrawAugmentCandidate();
+            // 첫 카드의 등급으로 나머지 카드의 추첨 범위 고정
+            this.rerollOptions[index] = DrawAugmentCandidate(this.rerollOptions[0]);
         }
     }
 
 
     // 보유 여부와 직업 조건을 반영한 후보 균등 추첨
-    private int DrawAugmentCandidate()
+    private int DrawAugmentCandidate(int gradeCandidate)
     {
         // 이미 보이는 카드와 선택한 증강 및 즉발 직업의 투사체 속도 증강 제외
         int count = 0;
@@ -349,6 +350,15 @@ public sealed class PlayerRoomState : NetworkBehaviour
                 index < SilverAugmentCatalog.Count + GoldAugmentCatalog.Count
                     ? GoldAugmentCatalog.FirstId + index - SilverAugmentCatalog.Count
                     : DiamondAugmentCatalog.FirstId + index - SilverAugmentCatalog.Count - GoldAugmentCatalog.Count;
+
+            // 첫 추첨만 전체 등급을 허용하고 이후 추첨과 리롤은 기준 카드의 등급 유지
+            if (gradeCandidate != 0 &&
+                !(SilverAugmentCatalog.IsValid(gradeCandidate) && SilverAugmentCatalog.IsValid(candidate)) &&
+                !(GoldAugmentCatalog.IsValid(gradeCandidate) && GoldAugmentCatalog.IsValid(candidate)) &&
+                !(DiamondAugmentCatalog.IsValid(gradeCandidate) && DiamondAugmentCatalog.IsValid(candidate)))
+            {
+                continue;
+            }
 
             if (!IsSelectableAugment(candidate) || HasAugment(candidate) ||
                 System.Array.IndexOf(this.rerollOptions, candidate) >= 0)
