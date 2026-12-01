@@ -4,7 +4,7 @@ using Fusion;
 using UnityEngine;
 
 /// <summary>
-/// 박스 체력과 재생성 관리 및 드랍된 경험치의 획득 확정
+/// 박스 재생성과 사망 드랍 및 경험치 수명과 획득 관리
 /// </summary>
 public sealed class ExperienceBox : NetworkBehaviour
 {
@@ -17,6 +17,14 @@ public sealed class ExperienceBox : NetworkBehaviour
     [SerializeField] private float dropDuration = 0.3f;
     [Min(0.01f)]
     [SerializeField] private float respawnDelay = 5f;
+
+    // 사망 드랍 구분과 공통 경험치 수명
+    [SerializeField] private bool isDeathDrop;
+    private const float Lifetime = 20f;
+    private const float BlinkDuration = 3f;
+    private const float BlinkPeriod = 1f;
+    [Networked]
+    private TickTimer LifetimeTimer { get; set; }
 
     // 상태 권한이 확정한 피해량과 드랍 궤적 및 재생성 시각
     internal const int MaxHealth = 1000;
@@ -72,7 +80,7 @@ public sealed class ExperienceBox : NetworkBehaviour
         // 스폰이 완료되고 아직 체력이 남은 박스만 명중 후보에 포함
         bounds = default;
 
-        if (!IsAvailable || IsBroken)
+        if (!IsAvailable || IsBroken || this.isDeathDrop)
         {
             return false;
         }
@@ -86,7 +94,7 @@ public sealed class ExperienceBox : NetworkBehaviour
     internal void ApplyDamage(int damage)
     {
         // 여러 참가자가 같은 시점에 맞혀도 최초 파괴 한 번만 드랍 확정
-        if (!IsAvailable || !Object.HasStateAuthority || IsBroken || damage <= 0)
+        if (!IsAvailable || !Object.HasStateAuthority || IsBroken || this.isDeathDrop || damage <= 0)
         {
             return;
         }
@@ -96,15 +104,32 @@ public sealed class ExperienceBox : NetworkBehaviour
 
         if (IsBroken)
         {
-            // 박스 중심에서 설정 거리만큼 떨어진 목적지를 전체 원에서 균등하게 선택
-            float angle = UnityEngine.Random.Range(0f, FullTurnDegrees) * Mathf.Deg2Rad;
-            DropOffset = new Vector2(Mathf.Cos(angle), Mathf.Sin(angle)) * this.dropDistance;
-            DropTimer = TickTimer.CreateFromSeconds(Runner, this.dropDuration);
+            BeginDrop();
             RespawnTimer = TickTimer.CreateFromSeconds(Runner, this.respawnDelay);
         }
 
         // 체력 스냅샷 사이에 여러 번 맞아도 각 피해 숫자를 참가자 전원에게 전달
         RPC_ShowDamage(appliedDamage);
+    }
+
+
+    // 생성 직전 사망 드랍의 상태 초기화
+    internal void InitializeDeathDrop()
+    {
+        // 부활과 독립된 경험치 객체의 파괴 상태와 수명 설정
+        DamageTaken = MaxHealth;
+        BeginDrop();
+    }
+
+
+    // 상태 권한에서 랜덤 목적지와 만료 시각 확정
+    private void BeginDrop()
+    {
+        // 모든 참가자에게 동일한 360도 드랍 궤적과 수명 전달
+        float angle = UnityEngine.Random.Range(0f, FullTurnDegrees) * Mathf.Deg2Rad;
+        DropOffset = new Vector2(Mathf.Cos(angle), Mathf.Sin(angle)) * this.dropDistance;
+        DropTimer = TickTimer.CreateFromSeconds(Runner, this.dropDuration);
+        LifetimeTimer = TickTimer.CreateFromSeconds(Runner, Lifetime);
     }
 
 
@@ -117,7 +142,7 @@ public sealed class ExperienceBox : NetworkBehaviour
     }
 
 
-    // 파괴 시점으로부터 설정 시간이 지나면 같은 자리에서 박스 재생성
+    // 경험치 만료와 획득 처리 및 상자 재생성
     public override void FixedUpdateNetwork()
     {
         // 박스의 현재 상태 권한만 드랍 획득과 재생성을 확정
@@ -126,14 +151,23 @@ public sealed class ExperienceBox : NetworkBehaviour
             return;
         }
 
-        // 획득 직후의 짧은 이동 연출을 마친 뒤 이전 드랍 상태 초기화
-        if (RespawnTimer.Expired(Runner) && !PickupTimer.IsRunning)
+        // 사망 드랍은 미획득 만료 또는 획득 이동 종료 시 네트워크에서 제거
+        if (this.isDeathDrop && ((LifetimeTimer.Expired(Runner) && Collector == default) ||
+            (Collector != default && PickupTimer.Expired(Runner))))
+        {
+            Runner.Despawn(Object);
+            return;
+        }
+
+        // 상자 경험치를 획득하거나 20초가 지난 뒤에만 재생성 허용
+        if (!this.isDeathDrop && RespawnTimer.Expired(Runner) && !PickupTimer.IsRunning &&
+            (Collector != default || LifetimeTimer.Expired(Runner)))
         {
             ResetBox();
             return;
         }
 
-        if (Collector == default)
+        if (Collector == default && !LifetimeTimer.Expired(Runner))
         {
             TryCollectExperience();
         }
@@ -148,6 +182,7 @@ public sealed class ExperienceBox : NetworkBehaviour
     private void ResetBox()
     {
         // 이전 경험치를 숨기고 새 박스의 피해와 드랍 상태 초기화
+        LifetimeTimer = TickTimer.None;
         DamageTaken = 0;
         DropOffset = Vector2.zero;
         DropTimer = TickTimer.None;
@@ -236,7 +271,11 @@ public sealed class ExperienceBox : NetworkBehaviour
         this.boxAppearance.enabled = !isBroken;
         bool isClaimed = Collector != default;
         float pickupRemaining = PickupTimer.RemainingTime(Runner) ?? 0f;
-        this.experienceAppearance.enabled = isBroken && !isClaimed;
+        float remaining = LifetimeTimer.RemainingTime(Runner) ?? 0f;
+        // 마지막 3초 동안 매초 반 초씩 숨기는 1초 주기 점멸
+        bool isVisible = remaining > BlinkDuration ||
+            Mathf.Repeat(BlinkDuration - remaining, BlinkPeriod) >= BlinkPeriod * 0.5f;
+        this.experienceAppearance.enabled = isBroken && !isClaimed && remaining > 0f && isVisible;
 
         if (!isBroken)
         {

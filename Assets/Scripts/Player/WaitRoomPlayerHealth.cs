@@ -14,6 +14,9 @@ public sealed class WaitRoomPlayerHealth : NetworkBehaviour
     [SerializeField] private SpriteRenderer appearance;
     [SerializeField] private bool regeneratesHealth;
 
+    // 사망 시 생성할 독립 네트워크 경험치
+    [SerializeField] private ExperienceBox deathExperiencePrefab;
+
     // 플레이어 부활 처리와 씬 허수아비의 부활 위치 참조
     [SerializeField] private Transform respawnPoint;
     private const float RespawnDelay = 5f;
@@ -751,6 +754,7 @@ public sealed class WaitRoomPlayerHealth : NetworkBehaviour
         if (CurrentHealth == 0 && this.movement != null)
         {
             State = LifeState.Dead;
+            DropDeathExperience();
             StateTimer = TickTimer.CreateFromSeconds(Runner, RespawnDelay);
             RecoveryTimer = TickTimer.None;
             ClearShield();
@@ -821,6 +825,29 @@ public sealed class WaitRoomPlayerHealth : NetworkBehaviour
 
         RPC_ConfirmDamage(shotId, appliedDamage + absorbed, CurrentHealth, Shield,
             HealthRevision, DamageWindow, attacker, hitOffset, direction, isSecondary);
+    }
+
+
+    // 확정 사망 위치에서 레벨 구간별 경험치 생성
+    private void DropDeathExperience()
+    {
+        // 플레이어 프리팹의 필수 드랍 참조 검증
+        if (this.deathExperiencePrefab == null)
+        {
+            Debug.LogError("플레이어 사망 경험치 프리팹 참조 누락", this);
+            return;
+        }
+
+        // 사망 시 확정 레벨 기준으로 1~5 / 6~11 / 12~15 / 16~18 구분
+        this.player.GetLevelProgress(out int level, out _, out _);
+        int count = level <= 5 ? 1 : level <= 11 ? 2 : level <= 15 ? 3 : 4;
+
+        for (int index = 0; index < count; index++)
+        {
+            // 사망자 상태 권한에서만 생성하고 각 목적지와 수명을 복제
+            Runner.Spawn(this.deathExperiencePrefab, position: transform.position,
+                onBeforeSpawned: (runner, instance) => instance.GetComponent<ExperienceBox>().InitializeDeathDrop());
+        }
     }
 
 
