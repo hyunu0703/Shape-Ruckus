@@ -80,6 +80,7 @@ public sealed class SharedSession : MonoBehaviour, INetworkRunnerCallbacks
     public bool IsSceneLoading { get; private set; }
     internal bool IsCombatActive => CurrentScreen == Screen.Room || CurrentScreen == Screen.Game;
     internal GamePlayMap CurrentMap { get; private set; }
+    internal PlayerBushArea CurrentBushArea { get; private set; }
     internal bool HasConfiguredGameScene => !string.IsNullOrEmpty(this.gameScenePath) &&
         SceneUtility.GetBuildIndexByScenePath(this.gameScenePath) >= 0;
     public bool HasSessionList => this.hasSessionList;
@@ -1088,6 +1089,7 @@ public sealed class SharedSession : MonoBehaviour, INetworkRunnerCallbacks
         this.isRoomAccepted = false;
         this.isWaitRoomSceneReady = false;
         CurrentMap = null;
+        CurrentBushArea = null;
         this.roomState = null;
         IsSceneLoading = false;
     }
@@ -1348,6 +1350,9 @@ public sealed class SharedSession : MonoBehaviour, INetworkRunnerCallbacks
                 return;
             }
 
+            // 게임 맵 이동 정보와 별도로 현재 씬의 은신 영역 연결
+            BindBushArea(SceneManager.GetSceneByPath(this.gameScenePath));
+
             // 재입장으로 생긴 PlayerRef 빈 번호를 제외한 실제 참가자 순서로 시작점 배정
             int startIndex = 0;
 
@@ -1370,6 +1375,9 @@ public sealed class SharedSession : MonoBehaviour, INetworkRunnerCallbacks
         }
         else if (SceneManager.GetSceneByPath(this.waitRoomScenePath).isLoaded)
         {
+            // 대기실에서도 게임 맵 경계나 부활점을 바꾸지 않고 수풀만 사용
+            BindBushArea(SceneManager.GetSceneByPath(this.waitRoomScenePath));
+
             // 입장 승인과 WaitRoom 로드가 모두 완료된 참가자만 스폰
             this.isWaitRoomSceneReady = true;
             if (this.isRoomAccepted)
@@ -1380,6 +1388,30 @@ public sealed class SharedSession : MonoBehaviour, INetworkRunnerCallbacks
 
         // 최종 화면과 버튼 상태를 UI에 전달
         NotifyChanged();
+    }
+
+
+    // 로드된 전투 씬의 수풀 영역을 플레이어 표시와 피격 상태에 연결
+    private void BindBushArea(Scene scene)
+    {
+        // 이전 씬의 반투명 표시를 복구한 뒤 새 영역 참조 확보
+        if (CurrentBushArea != null)
+        {
+            CurrentBushArea.SetLocalBushConcealment(Vector2.zero, false);
+        }
+
+        CurrentBushArea = null;
+
+        foreach (GameObject root in scene.GetRootGameObjects())
+        {
+            PlayerBushArea area = root.GetComponentInChildren<PlayerBushArea>();
+
+            if (area != null && area.enabled)
+            {
+                CurrentBushArea = area;
+                return;
+            }
+        }
     }
 
 

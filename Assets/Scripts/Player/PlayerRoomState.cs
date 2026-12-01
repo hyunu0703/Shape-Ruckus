@@ -40,11 +40,10 @@ public sealed class PlayerRoomState : NetworkBehaviour
             healthGrowthPercent: 6, attackGrowthPercent: 4, usesTriangleBullet: true),
         new StartingAugment("근거리2", 3200, 400, 4f, 3, 12f, bulletSize: 0.5f,
             healthGrowthPercent: 5, attackGrowthPercent: 5, bulletSpreadAngle: 15f),
-        new StartingAugment("원거리1", 2200, 100, 7f, 5, 14f, bulletSize: 0.35f,
+        new StartingAugment("원거리1", 2200, 100, 5f, 5, 14f, bulletSize: 0.35f,
             healthGrowthPercent: 4, attackGrowthPercent: 6),
-        new StartingAugment("원거리2", 1800, 800, 10f, 1, 20f, bulletSize: 0.3f,
-            healthGrowthPercent: 3, attackGrowthPercent: 4,
-            cameraSizeOverride: 10f)
+        new StartingAugment("원거리2", 1800, 800, 7f, 1, 16f, bulletSize: 0.3f,
+            healthGrowthPercent: 3, attackGrowthPercent: 4)
     };
     private const int LaterAugmentOptionCount = 3;
     private static readonly int[] AugmentLevels = new int[AugmentSlotCount] { 1, 3, 6, 9, 12, 15, 18 };

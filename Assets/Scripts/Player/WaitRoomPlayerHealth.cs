@@ -59,6 +59,11 @@ public sealed class WaitRoomPlayerHealth : NetworkBehaviour
     private readonly HashSet<(NetworkBehaviourId Shooter, int Shot)> recentHits = new();
     private readonly Queue<(NetworkBehaviourId Shooter, int Shot)> hitOrder = new();
 
+    // 마지막 확정 피해 이후 다른 참가자에게 보이는 시간
+    private const float BushRevealDuration = 1f;
+    [Networked]
+    private TickTimer BushRevealTimer { get; set; }
+
     // 보호막과 사망 폭발의 상태 권한 원본 및 전투 증강 참조
     [Networked]
     internal int Shield { get; private set; }
@@ -129,6 +134,11 @@ public sealed class WaitRoomPlayerHealth : NetworkBehaviour
         Time.unscaledTimeAsDouble - this.heartbeatReceivedAt > FrozenTimeout;
     private bool CanTakeDamage => IsInWaitRoom && State == LifeState.Alive && !IsFrozen;
     internal bool CanUseAugments => CanTakeDamage && this.player != null && this.player.SilverAugments != null;
+    // 본인과 원격 화면에서 공유할 피격 노출을 제외한 실제 은신 상태
+    internal bool IsConcealedInBush => IsInWaitRoom && IsPlayer && !IsDead &&
+        this.session.CurrentBushArea != null && this.session.CurrentBushArea.IsInsideBush(CombatPosition) &&
+        (!BushRevealTimer.IsRunning || BushRevealTimer.Expired(Runner));
+    internal bool IsHiddenInBush => IsConcealedInBush && Runner.LocalPlayer != Object.StateAuthority;
     internal bool IsPlayer => this.movement != null;
     internal Vector2 CombatPosition => this.movement != null ? this.movement.CombatPosition : (Vector2)transform.position;
     internal bool IsStunned => IsInWaitRoom && StunTimer.IsRunning && !StunTimer.Expired(Runner);
@@ -756,6 +766,12 @@ public sealed class WaitRoomPlayerHealth : NetworkBehaviour
 
         CurrentHealth -= appliedDamage;
         HealthRevision++;
+
+        // 보호막 피해를 포함한 실제 피격만 전체 참가자의 노출 종료 시각 갱신
+        if (IsPlayer && appliedDamage + absorbed > 0)
+        {
+            BushRevealTimer = TickTimer.CreateFromSeconds(Runner, BushRevealDuration);
+        }
 
         // 플레이어만 체력 소진 시 사망하고 일반 회복 예약 취소
         if (CurrentHealth == 0 && this.movement != null)

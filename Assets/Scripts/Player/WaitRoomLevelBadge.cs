@@ -21,6 +21,7 @@ internal sealed class WaitRoomLevelBadge
     private readonly RectTransform root;
     private readonly TextMeshProUGUI levelLabel;
     private readonly Image progressGauge;
+    private readonly CanvasGroup opacityGroup;
     private int displayedLevel;
     private int confirmedLevel;
 
@@ -41,6 +42,7 @@ internal sealed class WaitRoomLevelBadge
         root.sizeDelta = Vector2.one * CanvasSize;
         root.localScale = Vector3.one * CanvasScale;
         Canvas canvas = canvasObject.GetComponent<Canvas>();
+        opacityGroup = canvasObject.AddComponent<CanvasGroup>();
         canvas.renderMode = RenderMode.WorldSpace;
         canvas.sortingOrder = SortingOrder;
 
@@ -91,6 +93,14 @@ internal sealed class WaitRoomLevelBadge
                 levelLabel.rectTransform.localScale = Vector3.one;
             }
         }
+    }
+
+
+    // 레벨 숫자와 경험치 배지 전체의 투명도 적용
+    internal void SetOpacity(float alpha)
+    {
+        // 배경과 테두리 및 숫자에 동일한 투명도 적용
+        opacityGroup.alpha = alpha;
     }
 
 

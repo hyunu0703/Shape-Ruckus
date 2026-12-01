@@ -244,9 +244,11 @@ public sealed class WaitRoomPlayerHud : MonoBehaviour
             return;
         }
 
-        // 대기실에서만 표시하고 로컬 캐릭터에만 탄약 표시
+        // 전투 씬의 사망 폭발 예고와 플레이어 HUD 갱신
         UpdateExplosionWarning();
-        bool showHud = this.health.IsInWaitRoom && !this.health.IsDead;
+
+        // 몸체와 동일한 은신 조건으로 닉네임과 체력 및 경험치 배지 표시 제어
+        bool showHud = this.health.IsInWaitRoom && !this.health.IsDead && !this.health.IsHiddenInBush;
         bool hasLocalControl = this.shooting != null && this.shooting.HasLocalControl;
         bool showAmmo = showHud && hasLocalControl;
         this.nicknameLabel.enabled = showHud;
@@ -261,6 +263,11 @@ public sealed class WaitRoomPlayerHud : MonoBehaviour
             showHud ? this.health.DisplayHealthFraction : 0f, healthOffset, healthScale);
         UpdateShieldBar(showHud, healthOffset, healthScale);
         this.levelBadge?.SetVisible(showHud);
+
+        // 본인 은신 상태에 캐릭터와 같은 배율을 적용하고 피격 노출 및 풀 이탈 시 복구
+        float opacity = hasLocalControl && this.health.IsConcealedInBush
+            ? WaitRoomPlayerMovement.ConcealedAlphaScale : 1f;
+        UpdateStatusOpacity(opacity);
 
         if (!showHud)
         {
@@ -295,6 +302,29 @@ public sealed class WaitRoomPlayerHud : MonoBehaviour
             this.displayedNickname = nickname;
             this.nicknameLabel.text = nickname.ToString();
         }
+    }
+
+
+    // 체력바와 닉네임 및 경험치 배지의 투명도 갱신
+    private void UpdateStatusOpacity(float alpha)
+    {
+        // 기존 색상과 게이지 너비를 유지하고 투명도만 교체
+        SetBarOpacity(this.background, alpha);
+        SetBarOpacity(this.fill, alpha);
+        SetBarOpacity(this.shieldFill, alpha);
+        this.healthLabel.alpha = alpha;
+        this.nicknameLabel.alpha = alpha;
+        this.levelBadge?.SetOpacity(alpha);
+    }
+
+
+    // 게이지 스프라이트의 색상을 유지한 채 투명도 적용
+    private static void SetBarOpacity(SpriteRenderer bar, float alpha)
+    {
+        // 매번 기준 투명도를 지정해 은신 중 반복 갱신에 따른 누적 감소 방지
+        Color color = bar.color;
+        color.a = alpha;
+        bar.color = color;
     }
 
 

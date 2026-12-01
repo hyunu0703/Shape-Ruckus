@@ -35,6 +35,10 @@ public sealed class WaitRoomPlayerMovement : NetworkBehaviour
     private const float FrozenAlphaScale = 0.35f;
     private float baseAlpha = 1f;
 
+    // 본인 은신 상태를 표시할 몸체 투명도와 수풀 표시 복구 참조
+    internal const float ConcealedAlphaScale = 0.45f;
+    private PlayerBushArea localBushArea;
+
 
     // 외형에 필요한 프리팹 참조 확인
     private void Awake()
@@ -192,6 +196,26 @@ public sealed class WaitRoomPlayerMovement : NetworkBehaviour
         }
 
         bool isInWaitRoom = this.session != null && this.session.IsCombatActive;
+        bool isLocalConcealed = Runner.LocalPlayer == Object.StateAuthority && this.health.IsConcealedInBush;
+
+        // 본인 화면에서만 현재 수풀을 흐리게 표시하고 맵 전환 시 이전 표시 복구
+        if (Runner.LocalPlayer == Object.StateAuthority)
+        {
+            PlayerBushArea map = this.session != null ? this.session.CurrentBushArea : null;
+
+            if (this.localBushArea != null && this.localBushArea != map)
+            {
+                this.localBushArea.SetLocalBushConcealment(Vector2.zero, false);
+            }
+
+            this.localBushArea = map;
+
+            if (this.localBushArea != null)
+            {
+                this.localBushArea.SetLocalBushConcealment(Position, isLocalConcealed);
+            }
+        }
+
         this.appearance.enabled = isInWaitRoom && this.health != null && !this.health.IsDead;
 
         if (!this.appearance.enabled)
@@ -199,9 +223,13 @@ public sealed class WaitRoomPlayerMovement : NetworkBehaviour
             return;
         }
 
-        // 생존 신호가 끊긴 원격 캐릭터는 반투명으로 피격 불가 상태 표시
+        // 은신 중에도 위치 보간과 피격 범위를 유지하고 몸체 렌더링만 중단
+        this.appearance.enabled = !this.health.IsHiddenInBush;
+
+        // 본인 은신은 반투명으로 표시하고 원격 멈춤 표시는 기존 배율 유지
         Color color = this.appearance.color;
-        color.a = this.health.IsFrozen ? this.baseAlpha * FrozenAlphaScale : this.baseAlpha;
+        float alphaScale = isLocalConcealed ? ConcealedAlphaScale : this.health.IsFrozen ? FrozenAlphaScale : 1f;
+        color.a = this.baseAlpha * alphaScale;
         this.appearance.color = color;
 
         // 로컬은 Fusion의 로컬 렌더 시간으로 이전 틱과 현재 틱 사이 보간
@@ -221,5 +249,17 @@ public sealed class WaitRoomPlayerMovement : NetworkBehaviour
         }
 
         transform.position = new Vector3(position.x, position.y, transform.position.z);
+    }
+
+
+    // 플레이어 비활성화 시 본인 화면의 수풀 표시 복구
+    private void OnDisable()
+    {
+        // 네트워크 객체 해제 후에도 저장한 맵 참조만으로 표시 정리
+        if (this.localBushArea != null)
+        {
+            this.localBushArea.SetLocalBushConcealment(Vector2.zero, false);
+            this.localBushArea = null;
+        }
     }
 }

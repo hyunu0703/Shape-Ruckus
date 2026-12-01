@@ -1,7 +1,7 @@
 using UnityEngine;
 
 /// <summary>
-/// 게임 맵의 시작과 부활 지점 및 사각형 경계와 바위 충돌 제공
+/// 게임 맵의 시작과 부활 지점 및 사각형 경계와 바위 충돌과 수풀 영역 제공
 /// </summary>
 public sealed class GamePlayMap : MonoBehaviour
 {
@@ -33,6 +33,21 @@ public sealed class GamePlayMap : MonoBehaviour
             Debug.LogError("GamePlayMap의 맵 크기 또는 시작점 15곳, 부활점 15곳, 바위 참조 오류", this);
             enabled = false;
             return;
+        }
+
+        // 수풀 묶음에 대기실과 공유하는 은신 영역 연결
+        Transform bushRoot = transform.Find("Bushes");
+
+        if (bushRoot == null)
+        {
+            Debug.LogError("GamePlayMap의 Bushes 수풀 묶음 누락", this);
+            enabled = false;
+            return;
+        }
+
+        if (!bushRoot.TryGetComponent(out PlayerBushArea bushArea))
+        {
+            bushRoot.gameObject.AddComponent<PlayerBushArea>();
         }
 
         // 생성 좌표는 유지하고 게임 카메라에 표시되는 사각형과 번호만 숨김
