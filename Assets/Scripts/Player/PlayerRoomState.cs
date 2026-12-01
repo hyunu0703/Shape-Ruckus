@@ -38,7 +38,7 @@ public sealed class PlayerRoomState : NetworkBehaviour
     {
         new StartingAugment("근거리1", 4000, 500, 3f, 2, 10f, bulletSize: 1f,
             healthGrowthPercent: 6, attackGrowthPercent: 4),
-        new StartingAugment("근거리2", 3200, 400, 4f, 3, 12f, bulletSize: 0.7f,
+        new StartingAugment("근거리2", 3200, 400, 4f, 3, 12f, bulletSize: 0.5f,
             healthGrowthPercent: 5, attackGrowthPercent: 5, bulletSpreadAngle: 15f),
         new StartingAugment("원거리1", 2200, 100, 7f, 5, 14f, bulletSize: 0.35f,
             healthGrowthPercent: 4, attackGrowthPercent: 6),

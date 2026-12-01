@@ -37,6 +37,7 @@ public sealed class WaitRoomPlayerShooting : NetworkBehaviour
     private const float DefaultBulletRange = 7f;
     private const float DefaultBulletSize = 0.20f;
     private const int DefaultBulletDamage = 100;
+    private const float BulletLengthToWidth = 1.5f;
 
     // 선택한 직업의 사거리를 조준과 발사에 공통 적용
     private float AttackRange
@@ -484,8 +485,11 @@ public sealed class WaitRoomPlayerShooting : NetworkBehaviour
         // 발사자 아래에 표시 수명을 묶되 월드 좌표로 궤적 갱신
         var visual = new GameObject("Bullet");
         visual.transform.SetParent(transform, false);
-        visual.transform.position = origin;
-        visual.transform.localScale = new Vector3(size, size, 1f);
+        // 세로 캡슐의 긴 축을 발사 방향에 맞추고 표시와 판정에 같은 크기 적용
+        float angle = Mathf.Atan2(direction.y, direction.x) * Mathf.Rad2Deg - 90f;
+        visual.transform.SetPositionAndRotation(origin, Quaternion.Euler(0f, 0f, angle));
+        Vector3 spriteSize = this.bulletSprite.bounds.size;
+        visual.transform.localScale = new Vector3(size / spriteSize.x, size * BulletLengthToWidth / spriteSize.y, 1f);
         var sprite = visual.AddComponent<SpriteRenderer>();
         sprite.sprite = this.bulletSprite;
         sprite.color = new Color(1f, 0.78f, 0.27f);
@@ -507,7 +511,7 @@ public sealed class WaitRoomPlayerShooting : NetworkBehaviour
     }
 
 
-    // 모든 총알의 표시를 이동하고 발사 화면에서만 선분 명중 검사
+    // 모든 총알의 표시를 이동하고 발사 화면에서만 캡슐 명중 검사
     private void AdvanceBullets(bool isShooter)
     {
         // 진행 중인 로컬 총알이 있을 때만 같은 Runner의 후보 조회
@@ -584,10 +588,9 @@ public sealed class WaitRoomPlayerShooting : NetworkBehaviour
     // 이동 구간에서 외형에 먼저 닿은 다른 캐릭터 검색
     private bool TryFindHit(Bullet bullet, float step, out WaitRoomPlayerHealth target, out float closestDistance)
     {
-        // 화면에 표시되는 XY 위치를 기준으로 총알 크기만큼 피격 범위 확장
+        // 캐릭터 사이에서 가장 짧은 캡슐 접촉 거리 선택
         target = null;
         closestDistance = step;
-        var ray = new Ray(bullet.Position, bullet.Direction);
 
         foreach (WaitRoomPlayerHealth candidate in this.targets)
         {
@@ -596,10 +599,7 @@ public sealed class WaitRoomPlayerShooting : NetworkBehaviour
                 continue;
             }
 
-            bounds.center = new Vector3(bounds.center.x, bounds.center.y, 0f);
-            bounds.Expand(bullet.Size);
-
-            if (bounds.IntersectRay(ray, out float distance) && distance <= closestDistance)
+            if (TryGetCapsuleHitDistance(bullet, bounds, closestDistance, out float distance))
             {
                 closestDistance = distance;
                 target = candidate;
@@ -613,10 +613,9 @@ public sealed class WaitRoomPlayerShooting : NetworkBehaviour
     // 이동 구간에서 가장 먼저 닿은 경험치 박스 검색
     private bool TryFindBoxHit(Bullet bullet, float step, out ExperienceBox target)
     {
-        // 대기실 피격 범위와 같은 탄환 크기로 박스 경계 확장
+        // 캐릭터와 같은 접촉 거리 기준으로 박스 비교
         target = null;
         float closestDistance = step;
-        var ray = new Ray(bullet.Position, bullet.Direction);
 
         foreach (ExperienceBox candidate in this.experienceBoxes)
         {
@@ -625,10 +624,7 @@ public sealed class WaitRoomPlayerShooting : NetworkBehaviour
                 continue;
             }
 
-            bounds.center = new Vector3(bounds.center.x, bounds.center.y, 0f);
-            bounds.Expand(bullet.Size);
-
-            if (bounds.IntersectRay(ray, out float distance) && distance <= closestDistance)
+            if (TryGetCapsuleHitDistance(bullet, bounds, closestDistance, out float distance))
             {
                 closestDistance = distance;
                 target = candidate;
@@ -636,6 +632,61 @@ public sealed class WaitRoomPlayerShooting : NetworkBehaviour
         }
 
         return target != null;
+    }
+
+
+    // 이동하는 캡슐이 대상 사각형에 처음 닿을 때 탄환 중심의 이동 거리 계산
+    private static bool TryGetCapsuleHitDistance(Bullet bullet, Bounds bounds, float step, out float distance)
+    {
+        // 현재 캡슐 중심선의 뒤쪽 끝에서 이동 방향으로 검사
+        float radius = bullet.Size * 0.5f;
+        float spineLength = bullet.Size * (BulletLengthToWidth - 1f);
+        Vector2 origin = bullet.Position - bullet.Direction * (spineLength * 0.5f);
+        var ray = new Ray(origin, bullet.Direction);
+        Vector3 center = new Vector3(bounds.center.x, bounds.center.y, 0f);
+        Vector3 size = new Vector3(bounds.size.x, bounds.size.y, 0f);
+
+        // 반지름만큼 둥글게 확장한 대상 경계를 직사각형 두 개와 모서리 원 네 개로 검사
+        float entry = float.PositiveInfinity;
+        var horizontal = new Bounds(center, size + Vector3.right * bullet.Size);
+        var vertical = new Bounds(center, size + Vector3.up * bullet.Size);
+
+        if (horizontal.IntersectRay(ray, out float horizontalEntry))
+        {
+            entry = horizontalEntry;
+        }
+
+        if (vertical.IntersectRay(ray, out float verticalEntry))
+        {
+            entry = Mathf.Min(entry, verticalEntry);
+        }
+
+        Vector2 min = bounds.min;
+        Vector2 max = bounds.max;
+
+        for (int corner = 0; corner < 4; corner++)
+        {
+            Vector2 offset = new Vector2(corner % 2 == 0 ? min.x : max.x, corner < 2 ? min.y : max.y) - origin;
+            float projection = Vector2.Dot(offset, bullet.Direction);
+            float perpendicular = offset.x * bullet.Direction.y - offset.y * bullet.Direction.x;
+            float halfChordSquared = radius * radius - perpendicular * perpendicular;
+
+            if (halfChordSquared < 0f)
+            {
+                continue;
+            }
+
+            float halfChord = Mathf.Sqrt(halfChordSquared);
+
+            if (projection + halfChord >= 0f)
+            {
+                entry = Mathf.Min(entry, Mathf.Max(0f, projection - halfChord));
+            }
+        }
+
+        // 중심선 길이를 빼서 앞쪽 끝의 접촉을 탄환 중심 이동 거리로 환산
+        distance = Mathf.Max(0f, entry - spineLength);
+        return distance <= step;
     }
 
 
