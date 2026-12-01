@@ -5120,7 +5120,7 @@ MonoBehaviour:
   m_Script: {fileID: 11500000, guid: 1091a1f8c9404674951d0093783c96d8, type: 3}
   m_Name:
   m_EditorClassIdentifier: Assembly-CSharp::WaitRoomPlayerHealth
-  maxHealth: 5000
+  maxHealth: 10000
   appearance: {fileID: 1304489566}
   regeneratesHealth: 1
   respawnPoint: {fileID: 1304489570}

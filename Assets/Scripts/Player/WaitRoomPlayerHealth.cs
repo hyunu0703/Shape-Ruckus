@@ -22,10 +22,11 @@ public sealed class WaitRoomPlayerHealth : NetworkBehaviour
     private Vector2 initialPosition;
     private readonly List<WaitRoomPlayerHealth> respawnSources = new();
 
-    // 무피격 대기와 회복 주기
+    // 플레이어의 무피격 대기와 허수아비의 주기 회복
     private const float RecoveryDelay = 3f;
     private const float RecoveryInterval = 0.5f;
     private const float RecoveryFraction = 0.05f;
+    private const float DummyRecoveryFraction = 0.2f;
 
     // 상태 권한의 생존 신호 주기와 브라우저 백그라운드 등으로 멈춘 것으로 보는 기준
     private const float HeartbeatInterval = 0.5f;
@@ -126,7 +127,7 @@ public sealed class WaitRoomPlayerHealth : NetworkBehaviour
     }
 
 
-    // 상태 전이와 무피격 체력 회복
+    // 상태 전이와 대상별 체력 회복
     public override void FixedUpdateNetwork()
     {
         // 상태 소유자의 틱에서만 생존 신호와 부활 및 무적 종료 확정
@@ -169,7 +170,8 @@ public sealed class WaitRoomPlayerHealth : NetworkBehaviour
         }
 
         // 최대 체력 이내에서 회복하고 부족한 경우에만 다음 회복 예약
-        int recovered = Mathf.CeilToInt(MaxHealth * RecoveryFraction);
+        float recoveryFraction = this.movement == null ? DummyRecoveryFraction : RecoveryFraction;
+        int recovered = Mathf.CeilToInt(MaxHealth * recoveryFraction);
         CurrentHealth += Mathf.Min(MaxHealth - CurrentHealth, recovered);
         HealthRevision++;
         RecoveryTimer = CurrentHealth < MaxHealth
@@ -402,10 +404,11 @@ public sealed class WaitRoomPlayerHealth : NetworkBehaviour
             return;
         }
 
-        // 새 명중 시 무피격 대기 재시작
-        if (this.regeneratesHealth)
+        // 플레이어는 명중마다 무피격 대기 재시작, 허수아비는 진행 중인 회복 주기 유지
+        if (this.regeneratesHealth && (this.movement != null || !RecoveryTimer.IsRunning))
         {
-            RecoveryTimer = TickTimer.CreateFromSeconds(Runner, RecoveryDelay);
+            float delay = this.movement == null ? RecoveryInterval : RecoveryDelay;
+            RecoveryTimer = TickTimer.CreateFromSeconds(Runner, delay);
         }
 
         // 체력을 복제하고 확정 피해와 체력 버전을 HUD에 전달

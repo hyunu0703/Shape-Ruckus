@@ -19,7 +19,7 @@ public sealed class ExperienceBox : NetworkBehaviour
     [SerializeField] private float respawnDelay = 5f;
 
     // 상태 권한이 확정한 피해량과 드랍 궤적 및 재생성 시각
-    internal const int MaxHealth = 500;
+    internal const int MaxHealth = 1000;
     private const float FullTurnDegrees = 360f;
     [Networked]
     private int DamageTaken { get; set; }
