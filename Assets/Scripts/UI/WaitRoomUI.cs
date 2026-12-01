@@ -171,7 +171,7 @@ public sealed class WaitRoomUI : MonoBehaviour
         this.respawnCountdown.fontStyle = FontStyles.Bold;
         this.respawnCountdown.raycastTarget = false;
         countdown.SetActive(false);
-        this.augmentSelection = new AugmentSelectionView(canvas.rootCanvas.transform);
+        this.augmentSelection = new AugmentSelectionView(canvas.rootCanvas.transform, this, this.roomStatus.font);
     }
 
 

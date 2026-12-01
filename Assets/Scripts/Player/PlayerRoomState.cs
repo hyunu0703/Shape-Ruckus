@@ -32,13 +32,16 @@ public sealed class PlayerRoomState : NetworkBehaviour
     [Networked]
     private TickTimer LevelUpTimer { get; set; }
 
-    // 기준 레벨별로 확정한 카드 번호와 로컬 선택 입력 상태
+    // 기준 레벨별 확정 후보와 현재 선택창의 로컬 후보
     private const int AugmentSlotCount = 6;
     private const int StartingAugmentOptionCount = 4;
     private const int LaterAugmentOptionCount = 3;
+    private const int LaterAugmentCandidateCount = 6;
     private static readonly int[] AugmentLevels = new int[AugmentSlotCount] { 1, 3, 6, 9, 12, 15 };
     [Networked, Capacity(AugmentSlotCount)]
     private NetworkArray<int> SelectedAugments => default;
+    private readonly int[] rerollOptions = new int[LaterAugmentOptionCount];
+    private int rerollLevel;
     private int lastAugmentSelectionFrame = -1;
 
     internal bool BlocksCombatInput => this.lastAugmentSelectionFrame == Time.frameCount || GetPendingAugmentLevel() != 0;
@@ -153,23 +156,101 @@ public sealed class PlayerRoomState : NetworkBehaviour
     }
 
 
-    // 현재 증강창에서 고른 카드 번호 확정
-    internal bool TrySelectAugment(int level, int option)
+    // 시작 선택 이후의 증강 레벨에만 리롤 제공
+    internal static bool HasAugmentReroll(int level)
     {
-        // 로컬 상태 권한과 현재 열린 레벨 및 카드 범위 검증
-        if (Object == null || !Object.IsValid || !Object.HasStateAuthority || Player != Runner.LocalPlayer ||
-            this.lastAugmentSelectionFrame == Time.frameCount || level <= 0 || level != GetPendingAugmentLevel() ||
-            option < 1 || option > GetAugmentOptionCount(level))
+        // 첫 기준 레벨을 제외한 선택 레벨 확인
+        return System.Array.IndexOf(AugmentLevels, level) > 0;
+    }
+
+
+    // 현재 선택창의 카드 위치에 해당하는 후보 번호 조회
+    internal int GetAugmentOption(int level, int option)
+    {
+        // 리롤 전에는 카드 위치와 동일한 기본 후보 번호 사용
+        return level == this.rerollLevel ? this.rerollOptions[option - 1] : option;
+    }
+
+
+    // 현재 레벨에서 해당 카드의 리롤 사용 여부 조회
+    internal bool HasRerolledAugment(int level, int option)
+    {
+        // 리롤은 기존 후보와 다른 번호를 배정하므로 기본 번호와 비교
+        return level == this.rerollLevel && GetAugmentOption(level, option) != option;
+    }
+
+
+    // 시작 선택 이후에 지정한 카드의 후보를 한 번만 교체
+    internal bool TryRerollAugment(int level, int option, out int candidate)
+    {
+        // 현재 열린 레벨에서 리롤을 사용하지 않은 카드만 처리
+        candidate = 0;
+
+        if (!HasAugmentReroll(level) || !CanUseAugmentOption(level, option) || HasRerolledAugment(level, option))
         {
             return false;
         }
 
-        // 레벨별 선택 번호를 동기화하고 같은 프레임의 추가 입력 차단
+        // 새 선택창의 후보를 기본 번호 순서로 초기화
+        if (this.rerollLevel != level)
+        {
+            this.rerollLevel = level;
+
+            for (int index = 0; index < this.rerollOptions.Length; index++)
+            {
+                this.rerollOptions[index] = index + 1;
+            }
+        }
+
+        // 현재 표시 중인 세 번호를 제외한 후보 중 하나를 균등 추첨
+        int remainingIndex = Random.Range(0, LaterAugmentCandidateCount - this.rerollOptions.Length);
+
+        for (int number = 1; number <= LaterAugmentCandidateCount; number++)
+        {
+            if (System.Array.IndexOf(this.rerollOptions, number) >= 0)
+            {
+                continue;
+            }
+
+            if (remainingIndex == 0)
+            {
+                this.rerollOptions[option - 1] = number;
+                candidate = number;
+                return true;
+            }
+
+            remainingIndex--;
+        }
+
+        return false;
+    }
+
+
+    // 현재 증강창에서 고른 후보 번호 확정
+    internal bool TrySelectAugment(int level, int option)
+    {
+        // 로컬 상태 권한과 현재 열린 레벨 및 카드 범위 검증
+        if (!CanUseAugmentOption(level, option))
+        {
+            return false;
+        }
+
+        // 카드 위치의 최신 후보 번호를 동기화하고 같은 프레임의 추가 입력 차단
         var selectedAugments = SelectedAugments;
-        selectedAugments.Set(System.Array.IndexOf(AugmentLevels, level), option);
+        selectedAugments.Set(System.Array.IndexOf(AugmentLevels, level), GetAugmentOption(level, option));
         this.lastAugmentSelectionFrame = Time.frameCount;
         AugmentSelectionChanged?.Invoke();
         return true;
+    }
+
+
+    // 카드 선택과 리롤에 공통으로 적용할 입력 조건 확인
+    private bool CanUseAugmentOption(int level, int option)
+    {
+        // 현재 선택 레벨과 로컬 플레이어 상태 권한 확인
+        return Object != null && Object.IsValid && Object.HasStateAuthority && Player == Runner.LocalPlayer &&
+            this.lastAugmentSelectionFrame != Time.frameCount && level > 0 && level == GetPendingAugmentLevel() &&
+            option >= 1 && option <= GetAugmentOptionCount(level);
     }
 
 

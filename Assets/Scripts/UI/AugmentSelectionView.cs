@@ -1,9 +1,11 @@
+using System.Collections;
+using TMPro;
 using UnityEngine;
 using UnityEngine.EventSystems;
 using UnityEngine.UI;
 
 /// <summary>
-/// 로컬 플레이어의 증강 선택창 표시와 카드 클릭 전달
+/// 로컬 플레이어의 증강 선택창 표시와 카드 선택 및 리롤 연출
 /// </summary>
 internal sealed class AugmentSelectionView
 {
@@ -17,22 +19,40 @@ internal sealed class AugmentSelectionView
     private const float RowWidth = 819f;
     private const float RowCenterY = 255.5f;
     private const float CardGap = 36f;
+    private const float RerollButtonSize = 32f;
+    private const float RerollButtonGap = 9f;
+    private const float CandidateFontSize = 30f;
     private static readonly Color BackdropColor = new Color32(0, 0, 0, 153);
     private static readonly Color CardColor = new Color32(238, 238, 238, 255);
     private static readonly Color HighlightColor = new Color32(228, 228, 228, 255);
     private static readonly Color PressedColor = new Color32(215, 215, 215, 255);
     private static Sprite roundedCardSprite;
 
+    // 리롤의 회전 구간과 착지 크기
+    private const float FlipDuration = 0.28f;
+    private const float FlipDegrees = 180f;
+    private const float LandingDuration = 0.16f;
+    private const float LandingScale = 1.1f;
+
     // 생성한 표시 요소와 현재 연결된 선택 요청
     private readonly GameObject overlay;
     private readonly RectTransform[] cards;
+    private readonly RectTransform[] rerollButtons;
+    private readonly TextMeshProUGUI[] candidateLabels;
     private PlayerRoomState player;
     private int displayedLevel;
 
+    // 대기실과 연출 코루틴 수명 연결
+    private readonly MonoBehaviour animationHost;
+    private Coroutine rerollAnimation;
+
 
     // 대기실 Canvas에 전체 화면 증강 선택창 구성
-    internal AugmentSelectionView(Transform canvas)
+    internal AugmentSelectionView(Transform canvas, MonoBehaviour animationHost, TMP_FontAsset font)
     {
+        // 버튼에서 요청하는 리롤 연출을 대기실 컴포넌트에서 실행
+        this.animationHost = animationHost;
+
         // 전체 화면 배경에서 기존 UI와 월드로 넘어가는 포인터 입력 차단
         var backdrop = new GameObject("Augment Selection", typeof(Image)).GetComponent<Image>();
         this.overlay = backdrop.gameObject;
@@ -48,10 +68,14 @@ internal sealed class AugmentSelectionView
         row.aspectMode = AspectRatioFitter.AspectMode.FitInParent;
         row.transform.localScale = new Vector3(LayoutScale, LayoutScale, 1f);
         this.cards = new RectTransform[PlayerRoomState.GetAugmentOptionCount(1)];
+        this.rerollButtons = new RectTransform[this.cards.Length];
+        this.candidateLabels = new TextMeshProUGUI[this.cards.Length];
 
         for (int index = 0; index < this.cards.Length; index++)
         {
             this.cards[index] = CreateCard(row.transform, index + 1);
+            this.candidateLabels[index] = CreateCandidateLabel(this.cards[index], font);
+            this.rerollButtons[index] = CreateRerollButton(row.transform, index + 1);
         }
     }
 
@@ -77,6 +101,8 @@ internal sealed class AugmentSelectionView
             this.player.AugmentSelectionChanged += Refresh;
         }
 
+        // 같은 선택 레벨의 새 플레이어로 교체되는 경우에도 카드 갱신
+        this.displayedLevel = -1;
         Refresh();
     }
 
@@ -90,6 +116,13 @@ internal sealed class AugmentSelectionView
         if (level == this.displayedLevel)
         {
             return;
+        }
+
+        // 이전 선택창의 연출 중단 후 새 레벨 표시
+        if (this.rerollAnimation != null)
+        {
+            this.animationHost.StopCoroutine(this.rerollAnimation);
+            this.rerollAnimation = null;
         }
 
         this.displayedLevel = level;
@@ -106,33 +139,57 @@ internal sealed class AugmentSelectionView
             EventSystem.current.SetSelectedGameObject(null);
         }
 
-        LayoutCards(PlayerRoomState.GetAugmentOptionCount(level));
+        LayoutCards(level);
         this.overlay.transform.SetAsLastSibling();
         this.overlay.SetActive(true);
     }
 
 
     // 카드 수에 맞춰 행 넓이 안에서 동일한 비율로 카드 배치
-    private void LayoutCards(int optionCount)
+    private void LayoutCards(int level)
     {
         // 시작 카드 네 장도 참고 이미지와 동일한 세로 비율로 축소
+        int optionCount = PlayerRoomState.GetAugmentOptionCount(level);
+        bool hasReroll = PlayerRoomState.HasAugmentReroll(level);
         float width = (RowWidth - CardGap * (optionCount - 1)) / optionCount;
         float height = width * CardHeight / CardWidth;
         float bottom = (RowCenterY - height * 0.5f) / ReferenceSize.y;
         float top = (RowCenterY + height * 0.5f) / ReferenceSize.y;
+        float rerollHalfWidth = RerollButtonSize * 0.5f / ReferenceSize.x;
+        float rerollTop = bottom - RerollButtonGap / ReferenceSize.y;
+        float rerollBottom = rerollTop - RerollButtonSize / ReferenceSize.y;
 
         for (int index = 0; index < this.cards.Length; index++)
         {
             RectTransform card = this.cards[index];
             bool isVisible = index < optionCount;
+            bool showsCandidate = isVisible && hasReroll;
+            TextMeshProUGUI label = this.candidateLabels[index];
+            RectTransform rerollButton = this.rerollButtons[index];
 
             if (isVisible)
             {
                 float left = RowLeft + index * (width + CardGap);
                 SetAnchors(card, new Vector2(left / ReferenceSize.x, bottom),
                     new Vector2((left + width) / ReferenceSize.x, top));
+                card.localRotation = Quaternion.identity;
+                card.localScale = Vector3.one;
+                label.rectTransform.localScale = Vector3.one;
+
+                // 카드 가운데 바로 아래에 행 비율과 함께 크기가 바뀌는 사각 버튼 배치
+                if (showsCandidate)
+                {
+                    float center = (left + width * 0.5f) / ReferenceSize.x;
+                    SetAnchors(rerollButton, new Vector2(center - rerollHalfWidth, rerollBottom),
+                        new Vector2(center + rerollHalfWidth, rerollTop));
+                    rerollButton.localScale = Vector3.one;
+                    SetCandidateLabel(label, this.player.GetAugmentOption(level, index + 1));
+                }
             }
 
+            // 다시 연결된 화면에서도 소모된 카드의 버튼 숨김
+            label.gameObject.SetActive(showsCandidate);
+            rerollButton.gameObject.SetActive(showsCandidate && !this.player.HasRerolledAugment(level, index + 1));
             card.gameObject.SetActive(isVisible);
         }
     }
@@ -161,14 +218,121 @@ internal sealed class AugmentSelectionView
     }
 
 
+    // 카드에서 현재 후보를 구분하는 텍스트 생성
+    private static TextMeshProUGUI CreateCandidateLabel(RectTransform card, TMP_FontAsset font)
+    {
+        // 카드 클릭은 배경의 버튼에서 처리
+        var label = new GameObject("증강 이름", typeof(TextMeshProUGUI)).GetComponent<TextMeshProUGUI>();
+        label.transform.SetParent(card, false);
+        SetAnchors(label.rectTransform, Vector2.zero, Vector2.one);
+        label.font = font;
+        label.fontSize = CandidateFontSize;
+        label.alignment = TextAlignmentOptions.Center;
+        label.color = Color.black;
+        label.raycastTarget = false;
+        return label;
+    }
+
+
+    // 카드 아래에 리롤 클릭을 받을 Unity 기본 사각 이미지 생성
+    private RectTransform CreateRerollButton(Transform row, int option)
+    {
+        // 카드와 별도 버튼으로 두어 리롤 클릭이 선택으로 처리되는 상황 방지
+        var square = new GameObject($"증강 {option} 리롤", typeof(Image), typeof(Button));
+        square.transform.SetParent(row, false);
+        var image = square.GetComponent<Image>();
+        var button = square.GetComponent<Button>();
+        button.targetGraphic = image;
+        button.navigation = new Navigation { mode = Navigation.Mode.None };
+        button.onClick.AddListener(() => RerollCard(option));
+        return image.rectTransform;
+    }
+
+
     // 현재 카드 클릭을 플레이어의 선택 확정 요청으로 전달
     private void SelectCard(int option)
     {
-        // 씬 종료 또는 플레이어 연결 해제 후 클릭 무시
-        if (this.player != null)
+        // 리롤 결과가 드러나고 착지가 끝난 뒤 증강 선택 허용
+        if (this.player != null && this.rerollAnimation == null)
         {
             this.player.TrySelectAugment(this.displayedLevel, option);
         }
+    }
+
+
+    // 플레이어가 확정한 리롤 결과를 해당 카드의 연출에 전달
+    private void RerollCard(int option)
+    {
+        // 연출 중 중복 요청과 교체할 수 없는 카드 클릭 무시
+        if (this.rerollAnimation != null || this.player == null ||
+            !this.player.TryRerollAugment(this.displayedLevel, option, out int candidate))
+        {
+            return;
+        }
+
+        // 사용한 버튼과 교체 후보를 같은 연출에 전달
+        int index = option - 1;
+        this.rerollAnimation = this.animationHost.StartCoroutine(AnimateReroll(
+            this.cards[index], this.candidateLabels[index], this.rerollButtons[index], candidate));
+    }
+
+
+    // 버튼 소모와 오른쪽에서 왼쪽으로 넘기는 카드의 착지 연출
+    private IEnumerator AnimateReroll(RectTransform card, TextMeshProUGUI label, RectTransform rerollButton, int candidate)
+    {
+        // 오른쪽 모서리가 왼쪽으로 접히도록 카드 왼쪽을 회전 기준으로 유지
+        float halfWidth = card.rect.width * 0.5f;
+        bool showsReplacement = false;
+
+        for (float elapsed = 0f; elapsed < FlipDuration; elapsed += Time.unscaledDeltaTime)
+        {
+            float progress = elapsed / FlipDuration;
+            float angle = progress * FlipDegrees;
+            float widthRatio = Mathf.Abs(Mathf.Cos(angle * Mathf.Deg2Rad));
+            card.localRotation = Quaternion.Euler(0f, angle, 0f);
+            card.anchoredPosition = Vector2.left * (halfWidth * (1f - widthRatio));
+
+            // 카드가 뒤집히는 동안 소모된 버튼을 가운데로 축소
+            float buttonScale = Mathf.SmoothStep(1f, 0f, progress);
+            rerollButton.localScale = new Vector3(buttonScale, buttonScale, 1f);
+
+            // 옆면을 지난 카드에 새 후보를 표시하고 뒤집힌 글자 방향 보정
+            if (!showsReplacement && progress >= 0.5f)
+            {
+                SetCandidateLabel(label, candidate);
+                label.rectTransform.localScale = new Vector3(-1f, 1f, 1f);
+                showsReplacement = true;
+            }
+
+            yield return null;
+        }
+
+        // 소모된 버튼을 숨기고 회전을 마친 앞면의 착지 준비
+        rerollButton.gameObject.SetActive(false);
+        SetCandidateLabel(label, candidate);
+        card.localRotation = Quaternion.identity;
+        card.anchoredPosition = Vector2.zero;
+        label.rectTransform.localScale = Vector3.one;
+
+        for (float elapsed = 0f; elapsed < LandingDuration; elapsed += Time.unscaledDeltaTime)
+        {
+            float remaining = 1f - elapsed / LandingDuration;
+            float scale = Mathf.Lerp(1f, LandingScale, remaining * remaining * remaining);
+            card.localScale = new Vector3(scale, scale, 1f);
+            yield return null;
+        }
+
+        // 기본 크기 복구 후 카드 클릭 재허용
+        card.localScale = Vector3.one;
+        this.rerollAnimation = null;
+    }
+
+
+    // 카드에 번호가 붙은 증강 자리표시자 표시
+    private static void SetCandidateLabel(TextMeshProUGUI label, int candidate)
+    {
+        // 위치 번호와 무관하게 현재 후보 번호 사용
+        label.SetText("증강 {0:0}", candidate);
     }
 
 
