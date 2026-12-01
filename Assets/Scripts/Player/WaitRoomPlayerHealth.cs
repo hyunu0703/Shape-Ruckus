@@ -22,7 +22,7 @@ public sealed class WaitRoomPlayerHealth : NetworkBehaviour
     private Vector2 initialPosition;
     private readonly List<WaitRoomPlayerHealth> respawnSources = new();
 
-    // 플레이어의 무피격 대기와 허수아비의 주기 회복
+    // 무피격 대기와 주기 회복
     private const float RecoveryDelay = 3f;
     private const float RecoveryInterval = 0.5f;
     private const float RecoveryFraction = 0.05f;
@@ -404,11 +404,10 @@ public sealed class WaitRoomPlayerHealth : NetworkBehaviour
             return;
         }
 
-        // 플레이어는 명중마다 무피격 대기 재시작, 허수아비는 진행 중인 회복 주기 유지
-        if (this.regeneratesHealth && (this.movement != null || !RecoveryTimer.IsRunning))
+        // 새 명중 시 무피격 대기 재시작
+        if (this.regeneratesHealth)
         {
-            float delay = this.movement == null ? RecoveryInterval : RecoveryDelay;
-            RecoveryTimer = TickTimer.CreateFromSeconds(Runner, delay);
+            RecoveryTimer = TickTimer.CreateFromSeconds(Runner, RecoveryDelay);
         }
 
         // 체력을 복제하고 확정 피해와 체력 버전을 HUD에 전달
