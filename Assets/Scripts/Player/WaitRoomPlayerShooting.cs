@@ -12,6 +12,7 @@ public sealed class WaitRoomPlayerShooting : NetworkBehaviour
     // 조준 및 발사에 필요한 캐릭터 상태와 총알 외형
     [SerializeField] private WaitRoomPlayerHealth health;
     [SerializeField] private Sprite bulletSprite;
+    private Sprite triangleBulletSprite;
     private PlayerRoomState player;
 
     // 점사 간격과 탄약 회복 규칙
@@ -38,6 +39,7 @@ public sealed class WaitRoomPlayerShooting : NetworkBehaviour
     private const float DefaultBulletSize = 0.20f;
     private const int DefaultBulletDamage = 100;
     private const float BulletLengthToWidth = 1.5f;
+    private const float TriangleAttackDisplayDuration = 0.15f;
 
     // 선택한 직업의 사거리를 조준과 발사에 공통 적용
     private float AttackRange
@@ -90,6 +92,7 @@ public sealed class WaitRoomPlayerShooting : NetworkBehaviour
         public Vector2 Direction;
         public float Speed;
         public float Size;
+        public bool UsesTriangle;
         public float RemainingDistance;
         public int LastTick;
         public Transform Visual;
@@ -367,15 +370,24 @@ public sealed class WaitRoomPlayerShooting : NetworkBehaviour
             this.aimPreviews.Add(CreateAimPreview());
         }
 
-        // 각 탄환 시작점부터 최대 사거리까지 같은 두께로 경로 표시
+        // 직업별 탄환 모양을 시작점부터 최대 사거리까지 늘려 표시
         for (int index = 0; index < directionCount; index++)
         {
             Vector2 shotDirection = GetShotDirection(direction, directionCount, index, augment.BulletSpreadAngle);
             SpriteRenderer preview = this.aimPreviews[index];
-            float angle = Mathf.Atan2(shotDirection.y, shotDirection.x) * Mathf.Rad2Deg;
-            preview.transform.SetPositionAndRotation(transform.position + (Vector3)(shotDirection * (range * 0.5f)),
-                Quaternion.Euler(0f, 0f, angle));
-            preview.transform.localScale = new Vector3(range, size, 1f);
+            if (augment.UsesTriangleBullet)
+            {
+                SetTriangleDisplay(preview, transform.position, shotDirection, range, size);
+            }
+            else
+            {
+                preview.sprite = this.aimSprite;
+                float angle = Mathf.Atan2(shotDirection.y, shotDirection.x) * Mathf.Rad2Deg;
+                preview.transform.SetPositionAndRotation(transform.position + (Vector3)(shotDirection * (range * 0.5f)),
+                    Quaternion.Euler(0f, 0f, angle));
+                preview.transform.localScale = new Vector3(range, size, 1f);
+            }
+
             preview.enabled = true;
         }
     }
@@ -441,8 +453,34 @@ public sealed class WaitRoomPlayerShooting : NetworkBehaviour
             float speed = augment.BulletSpeed > 0f ? augment.BulletSpeed : DefaultBulletSpeed;
             int index = augment.BulletCount - this.remainingBurstBullets - 1;
             Vector2 direction = GetShotDirection(this.burstDirection, augment.BulletCount, index, augment.BulletSpreadAngle);
-            RPC_Fire(++this.shotId, Runner.Tick.Raw, damage, AttackRange, speed, ResolveBulletSize(augment),
-                transform.position, direction);
+            int id = ++this.shotId;
+            Vector3 origin = transform.position;
+            float range = AttackRange;
+            float size = ResolveBulletSize(augment);
+
+            if (augment.UsesTriangleBullet)
+            {
+                // 표시를 요청한 프레임에 한 번만 삼각형 범위 판정
+                RPC_ShowTriangleAttack(origin, direction, range, size);
+                this.targets.Clear();
+                this.experienceBoxes.Clear();
+                Runner.GetAllBehaviours(this.targets);
+                Runner.GetAllBehaviours(this.experienceBoxes);
+                TryApplyHit(new Bullet
+                {
+                    Id = id,
+                    Damage = damage,
+                    Position = origin,
+                    Direction = direction,
+                    Size = size,
+                    UsesTriangle = true,
+                    RemainingDistance = range
+                }, range);
+            }
+            else
+            {
+                RPC_Fire(id, Runner.Tick.Raw, damage, range, speed, size, origin, direction);
+            }
         }
     }
 
@@ -485,13 +523,14 @@ public sealed class WaitRoomPlayerShooting : NetworkBehaviour
         // 발사자 아래에 표시 수명을 묶되 월드 좌표로 궤적 갱신
         var visual = new GameObject("Bullet");
         visual.transform.SetParent(transform, false);
-        // 세로 캡슐의 긴 축을 발사 방향에 맞추고 표시와 판정에 같은 크기 적용
+        // 캡슐의 긴 축을 발사 방향으로 회전
         float angle = Mathf.Atan2(direction.y, direction.x) * Mathf.Rad2Deg - 90f;
         visual.transform.SetPositionAndRotation(origin, Quaternion.Euler(0f, 0f, angle));
-        Vector3 spriteSize = this.bulletSprite.bounds.size;
+        Sprite shotSprite = this.bulletSprite;
+        Vector3 spriteSize = shotSprite.bounds.size;
         visual.transform.localScale = new Vector3(size / spriteSize.x, size * BulletLengthToWidth / spriteSize.y, 1f);
         var sprite = visual.AddComponent<SpriteRenderer>();
-        sprite.sprite = this.bulletSprite;
+        sprite.sprite = shotSprite;
         sprite.color = new Color(1f, 0.78f, 0.27f);
         sprite.sortingOrder = 1;
 
@@ -511,7 +550,58 @@ public sealed class WaitRoomPlayerShooting : NetworkBehaviour
     }
 
 
-    // 모든 총알의 표시를 이동하고 발사 화면에서만 캡슐 명중 검사
+    // 공격 위치의 삼각형을 각 화면에 잠깐 표시
+    [Rpc(RpcSources.StateAuthority, RpcTargets.All, TickAligned = false)]
+    private void RPC_ShowTriangleAttack(Vector3 origin, Vector2 direction, float range, float size)
+    {
+        // 대기실을 떠난 뒤 수신한 공격 표시 제외
+        if (!enabled || !this.health.IsInWaitRoom)
+        {
+            return;
+        }
+
+        // 플레이어가 이동해도 공격이 발생한 월드 좌표에 표시 유지
+        var visual = new GameObject("Triangle Attack");
+        var renderer = visual.AddComponent<SpriteRenderer>();
+        renderer.color = new Color(1f, 0.78f, 0.27f);
+        renderer.sortingOrder = 1;
+        SetTriangleDisplay(renderer, origin, direction, range, size);
+        Destroy(visual, TriangleAttackDisplayDuration);
+    }
+
+
+    // 조준 미리보기와 공격 표시의 삼각형 배치 공유
+    private void SetTriangleDisplay(SpriteRenderer renderer, Vector3 origin, Vector2 direction, float range, float size)
+    {
+        // 발사점에 꼭짓점을 두고 최대 사거리에 넓은 변 배치
+        renderer.sprite = GetTriangleBulletSprite();
+        Vector3 spriteSize = renderer.sprite.bounds.size;
+        float angle = Mathf.Atan2(direction.y, direction.x) * Mathf.Rad2Deg + 90f;
+        renderer.transform.SetPositionAndRotation(origin + (Vector3)(direction * (range * 0.5f)),
+            Quaternion.Euler(0f, 0f, angle));
+        renderer.transform.localScale = new Vector3(size / spriteSize.x, range / spriteSize.y, 1f);
+    }
+
+
+    // 위쪽 꼭짓점이 뾰족한 탄환 스프라이트 재사용
+    private Sprite GetTriangleBulletSprite()
+    {
+        // 첫 삼각형 표시 시 흰색 텍스처의 표시 영역을 삼각형으로 제한
+        if (this.triangleBulletSprite == null)
+        {
+            Texture2D texture = Texture2D.whiteTexture;
+            this.triangleBulletSprite = Sprite.Create(texture, new Rect(0f, 0f, texture.width, texture.height),
+                new Vector2(0.5f, 0.5f));
+            this.triangleBulletSprite.OverrideGeometry(
+                new[] { new Vector2(0f, 0f), new Vector2(texture.width * 0.5f, texture.height), new Vector2(texture.width, 0f) },
+                new ushort[] { 0, 1, 2 });
+        }
+
+        return this.triangleBulletSprite;
+    }
+
+
+    // 모든 총알의 표시를 이동하고 발사 화면에서만 탄환 모양에 따른 명중 검사
     private void AdvanceBullets(bool isShooter)
     {
         // 진행 중인 로컬 총알이 있을 때만 같은 Runner의 후보 조회
@@ -548,25 +638,9 @@ public sealed class WaitRoomPlayerShooting : NetworkBehaviour
             float step = Mathf.Min(bullet.Speed * Runner.DeltaTime * elapsedTicks, bullet.RemainingDistance);
 
             // 가장 먼저 닿은 대상에만 피해를 주고 기존 캐릭터 피격 연출 유지
-            if (isShooter)
+            if (isShooter && TryApplyHit(bullet, step))
             {
-                bool hitCharacter = TryFindHit(bullet, step, out WaitRoomPlayerHealth target, out float hitDistance);
-
-                if (TryFindBoxHit(bullet, hitDistance, out ExperienceBox box))
-                {
-                    RPC_Hit(bullet.Id, box.Id, 0, bullet.Damage, Vector2.zero, bullet.Direction);
-                    continue;
-                }
-
-                if (hitCharacter)
-                {
-                    Vector2 hitPoint = bullet.Position + bullet.Direction * hitDistance;
-                    Vector2 hitOffset = hitPoint - (Vector2)target.transform.position;
-                    // 같은 탄환 피해를 미리 표기하고 대상의 상태 버전과 함께 명중 요청
-                    target.PreviewDamage(bullet.Id, bullet.Damage);
-                    RPC_Hit(bullet.Id, target.Id, target.DamageWindow, bullet.Damage, hitOffset, bullet.Direction);
-                    continue;
-                }
+                continue;
             }
 
             // 다음 프레임 판정 시작점과 표시 좌표 갱신
@@ -585,10 +659,36 @@ public sealed class WaitRoomPlayerShooting : NetworkBehaviour
     }
 
 
-    // 이동 구간에서 외형에 먼저 닿은 다른 캐릭터 검색
+    // 유효 범위에 있는 가장 가까운 대상 하나에 피해 전달
+    private bool TryApplyHit(Bullet bullet, float maxDistance)
+    {
+        // 기존과 같은 거리 기준으로 캐릭터와 경험치 상자 비교
+        bool hitCharacter = TryFindHit(bullet, maxDistance, out WaitRoomPlayerHealth target, out float hitDistance);
+
+        if (TryFindBoxHit(bullet, hitDistance, out ExperienceBox box))
+        {
+            RPC_Hit(bullet.Id, box.Id, 0, bullet.Damage, Vector2.zero, bullet.Direction);
+            return true;
+        }
+
+        if (!hitCharacter)
+        {
+            return false;
+        }
+
+        // 기존 피해 표시와 대상의 상태 버전을 사용한 명중 요청
+        Vector2 hitPoint = bullet.Position + bullet.Direction * hitDistance;
+        Vector2 hitOffset = hitPoint - (Vector2)target.transform.position;
+        target.PreviewDamage(bullet.Id, bullet.Damage);
+        RPC_Hit(bullet.Id, target.Id, target.DamageWindow, bullet.Damage, hitOffset, bullet.Direction);
+        return true;
+    }
+
+
+    // 공격 범위와 겹치는 가장 가까운 다른 캐릭터 검색
     private bool TryFindHit(Bullet bullet, float step, out WaitRoomPlayerHealth target, out float closestDistance)
     {
-        // 캐릭터 사이에서 가장 짧은 캡슐 접촉 거리 선택
+        // 캐릭터 사이에서 가장 짧은 접촉 거리 선택
         target = null;
         closestDistance = step;
 
@@ -599,7 +699,7 @@ public sealed class WaitRoomPlayerShooting : NetworkBehaviour
                 continue;
             }
 
-            if (TryGetCapsuleHitDistance(bullet, bounds, closestDistance, out float distance))
+            if (TryGetHitDistance(bullet, bounds, closestDistance, out float distance))
             {
                 closestDistance = distance;
                 target = candidate;
@@ -610,7 +710,7 @@ public sealed class WaitRoomPlayerShooting : NetworkBehaviour
     }
 
 
-    // 이동 구간에서 가장 먼저 닿은 경험치 박스 검색
+    // 공격 범위와 겹치는 가장 가까운 경험치 박스 검색
     private bool TryFindBoxHit(Bullet bullet, float step, out ExperienceBox target)
     {
         // 캐릭터와 같은 접촉 거리 기준으로 박스 비교
@@ -624,7 +724,7 @@ public sealed class WaitRoomPlayerShooting : NetworkBehaviour
                 continue;
             }
 
-            if (TryGetCapsuleHitDistance(bullet, bounds, closestDistance, out float distance))
+            if (TryGetHitDistance(bullet, bounds, closestDistance, out float distance))
             {
                 closestDistance = distance;
                 target = candidate;
@@ -632,6 +732,59 @@ public sealed class WaitRoomPlayerShooting : NetworkBehaviour
         }
 
         return target != null;
+    }
+
+
+    // 탄환 모양에 따라 첫 접촉 거리 계산
+    private static bool TryGetHitDistance(Bullet bullet, Bounds bounds, float step, out float distance)
+    {
+        // 즉시 삼각형 범위와 캡슐탄 이동 구간의 검사 분기
+        return bullet.UsesTriangle
+            ? TryGetTriangleHitDistance(bullet, bounds, step, out distance)
+            : TryGetCapsuleHitDistance(bullet, bounds, step, out distance);
+    }
+
+
+    // 나타난 삼각형과 대상 사각형의 겹침 검사
+    private static bool TryGetTriangleHitDistance(Bullet bullet, Bounds bounds, float maxDistance, out float distance)
+    {
+        // 꼭짓점을 발사점에 두고 사거리 끝의 넓은 변 구성
+        Vector2 forward = bullet.Direction;
+        Vector2 side = new Vector2(-forward.y, forward.x);
+        Vector2 front = forward * bullet.RemainingDistance;
+        Vector2 halfWidth = side * (bullet.Size * 0.5f);
+        Vector2 left = front + halfWidth;
+        Vector2 right = front - halfWidth;
+        Vector2 center = (Vector2)bounds.center - bullet.Position;
+        Vector2 extents = bounds.extents;
+        Vector2 flankNormal = side * (2f * bullet.RemainingDistance / bullet.Size);
+
+        // 발사 방향의 대상 앞면 거리로 같은 범위 안의 대상 비교
+        float targetNear = Vector2.Dot(forward, center) -
+            (Mathf.Abs(forward.x) * extents.x + Mathf.Abs(forward.y) * extents.y);
+        distance = Mathf.Max(0f, targetNear);
+
+        // 사각형의 두 축과 삼각형 세 변의 법선 모두에서 투영 구간 확인
+        return distance <= maxDistance &&
+            OverlapsTriangleOnAxis(Vector2.right, left, right, center, extents) &&
+            OverlapsTriangleOnAxis(Vector2.up, left, right, center, extents) &&
+            OverlapsTriangleOnAxis(forward, left, right, center, extents) &&
+            OverlapsTriangleOnAxis(forward - flankNormal, left, right, center, extents) &&
+            OverlapsTriangleOnAxis(forward + flankNormal, left, right, center, extents);
+    }
+
+
+    // 한 축에서 삼각형과 대상 사각형의 투영 범위 비교
+    private static bool OverlapsTriangleOnAxis(Vector2 axis, Vector2 left, Vector2 right, Vector2 center, Vector2 extents)
+    {
+        // 발사점은 원점이므로 꼭짓점의 투영값을 0으로 포함
+        float leftProjection = Vector2.Dot(axis, left);
+        float rightProjection = Vector2.Dot(axis, right);
+        float triangleMin = Mathf.Min(0f, Mathf.Min(leftProjection, rightProjection));
+        float triangleMax = Mathf.Max(0f, Mathf.Max(leftProjection, rightProjection));
+        float targetCenter = Vector2.Dot(axis, center);
+        float targetHalfWidth = Mathf.Abs(axis.x) * extents.x + Mathf.Abs(axis.y) * extents.y;
+        return triangleMin <= targetCenter + targetHalfWidth && triangleMax >= targetCenter - targetHalfWidth;
     }
 
 
@@ -767,10 +920,11 @@ public sealed class WaitRoomPlayerShooting : NetworkBehaviour
     }
 
 
-    // 플레이어 제거 시 런타임 미리보기 스프라이트 반환
+    // 플레이어 제거 시 런타임 스프라이트 반환
     private void OnDestroy()
     {
         // 자식 표시 객체와 별개인 스프라이트 리소스 정리
         Destroy(this.aimSprite);
+        Destroy(this.triangleBulletSprite);
     }
 }

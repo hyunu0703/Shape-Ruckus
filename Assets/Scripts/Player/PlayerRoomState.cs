@@ -36,8 +36,8 @@ public sealed class PlayerRoomState : NetworkBehaviour
     private const int AugmentSlotCount = 6;
     private static readonly StartingAugment[] StartingAugments =
     {
-        new StartingAugment("근거리1", 4000, 500, 3f, 2, 10f, bulletSize: 1f,
-            healthGrowthPercent: 6, attackGrowthPercent: 4),
+        new StartingAugment("근거리1", 4000, 1500, 3f, 1, 10f, bulletSize: 1f,
+            healthGrowthPercent: 6, attackGrowthPercent: 4, usesTriangleBullet: true),
         new StartingAugment("근거리2", 3200, 400, 4f, 3, 12f, bulletSize: 0.5f,
             healthGrowthPercent: 5, attackGrowthPercent: 5, bulletSpreadAngle: 15f),
         new StartingAugment("원거리1", 2200, 100, 7f, 5, 14f, bulletSize: 0.35f,
@@ -86,6 +86,7 @@ public sealed class PlayerRoomState : NetworkBehaviour
         internal readonly float BulletSpeed;
         internal readonly float BulletSize;
         internal readonly float BulletSpreadAngle;
+        internal readonly bool UsesTriangleBullet;
         internal readonly float CameraSizeOverride;
 
         // 일반 레벨에서 적용할 직업별 능력치 증가율
@@ -96,7 +97,7 @@ public sealed class PlayerRoomState : NetworkBehaviour
         // 직업 정의 구성
         internal StartingAugment(string name, int health, int damage, float range, int bulletCount, float bulletSpeed,
             float bulletSize, int healthGrowthPercent, int attackGrowthPercent, float cameraSizeOverride = 0f,
-            float bulletSpreadAngle = 0f)
+            float bulletSpreadAngle = 0f, bool usesTriangleBullet = false)
         {
             // 카드 순서에 대응하는 기본 값 보관
             Name = name;
@@ -107,6 +108,7 @@ public sealed class PlayerRoomState : NetworkBehaviour
             BulletSpeed = bulletSpeed;
             BulletSize = bulletSize;
             BulletSpreadAngle = bulletSpreadAngle;
+            UsesTriangleBullet = usesTriangleBullet;
             CameraSizeOverride = cameraSizeOverride;
 
             // 보너스 레벨 계산의 기준이 되는 증가율 보관
