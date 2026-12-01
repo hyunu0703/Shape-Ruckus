@@ -17,8 +17,8 @@ public sealed class PlayerRoomState : NetworkBehaviour
     [Networked, OnChangedRender(nameof(OnReadyChanged))]
     public NetworkBool IsReady { get; private set; }
 
-    // 1레벨 시작과 첫 레벨업 기준 및 3레벨부터의 기존 누적 경험치 기준
-    private static readonly int[] LevelThresholds = { 0, 1, 3, 5, 7, 9, 11, 14, 17, 20, 24, 28, 33, 38, 44 };
+    // 1~18레벨 도달에 필요한 누적 경험치 기준
+    private static readonly int[] LevelThresholds = { 0, 1, 3, 5, 7, 9, 11, 14, 17, 20, 24, 28, 33, 38, 44, 50, 57, 64 };
     [Networked]
     public int Experience { get; private set; }
 
@@ -33,7 +33,7 @@ public sealed class PlayerRoomState : NetworkBehaviour
     private TickTimer LevelUpTimer { get; set; }
 
     // 기준 레벨별 확정 후보와 현재 선택창의 로컬 후보
-    private const int AugmentSlotCount = 6;
+    private const int AugmentSlotCount = 7;
     private static readonly StartingAugment[] StartingAugments =
     {
         new StartingAugment("근거리1", 4000, 1500, 3f, 1, 10f, bulletSize: 1f,
@@ -47,7 +47,7 @@ public sealed class PlayerRoomState : NetworkBehaviour
             cameraSizeOverride: 10f)
     };
     private const int LaterAugmentOptionCount = 3;
-    private static readonly int[] AugmentLevels = new int[AugmentSlotCount] { 1, 3, 6, 9, 12, 15 };
+    private static readonly int[] AugmentLevels = new int[AugmentSlotCount] { 1, 3, 6, 9, 12, 15, 18 };
     [Networked, Capacity(AugmentSlotCount)]
     private NetworkArray<int> SelectedAugments => default;
     private readonly int[] rerollOptions = new int[LaterAugmentOptionCount];
