@@ -2,19 +2,34 @@ using Fusion;
 using UnityEngine;
 
 /// <summary>
-/// WaitRoom 카메라를 현재 클라이언트의 캐릭터에 연결
+/// 로컬 캐릭터를 추적하고 선택한 직업에 맞춰 대기실 카메라 시야 적용
 /// </summary>
+[RequireComponent(typeof(Camera))]
 public sealed class WaitRoomCameraFollow : MonoBehaviour
 {
     // 로컬 플레이어 추적 참조
     private SharedSession session;
     private NetworkObject target;
+    private PlayerRoomState player;
+
+    // 직업을 선택하기 전의 기본 시야
+    private const float DefaultCameraSize = 8f;
+    private Camera roomCamera;
 
 
-    // WaitRoom 입장에 사용한 세션 캐시
+    // 카메라와 대기실 세션 참조 확보
     private void Start()
     {
-        // 대기실을 직접 열면 세션 없이 배치된 카메라 유지
+        // 카메라 참조 누락 시 추적 중단
+        if (!TryGetComponent(out this.roomCamera))
+        {
+            Debug.LogError("대기실 추적에 필요한 Camera 컴포넌트 누락", this);
+            enabled = false;
+            return;
+        }
+
+        // 직업 선택 전과 씬 직접 실행 시 기본 시야 사용
+        this.roomCamera.orthographicSize = DefaultCameraSize;
         this.session = SharedSession.Instance;
     }
 
@@ -29,8 +44,21 @@ public sealed class WaitRoomCameraFollow : MonoBehaviour
 
             if (runner == null || !runner.IsRunning || !runner.TryGetPlayerObject(runner.LocalPlayer, out this.target))
             {
+                this.roomCamera.orthographicSize = DefaultCameraSize;
                 return;
             }
+
+            // 새 로컬 캐릭터의 직업 선택 상태 참조 확보
+            this.target.TryGetComponent(out this.player);
+        }
+
+        // 로컬 플레이어가 확정한 직업의 카메라 크기 반영
+        float overrideSize = this.player != null ? this.player.SelectedStartingAugment.CameraSizeOverride : 0f;
+        float cameraSize = overrideSize > 0f ? overrideSize : DefaultCameraSize;
+
+        if (this.roomCamera.orthographicSize != cameraSize)
+        {
+            this.roomCamera.orthographicSize = cameraSize;
         }
 
         // 같은 프레임에 보간된 캐릭터 좌표로 카메라 XY를 맞추고 깊이 유지

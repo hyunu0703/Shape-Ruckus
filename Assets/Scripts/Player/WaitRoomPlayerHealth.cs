@@ -295,6 +295,28 @@ public sealed class WaitRoomPlayerHealth : NetworkBehaviour
     }
 
 
+    // 시작 증강의 최대 체력 적용
+    internal void SetMaxHealth(int newMaxHealth)
+    {
+        // 유효한 체력 변경을 상태 권한에서만 확정
+        if (newMaxHealth <= 0 || Object == null || !Object.IsValid || !Object.HasStateAuthority)
+        {
+            return;
+        }
+
+        // 기존 피해량을 유지하고 사망 중에는 부활 시 새 최대 체력 사용
+        int missingHealth = MaxHealth - CurrentHealth;
+        MaxHealth = newMaxHealth;
+
+        if (State != LifeState.Dead)
+        {
+            CurrentHealth = Mathf.Max(1, MaxHealth - missingHealth);
+        }
+
+        HealthRevision++;
+    }
+
+
     // 외형 기준의 현재 피격 범위 조회
     public bool TryGetHitBounds(out Bounds bounds)
     {

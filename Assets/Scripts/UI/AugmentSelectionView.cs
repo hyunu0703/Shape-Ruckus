@@ -174,7 +174,7 @@ internal sealed class AugmentSelectionView
         {
             RectTransform card = this.cards[index];
             bool isVisible = index < optionCount;
-            bool showsCandidate = isVisible && hasReroll;
+            bool showsReroll = isVisible && hasReroll;
             TextMeshProUGUI label = this.candidateLabels[index];
             RectTransform rerollButton = this.rerollButtons[index];
 
@@ -188,7 +188,7 @@ internal sealed class AugmentSelectionView
                 label.rectTransform.localScale = Vector3.one;
 
                 // 카드 가운데 바로 아래에 행 비율과 함께 크기가 바뀌는 사각 버튼 배치
-                if (showsCandidate)
+                if (showsReroll)
                 {
                     float center = (left + width * 0.5f) / ReferenceSize.x;
                     SetAnchors(rerollButton, new Vector2(center - rerollHalfWidth, rerollBottom),
@@ -196,11 +196,16 @@ internal sealed class AugmentSelectionView
                     rerollButton.localScale = Vector3.one;
                     SetCandidateLabel(label, this.player.GetAugmentOption(level, index + 1));
                 }
+                else
+                {
+                    // 실제 전투에 적용되는 시작 직업 이름 표시
+                    label.SetText(PlayerRoomState.GetStartingAugment(index + 1).Name);
+                }
             }
 
             // 다시 연결된 화면에서도 소모된 카드의 버튼 숨김
-            label.gameObject.SetActive(showsCandidate);
-            rerollButton.gameObject.SetActive(showsCandidate && !this.player.HasRerolledAugment(level, index + 1));
+            label.gameObject.SetActive(isVisible);
+            rerollButton.gameObject.SetActive(showsReroll && !this.player.HasRerolledAugment(level, index + 1));
             card.gameObject.SetActive(isVisible);
         }
     }

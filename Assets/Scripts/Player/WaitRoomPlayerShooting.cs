@@ -16,7 +16,7 @@ public sealed class WaitRoomPlayerShooting : NetworkBehaviour
 
     // 점사 간격과 탄약 회복 규칙
     public const int MaxAmmo = 3;
-    private const int BulletsPerBurst = 5;
+    private const int DefaultBulletsPerBurst = 5;
     private const double BurstInterval = 0.5;
     private const double BulletInterval = 0.1;
     private const double ReloadInterval = 2.0;
@@ -33,10 +33,20 @@ public sealed class WaitRoomPlayerShooting : NetworkBehaviour
         Object.StateAuthority == Runner.LocalPlayer;
 
     // 총알 이동 및 피해 규칙
-    private const float BulletSpeed = 14f;
-    private const float BulletRange = 7f;
+    private const float DefaultBulletSpeed = 14f;
+    private const float DefaultBulletRange = 7f;
     private const float BulletSize = 0.16f;
-    private const int BaseBulletDamage = 100;
+    private const int DefaultBulletDamage = 100;
+
+    // 선택한 직업의 사거리를 조준과 발사에 공통 적용
+    private float AttackRange
+    {
+        get
+        {
+            float range = this.player.SelectedStartingAugment.Range;
+            return range > 0f ? range : DefaultBulletRange;
+        }
+    }
 
     // 클릭 시 고정한 조준 방향과 예약된 점사
     private Vector2 burstDirection;
@@ -77,6 +87,7 @@ public sealed class WaitRoomPlayerShooting : NetworkBehaviour
         public int Damage;
         public Vector2 Position;
         public Vector2 Direction;
+        public float Speed;
         public float RemainingDistance;
         public int LastTick;
         public Transform Visual;
@@ -184,7 +195,8 @@ public sealed class WaitRoomPlayerShooting : NetworkBehaviour
         Runner.GetAllBehaviours(this.experienceBoxes);
         Vector2 origin = transform.position;
         Vector2 closestOffset = Vector2.zero;
-        float closestDistanceSquared = BulletRange * BulletRange;
+        float range = AttackRange;
+        float closestDistanceSquared = range * range;
 
         foreach (WaitRoomPlayerHealth candidate in this.targets)
         {
@@ -321,7 +333,8 @@ public sealed class WaitRoomPlayerShooting : NetworkBehaviour
         AmmoCount--;
         this.nextBurstTime = now + BurstInterval;
         this.burstDirection = direction;
-        this.remainingBurstBullets = BulletsPerBurst;
+        int bulletCount = this.player.SelectedStartingAugment.BulletCount;
+        this.remainingBurstBullets = bulletCount > 0 ? bulletCount : DefaultBulletsPerBurst;
         this.nextBulletTime = now;
         AdvanceBurst(now);
     }
@@ -357,9 +370,10 @@ public sealed class WaitRoomPlayerShooting : NetworkBehaviour
         // 총알 시작점부터 최대 사거리까지 얇은 사각형 배치
         Transform visualTransform = this.aimPreview.transform;
         float angle = Mathf.Atan2(direction.y, direction.x) * Mathf.Rad2Deg;
-        visualTransform.SetPositionAndRotation(transform.position + (Vector3)(direction * (BulletRange * 0.5f)),
+        float range = AttackRange;
+        visualTransform.SetPositionAndRotation(transform.position + (Vector3)(direction * (range * 0.5f)),
             Quaternion.Euler(0f, 0f, angle));
-        visualTransform.localScale = new Vector3(BulletRange, BulletSize, 1f);
+        visualTransform.localScale = new Vector3(range, BulletSize, 1f);
         this.aimPreview.enabled = true;
     }
 
@@ -374,9 +388,12 @@ public sealed class WaitRoomPlayerShooting : NetworkBehaviour
             this.remainingBurstBullets--;
             this.nextBulletTime += BulletInterval;
 
-            // 발사 시점의 공격력을 각 탄환에 고정
-            int damage = this.player.GetAttackDamage(BaseBulletDamage);
-            RPC_Fire(++this.shotId, Runner.Tick.Raw, damage, transform.position, this.burstDirection);
+            // 직업의 타격당 피해와 사거리 및 속도를 발사 이벤트에 고정
+            var augment = this.player.SelectedStartingAugment;
+            int baseDamage = augment.Damage;
+            int damage = this.player.GetAttackDamage(baseDamage > 0 ? baseDamage : DefaultBulletDamage);
+            float speed = augment.BulletSpeed > 0f ? augment.BulletSpeed : DefaultBulletSpeed;
+            RPC_Fire(++this.shotId, Runner.Tick.Raw, damage, AttackRange, speed, transform.position, this.burstDirection);
         }
     }
 
@@ -407,7 +424,7 @@ public sealed class WaitRoomPlayerShooting : NetworkBehaviour
 
     // 발사자가 계산한 궤적을 각 화면에 생성
     [Rpc(RpcSources.StateAuthority, RpcTargets.All, TickAligned = false)]
-    private void RPC_Fire(int id, int fireTick, int damage, Vector3 origin, Vector2 direction)
+    private void RPC_Fire(int id, int fireTick, int damage, float range, float speed, Vector3 origin, Vector2 direction)
     {
         // 씬 이동 후 도착한 발사 이벤트 제외
         if (!enabled || !this.health.IsInWaitRoom)
@@ -431,7 +448,8 @@ public sealed class WaitRoomPlayerShooting : NetworkBehaviour
             Damage = damage,
             Position = origin,
             Direction = direction,
-            RemainingDistance = BulletRange,
+            Speed = speed,
+            RemainingDistance = range,
             LastTick = fireTick,
             Visual = visual.transform
         });
@@ -472,7 +490,7 @@ public sealed class WaitRoomPlayerShooting : NetworkBehaviour
 
             // 수신이 늦은 원격 탄환과 낮은 프레임에서 경과한 경로 반영
             bullet.LastTick = currentTick;
-            float step = Mathf.Min(BulletSpeed * Runner.DeltaTime * elapsedTicks, bullet.RemainingDistance);
+            float step = Mathf.Min(bullet.Speed * Runner.DeltaTime * elapsedTicks, bullet.RemainingDistance);
 
             // 가장 먼저 닿은 대상에만 피해를 주고 기존 캐릭터 피격 연출 유지
             if (isShooter)

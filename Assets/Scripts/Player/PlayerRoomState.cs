@@ -34,7 +34,13 @@ public sealed class PlayerRoomState : NetworkBehaviour
 
     // 기준 레벨별 확정 후보와 현재 선택창의 로컬 후보
     private const int AugmentSlotCount = 6;
-    private const int StartingAugmentOptionCount = 4;
+    private static readonly StartingAugment[] StartingAugments =
+    {
+        new StartingAugment("근거리1", 4000, 500, 3f, 2, 16f),
+        new StartingAugment("근거리2", 3200, 250, 4f, 3, 24f),
+        new StartingAugment("원거리1", 2200, 100, 7f, 5, 14f),
+        new StartingAugment("원거리2", 1800, 800, 10f, 1, 22f, 10f)
+    };
     private const int LaterAugmentOptionCount = 3;
     private const int LaterAugmentCandidateCount = 6;
     private static readonly int[] AugmentLevels = new int[AugmentSlotCount] { 1, 3, 6, 9, 12, 15 };
@@ -46,6 +52,7 @@ public sealed class PlayerRoomState : NetworkBehaviour
 
     internal bool BlocksCombatInput => this.lastAugmentSelectionFrame == Time.frameCount || GetPendingAugmentLevel() != 0;
     internal event System.Action AugmentSelectionChanged;
+    internal StartingAugment SelectedStartingAugment => GetStartingAugment(SelectedAugments[0]);
 
     // 도달한 레벨에 따른 최대 체력 및 공격력 상승률
     private const int BonusLevelInterval = 3;
@@ -59,6 +66,45 @@ public sealed class PlayerRoomState : NetworkBehaviour
     // 로컬 데이터 등록과 해제에 사용하는 참조
     private SharedSession session;
     private PlayerRef registeredPlayer;
+
+
+    /// <summary>
+    /// 카드 이름과 직업별 기본 전투 값
+    /// </summary>
+    internal readonly struct StartingAugment
+    {
+        // 화면과 전투에서 공유하는 직업 정의
+        internal readonly string Name;
+        internal readonly int Health;
+        internal readonly int Damage;
+        internal readonly float Range;
+        internal readonly int BulletCount;
+        internal readonly float BulletSpeed;
+        internal readonly float CameraSizeOverride;
+
+
+        // 직업 정의 구성
+        internal StartingAugment(string name, int health, int damage, float range, int bulletCount, float bulletSpeed,
+            float cameraSizeOverride = 0f)
+        {
+            // 카드 순서에 대응하는 기본 값 보관
+            Name = name;
+            Health = health;
+            Damage = damage;
+            Range = range;
+            BulletCount = bulletCount;
+            BulletSpeed = bulletSpeed;
+            CameraSizeOverride = cameraSizeOverride;
+        }
+    }
+
+
+    // 카드 번호와 동기화된 선택 번호에 공통 적용할 정의 조회
+    internal static StartingAugment GetStartingAugment(int option)
+    {
+        // 미선택 값과 범위를 벗어난 번호는 빈 정의로 처리
+        return option >= 1 && option <= StartingAugments.Length ? StartingAugments[option - 1] : default;
+    }
 
 
     // 로컬 스폰 이전의 초기 네트워크 데이터 설정
@@ -152,7 +198,7 @@ public sealed class PlayerRoomState : NetworkBehaviour
     internal static int GetAugmentOptionCount(int level)
     {
         // 시작 단계는 네 칸, 이후 단계는 세 칸 표시
-        return level == AugmentLevels[0] ? StartingAugmentOptionCount : LaterAugmentOptionCount;
+        return level == AugmentLevels[0] ? StartingAugments.Length : LaterAugmentOptionCount;
     }
 
 
@@ -235,9 +281,31 @@ public sealed class PlayerRoomState : NetworkBehaviour
             return false;
         }
 
+        // 시작 직업의 기본 체력에 이미 확정된 레벨 성장 적용
+        int candidate = GetAugmentOption(level, option);
+
+        if (level == AugmentLevels[0])
+        {
+            if (this.health == null)
+            {
+                Debug.LogError("시작 증강 적용에 필요한 체력 컴포넌트 누락", this);
+                return false;
+            }
+
+            int maxHealth = GetStartingAugment(candidate).Health;
+
+            for (int reachedLevel = 2; reachedLevel <= ConfirmedLevelIndex + 1; reachedLevel++)
+            {
+                int growthPercent = reachedLevel % BonusLevelInterval == 0 ? BonusHealthGrowthPercent : HealthGrowthPercent;
+                maxHealth += CalculateStatGrowth(maxHealth, growthPercent);
+            }
+
+            this.health.SetMaxHealth(maxHealth);
+        }
+
         // 카드 위치의 최신 후보 번호를 동기화하고 같은 프레임의 추가 입력 차단
         var selectedAugments = SelectedAugments;
-        selectedAugments.Set(System.Array.IndexOf(AugmentLevels, level), GetAugmentOption(level, option));
+        selectedAugments.Set(System.Array.IndexOf(AugmentLevels, level), candidate);
         this.lastAugmentSelectionFrame = Time.frameCount;
         AugmentSelectionChanged?.Invoke();
         return true;
