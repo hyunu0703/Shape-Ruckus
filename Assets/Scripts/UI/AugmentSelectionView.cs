@@ -449,7 +449,7 @@ internal sealed class AugmentSelectionView
             isGold ? GoldAugmentCatalog.Get(candidate) : SilverAugmentCatalog.Get(candidate);
         string grade = isDiamond ? "<color=#006B9E>다이아</color>" :
             isGold ? "<color=#956500>골드</color>" : "<color=#666666>실버</color>";
-        label.SetText($"<size=60%>{grade}</size>\n\n{definition.Name}\n\n<size=60%>{definition.Description}</size>");
+        label.SetText($"<size=60%>{grade}</size>\n\n{definition.Name}\n\n<size=50%>{definition.Description}</size>");
     }
 
 
