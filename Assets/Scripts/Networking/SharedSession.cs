@@ -14,7 +14,7 @@ public sealed class SharedSession : MonoBehaviour, INetworkRunnerCallbacks
 {
     // 방 정원과 목록 필터 및 새로고침 제한
     public const int MaxPlayers = 10;
-    public const string RoomKind = "shape-5v5-v13";
+    public const string RoomKind = "shape-5v5-v14";
     public const float RefreshInterval = 5f;
     internal const string JoiningRoomStatus = "방에 접속하는 중…";
     private const ulong RoomNumberRange = 1_000_000_000_000UL;

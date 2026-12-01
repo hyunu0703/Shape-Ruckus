@@ -64,7 +64,8 @@ public sealed class WaitRoomPlayerShooting : NetworkBehaviour
     private Sprite aimSprite;
 
     internal bool CanAim => enabled && HasLocalControl && this.health.IsInWaitRoom &&
-        !this.health.IsDead && SharedSession.Instance is { IsBusy: false, IsSceneLoading: false };
+        !this.health.IsDead && !this.player.BlocksCombatInput &&
+        SharedSession.Instance is { IsBusy: false, IsSceneLoading: false };
 
     /// <summary>
     /// 한 발의 이동 상태와 각 클라이언트의 표시 객체

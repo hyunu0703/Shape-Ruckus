@@ -20,6 +20,7 @@ public sealed class WaitRoomPlayerMovement : NetworkBehaviour
     private Vector2 previousTickPosition;
     private PropertyReader<int> teleportReader;
     private WaitRoomPlayerHealth health;
+    private PlayerRoomState player;
     private PropertyReader<Vector2> positionReader;
     private SharedSession session;
     private Vector2 moveInput;
@@ -33,13 +34,13 @@ public sealed class WaitRoomPlayerMovement : NetworkBehaviour
     // 외형에 필요한 프리팹 참조 확인
     private void Awake()
     {
-        // 같은 도형의 사망 상태 참조
+        // 같은 도형의 사망 상태와 증강 선택 상태 참조
         this.health = GetComponent<WaitRoomPlayerHealth>();
 
         // 외형을 표시할 컴포넌트가 누락된 프리팹의 설정 오류 기록
-        if (this.appearance == null || this.health == null)
+        if (!TryGetComponent(out this.player) || this.appearance == null || this.health == null)
         {
-            Debug.LogError("WaitRoomPlayerMovement의 스프라이트 또는 체력 참조 누락", this);
+            Debug.LogError("WaitRoomPlayerMovement의 플레이어 상태, 스프라이트 또는 체력 참조 누락", this);
             return;
         }
 
@@ -121,14 +122,15 @@ public sealed class WaitRoomPlayerMovement : NetworkBehaviour
     }
 
 
-    // 현재 WaitRoom과 로컬 상태 권한을 확인
+    // 현재 WaitRoom과 로컬 상태 권한 및 증강 선택 입력 잠금 확인
     private bool CanMove()
     {
         // 스폰 완료 전에 Runner와 네트워크 속성 접근 차단
         return Object != null && Object.IsValid && Object.HasStateAuthority &&
             Runner.LocalPlayer == Object.StateAuthority && this.session != null &&
             this.session.CurrentScreen == SharedSession.Screen.Room && !this.session.IsBusy &&
-            !this.session.IsSceneLoading && this.health != null && !this.health.IsDead;
+            !this.session.IsSceneLoading && this.health != null && !this.health.IsDead &&
+            this.player != null && !this.player.BlocksCombatInput;
     }
 
 

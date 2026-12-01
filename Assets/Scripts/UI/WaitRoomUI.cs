@@ -22,6 +22,9 @@ public sealed class WaitRoomUI : MonoBehaviour
     private WaitRoomPlayerHealth countdownHealth;
     private int displayedRespawnSeconds;
 
+    // 본인 레벨에 따른 증강 선택창
+    private AugmentSelectionView augmentSelection;
+
     // 대기실 패널의 토글 버튼과 페이드 상태
     [SerializeField] private CanvasGroup roomPanelGroup;
     [SerializeField] private Button toggleRoomPanel;
@@ -119,7 +122,7 @@ public sealed class WaitRoomUI : MonoBehaviour
         // 접속 대기 중인 원격 참가자가 생기기 전에는 안내 숨김
         this.incomingPlayerStatus.text = SharedSession.JoiningRoomStatus;
         this.incomingPlayerStatus.gameObject.SetActive(false);
-        CreateRespawnCountdown();
+        CreateCombatOverlays();
     }
 
 
@@ -143,15 +146,15 @@ public sealed class WaitRoomUI : MonoBehaviour
     }
 
 
-    // 기존 화면 Canvas에 카운트다운 표시 생성
-    private void CreateRespawnCountdown()
+    // 기존 화면 Canvas에 부활 안내와 증강 선택창 생성
+    private void CreateCombatOverlays()
     {
         // 방 패널의 열림 여부와 독립된 화면 중앙 배치
         Canvas canvas = this.roomStatus.GetComponentInParent<Canvas>();
 
         if (canvas == null)
         {
-            Debug.LogError("WaitRoomUI의 카운트다운 Canvas 참조 누락", this);
+            Debug.LogError("WaitRoomUI의 전투 안내 Canvas 참조 누락", this);
             return;
         }
 
@@ -168,6 +171,7 @@ public sealed class WaitRoomUI : MonoBehaviour
         this.respawnCountdown.fontStyle = FontStyles.Bold;
         this.respawnCountdown.raycastTarget = false;
         countdown.SetActive(false);
+        this.augmentSelection = new AugmentSelectionView(canvas.rootCanvas.transform);
     }
 
 
@@ -241,6 +245,9 @@ public sealed class WaitRoomUI : MonoBehaviour
     // 씬에서 나갈 때 버튼과 세션의 이벤트 해제
     private void OnDisable()
     {
+        // 비활성화된 화면에서 이전 플레이어의 증강 갱신 구독 해제
+        this.augmentSelection?.Bind(null);
+
         // 패널 전환 중 비활성화되면 진행을 종료하고 마지막 요청 상태 적용
         if (this.toggleRoomPanel != null)
         {
@@ -344,6 +351,17 @@ public sealed class WaitRoomUI : MonoBehaviour
         this.ready.interactable = false;
         this.startGame.interactable = idle && this.session.RoomState != null && this.session.RoomState.CanStart;
         RenderPlayers();
+
+        // 현재 대기실에서 등록된 로컬 캐릭터에만 증강창 연결
+        NetworkRunner runner = this.session.Runner;
+        PlayerRoomState localPlayer = null;
+
+        if (idle && runner != null && runner.IsRunning)
+        {
+            this.session.Players.TryGetValue(runner.LocalPlayer, out localPlayer);
+        }
+
+        this.augmentSelection?.Bind(localPlayer);
     }
 
 

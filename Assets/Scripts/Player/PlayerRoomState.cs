@@ -2,7 +2,7 @@ using Fusion;
 using UnityEngine;
 
 /// <summary>
-/// 개별 플레이어 식별 정보와 준비 상태 및 경험치 기반 성장 관리
+/// 개별 플레이어 식별 정보와 준비 상태 및 경험치 기반 성장과 증강 선택 관리
 /// </summary>
 public sealed class PlayerRoomState : NetworkBehaviour
 {
@@ -27,10 +27,22 @@ public sealed class PlayerRoomState : NetworkBehaviour
     internal const float LevelUpHoldDuration = 0.18f;
     internal const float LevelUpPopDuration = 0.30f;
     private const float LevelUpDuration = LevelUpFillDuration + LevelUpHoldDuration + LevelUpPopDuration;
-    [Networked]
+    [Networked, OnChangedRender(nameof(OnConfirmedLevelChanged))]
     private int ConfirmedLevelIndex { get; set; }
     [Networked]
     private TickTimer LevelUpTimer { get; set; }
+
+    // 기준 레벨별로 확정한 카드 번호와 로컬 선택 입력 상태
+    private const int AugmentSlotCount = 6;
+    private const int StartingAugmentOptionCount = 4;
+    private const int LaterAugmentOptionCount = 3;
+    private static readonly int[] AugmentLevels = new int[AugmentSlotCount] { 1, 3, 6, 9, 12, 15 };
+    [Networked, Capacity(AugmentSlotCount)]
+    private NetworkArray<int> SelectedAugments => default;
+    private int lastAugmentSelectionFrame = -1;
+
+    internal bool BlocksCombatInput => this.lastAugmentSelectionFrame == Time.frameCount || GetPendingAugmentLevel() != 0;
+    internal event System.Action AugmentSelectionChanged;
 
     // 도달한 레벨에 따른 최대 체력 및 공격력 상승률
     private const int BonusLevelInterval = 3;
@@ -112,6 +124,60 @@ public sealed class PlayerRoomState : NetworkBehaviour
 
         // 연출 중 쌓인 경험치가 다음 레벨 기준도 충족하면 이어서 예약
         TryScheduleLevelUp();
+    }
+
+
+    // 선택 가능한 가장 이른 기준 레벨 조회
+    internal int GetPendingAugmentLevel()
+    {
+        // 레벨업이 연속으로 확정되어도 앞선 미선택 슬롯부터 표시
+        int level = ConfirmedLevelIndex + 1;
+
+        for (int slot = 0; slot < AugmentLevels.Length && AugmentLevels[slot] <= level; slot++)
+        {
+            if (SelectedAugments[slot] == 0)
+            {
+                return AugmentLevels[slot];
+            }
+        }
+
+        return 0;
+    }
+
+
+    // 시작과 이후 레벨의 카드 개수 제공
+    internal static int GetAugmentOptionCount(int level)
+    {
+        // 시작 단계는 네 칸, 이후 단계는 세 칸 표시
+        return level == AugmentLevels[0] ? StartingAugmentOptionCount : LaterAugmentOptionCount;
+    }
+
+
+    // 현재 증강창에서 고른 카드 번호 확정
+    internal bool TrySelectAugment(int level, int option)
+    {
+        // 로컬 상태 권한과 현재 열린 레벨 및 카드 범위 검증
+        if (Object == null || !Object.IsValid || !Object.HasStateAuthority || Player != Runner.LocalPlayer ||
+            this.lastAugmentSelectionFrame == Time.frameCount || level <= 0 || level != GetPendingAugmentLevel() ||
+            option < 1 || option > GetAugmentOptionCount(level))
+        {
+            return false;
+        }
+
+        // 레벨별 선택 번호를 동기화하고 같은 프레임의 추가 입력 차단
+        var selectedAugments = SelectedAugments;
+        selectedAugments.Set(System.Array.IndexOf(AugmentLevels, level), option);
+        this.lastAugmentSelectionFrame = Time.frameCount;
+        AugmentSelectionChanged?.Invoke();
+        return true;
+    }
+
+
+    // 레벨 확정 시 구독 중인 증강창 갱신
+    private void OnConfirmedLevelChanged()
+    {
+        // Fusion 렌더 단계에서 현재 선택 가능 레벨 재조회 요청
+        AugmentSelectionChanged?.Invoke();
     }
 
 
