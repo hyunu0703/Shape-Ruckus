@@ -8,10 +8,10 @@ using UnityEngine.UI;
 internal sealed class WaitRoomLevelBadge
 {
     // 월드 공간 배지 크기와 체력바 위 표시 순서
-    private const float WorldSize = 0.5f;
+    private const float WorldSize = 0.6f;
     private const float CanvasScale = 0.005625f;
     private const float CanvasSize = WorldSize / CanvasScale;
-    private const float LevelFontSize = 52f;
+    private const float LevelFontSize = 57.2f;
     private const float RingInset = CanvasSize * 0.09f;
     private const int SortingOrder = 5;
     private static readonly Color DiscColor = new(0.025f, 0.04f, 0.065f);

@@ -187,7 +187,7 @@ MonoBehaviour:
   nicknameFont: {fileID: 11400000, guid: 8cdfa53debc964344af7f40348e66f4b, type: 2}
   healthFont: {fileID: 11400000, guid: 148cd754b68449d0bd9e7738b213b770, type: 2}
   healthMaterialPreset: {fileID: 2100000, guid: 136d12942a544578a6891e9fa07c64a0, type: 2}
-  healthBarScale: {x: 1.3, y: 1.2}
+  healthBarScale: {x: 1.4820, y: 1.44}
   attackGaugeScale: {x: 1, y: 1}
   levelDiscSprite: {fileID: 21300000, guid: cd53f38746cb44df9239f16d50de8be8, type: 3}
 --- !u!114 &3164254339015722652

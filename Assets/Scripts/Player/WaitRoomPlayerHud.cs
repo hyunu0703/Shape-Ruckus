@@ -37,7 +37,7 @@ public sealed class WaitRoomPlayerHud : MonoBehaviour
     private const float BackgroundHeight = 0.22f;
     private const float FillWidth = 1.40f;
     private const float FillHeight = 0.14f;
-    private const float HealthFontSize = 3.6f;
+    private const float HealthFontSize = 3.96f;
     private const float NumericCharacterSpacing = -10f;
     private const float NumericCharacterHorizontalScale = 0.9f;
     private static readonly Color BarBackground = new(0.08f, 0.12f, 0.16f);
