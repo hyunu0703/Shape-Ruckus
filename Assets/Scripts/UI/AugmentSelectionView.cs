@@ -28,6 +28,13 @@ internal sealed class AugmentSelectionView
     private static readonly Color PressedColor = new Color32(215, 215, 215, 255);
     private static Sprite roundedCardSprite;
 
+    // 증강 카드 등장과 선택 눌림
+    private const float EntranceDuration = 0.25f;
+    private const float SelectionPressDuration = 0.06f;
+    private const float SelectionReleaseDuration = 0.10f;
+    private const float SelectionPressedScale = 0.92f;
+    private const float SelectionReleaseScale = 1.04f;
+
     // 리롤 버튼 눌림과 카드 회전 및 착지
     private const float ButtonPressDuration = 0.05f;
     private const float ButtonPressedScale = 0.85f;
@@ -47,13 +54,13 @@ internal sealed class AugmentSelectionView
 
     // 대기실과 연출 코루틴 수명 연결
     private readonly MonoBehaviour animationHost;
-    private Coroutine rerollAnimation;
+    private Coroutine cardAnimation;
 
 
     // 대기실 Canvas에 전체 화면 증강 선택창 구성
     internal AugmentSelectionView(Transform canvas, MonoBehaviour animationHost, TMP_FontAsset font)
     {
-        // 버튼에서 요청하는 리롤 연출을 대기실 컴포넌트에서 실행
+        // 증강 카드 연출을 대기실 컴포넌트에서 실행
         this.animationHost = animationHost;
 
         // 전체 화면 배경에서 기존 UI와 월드로 넘어가는 포인터 입력 차단
@@ -122,10 +129,10 @@ internal sealed class AugmentSelectionView
         }
 
         // 이전 선택창의 연출 중단 후 새 레벨 표시
-        if (this.rerollAnimation != null)
+        if (this.cardAnimation != null)
         {
-            this.animationHost.StopCoroutine(this.rerollAnimation);
-            this.rerollAnimation = null;
+            this.animationHost.StopCoroutine(this.cardAnimation);
+            this.cardAnimation = null;
         }
 
         this.displayedLevel = level;
@@ -145,6 +152,7 @@ internal sealed class AugmentSelectionView
         LayoutCards(level);
         this.overlay.transform.SetAsLastSibling();
         this.overlay.SetActive(true);
+        this.cardAnimation = this.animationHost.StartCoroutine(AnimateEntrance(level));
     }
 
 
@@ -252,13 +260,93 @@ internal sealed class AugmentSelectionView
     }
 
 
-    // 현재 카드 클릭을 플레이어의 선택 확정 요청으로 전달
+    // 카드와 리롤 버튼을 화면 중앙에서 각 카드 자리로 이동
+    private IEnumerator AnimateEntrance(int level)
+    {
+        int optionCount = PlayerRoomState.GetAugmentOptionCount(level);
+        var row = (RectTransform)this.cards[0].parent;
+        var center = new Vector2(0.5f, 0.5f);
+
+        // 화면 비율에 맞춘 현재 행 크기로 중앙과 카드 자리 사이의 거리 계산
+        for (float elapsed = 0f; elapsed < EntranceDuration; elapsed += Time.unscaledDeltaTime)
+        {
+            float progress = Mathf.SmoothStep(0f, 1f, elapsed / EntranceDuration);
+            var scale = new Vector3(progress, progress, 1f);
+
+            for (int index = 0; index < optionCount; index++)
+            {
+                RectTransform card = this.cards[index];
+                RectTransform rerollButton = this.rerollButtons[index];
+                Vector2 cardCenter = (card.anchorMin + card.anchorMax) * 0.5f;
+                Vector2 offset = Vector2.Scale(center - cardCenter, row.rect.size) * (1f - progress);
+                card.anchoredPosition = offset;
+                card.localScale = scale;
+                rerollButton.anchoredPosition = offset;
+                rerollButton.localScale = scale;
+            }
+
+            yield return null;
+        }
+
+        // 최종 배치와 크기를 정확히 복구한 뒤 입력 허용
+        for (int index = 0; index < optionCount; index++)
+        {
+            this.cards[index].anchoredPosition = Vector2.zero;
+            this.cards[index].localScale = Vector3.one;
+            this.rerollButtons[index].anchoredPosition = Vector2.zero;
+            this.rerollButtons[index].localScale = Vector3.one;
+        }
+
+        this.cardAnimation = null;
+    }
+
+
+    // 카드 클릭을 눌림 연출 뒤 플레이어의 선택 확정 요청으로 전달
     private void SelectCard(int option)
     {
-        // 리롤 결과가 드러나고 착지가 끝난 뒤 증강 선택 허용
-        if (this.player != null && this.rerollAnimation == null)
+        // 다른 카드 연출이 끝난 뒤에만 선택 시작
+        if (this.player != null && this.cardAnimation == null)
         {
-            this.player.TrySelectAugment(this.displayedLevel, option);
+            this.cardAnimation = this.animationHost.StartCoroutine(AnimateSelection(this.displayedLevel, option));
+        }
+    }
+
+
+    // 선택한 카드의 눌림과 반동을 표시한 뒤 현재 증강 확정
+    private IEnumerator AnimateSelection(int level, int option)
+    {
+        RectTransform card = this.cards[option - 1];
+        float elapsed = 0f;
+
+        // 원래 크기에서 눌린 크기까지 축소
+        for (; elapsed < SelectionPressDuration; elapsed += Time.unscaledDeltaTime)
+        {
+            float scale = Mathf.SmoothStep(1f, SelectionPressedScale, elapsed / SelectionPressDuration);
+            card.localScale = new Vector3(scale, scale, 1f);
+            yield return null;
+        }
+
+        // 눌린 크기에서 기본 크기보다 조금 크게 반동
+        elapsed -= SelectionPressDuration;
+
+        for (; elapsed < SelectionReleaseDuration; elapsed += Time.unscaledDeltaTime)
+        {
+            float scale = Mathf.SmoothStep(SelectionPressedScale, SelectionReleaseScale,
+                elapsed / SelectionReleaseDuration);
+            card.localScale = new Vector3(scale, scale, 1f);
+            yield return null;
+        }
+
+        card.localScale = new Vector3(SelectionReleaseScale, SelectionReleaseScale, 1f);
+        yield return null;
+
+        // 확정으로 다음 선택창이 즉시 열릴 수 있어 연출 상태를 먼저 정리
+        card.localScale = Vector3.one;
+        this.cardAnimation = null;
+
+        if (this.player != null)
+        {
+            this.player.TrySelectAugment(level, option);
         }
     }
 
@@ -267,7 +355,7 @@ internal sealed class AugmentSelectionView
     private void RerollCard(int option)
     {
         // 연출 중 중복 요청과 교체할 수 없는 카드 클릭 무시
-        if (this.rerollAnimation != null || this.player == null ||
+        if (this.cardAnimation != null || this.player == null ||
             !this.player.TryRerollAugment(this.displayedLevel, option, out int candidate))
         {
             return;
@@ -275,7 +363,7 @@ internal sealed class AugmentSelectionView
 
         // 사용한 버튼과 교체 후보를 같은 연출에 전달
         int index = option - 1;
-        this.rerollAnimation = this.animationHost.StartCoroutine(AnimateReroll(
+        this.cardAnimation = this.animationHost.StartCoroutine(AnimateReroll(
             this.cards[index], this.candidateLabels[index], this.rerollButtons[index], candidate));
     }
 
@@ -336,7 +424,7 @@ internal sealed class AugmentSelectionView
 
         // 기본 크기 복구 후 카드 클릭 재허용
         card.localScale = Vector3.one;
-        this.rerollAnimation = null;
+        this.cardAnimation = null;
     }
 
 
