@@ -195,7 +195,8 @@ public sealed class WaitRoomPlayerMovement : NetworkBehaviour
             return;
         }
 
-        bool isInWaitRoom = this.session != null && this.session.IsCombatActive;
+        bool isInWaitRoom = this.session != null && this.session.IsCombatActive && this.health.IsInWaitRoom &&
+            (this.player.IsInGame == (this.session.CurrentScreen == SharedSession.Screen.Game));
         bool isLocalConcealed = Runner.LocalPlayer == Object.StateAuthority && this.health.IsConcealedInBush;
 
         // 본인 화면에서만 현재 수풀을 흐리게 표시하고 맵 전환 시 이전 표시 복구

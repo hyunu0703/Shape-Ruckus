@@ -31,7 +31,7 @@
         },
         "InputTransferMode": 0,
         "SimulationUpdateTimeMode": 0,
-        "PlayerCount": 10,
+        "PlayerCount": 15,
         "TickRateSelection": {
             "Client": 32,
             "ClientSendInterval": 1,

@@ -124,7 +124,9 @@ public sealed class WaitRoomPlayerHealth : NetworkBehaviour
 
     // 기존 전투 호출부를 유지하면서 대기실과 GamePlay에서 같은 체력 규칙 사용
     public bool IsInWaitRoom => Object != null && Object.IsValid && this.session != null &&
-        this.session.IsCombatActive;
+        (IsPlayer ? (this.player.IsInGame ? this.session.RoomState != null && this.session.RoomState.IsMatchRunning :
+            this.session.CurrentScreen == SharedSession.Screen.Room) :
+            gameObject.activeInHierarchy && this.session.IsCombatActive);
     internal bool IsDead => IsInWaitRoom && State == LifeState.Dead;
     internal int RespawnSeconds => IsDead
         ? Mathf.Max(1, Mathf.CeilToInt(StateTimer.RemainingTime(Runner) ?? 0f))
@@ -361,6 +363,30 @@ public sealed class WaitRoomPlayerHealth : NetworkBehaviour
             DamageDisplayed?.Invoke(pending.ShotId, 0, true);
         }
 
+        this.pendingDamage.Clear();
+        this.pendingTotal = 0;
+    }
+
+
+    // 새 경기의 체력과 피해 구간 및 일시 상태 초기화
+    internal void ResetForMatch()
+    {
+        // 이전 경기의 지연 피해를 새 생명에서 차단
+        MaxHealth = this.maxHealth;
+        CurrentHealth = MaxHealth;
+        State = LifeState.Alive;
+        StateTimer = TickTimer.None;
+        RecoveryTimer = TickTimer.None;
+        SlowTimer = TickTimer.None;
+        StunTimer = TickTimer.None;
+        StunReadyTimer = TickTimer.None;
+        ExplosionTimer = TickTimer.None;
+        BushRevealTimer = TickTimer.None;
+        ClearShield();
+        ClearSilverDebuffs();
+        DamageWindow++;
+        HealthRevision++;
+        this.healingRemainder = 0f;
         this.pendingDamage.Clear();
         this.pendingTotal = 0;
     }

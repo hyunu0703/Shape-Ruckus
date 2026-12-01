@@ -17,6 +17,10 @@ public sealed class PlayerRoomState : NetworkBehaviour
     [Networked, OnChangedRender(nameof(OnReadyChanged))]
     public NetworkBool IsReady { get; private set; }
 
+    // 경기 진입 및 결과 확인 상태 동기화
+    [Networked]
+    public NetworkBool IsInGame { get; private set; }
+
     // 1~18레벨 도달에 필요한 누적 경험치 기준
     private static readonly int[] LevelThresholds = { 0, 1, 3, 5, 7, 9, 11, 14, 17, 20, 24, 28, 33, 38, 44, 50, 57, 64 };
     [Networked]
@@ -169,11 +173,50 @@ public sealed class PlayerRoomState : NetworkBehaviour
     }
 
 
+    // 경기 경계에서 성장과 전투 상태 초기화
+    internal void ResetProgress(bool isInGame)
+    {
+        // 원격 참가자의 상태 변경 차단
+        if (Object == null || !Object.IsValid || !Object.HasStateAuthority)
+        {
+            return;
+        }
+
+        Experience = 0;
+        ConfirmedLevelIndex = 0;
+        LevelUpTimer = TickTimer.None;
+        FeastStacks = 0;
+        AdaptationStacks = 0;
+        DuelTarget = default;
+        DuelTimer = TickTimer.None;
+        IsSurrounded = false;
+        IsReady = false;
+        IsInGame = isInGame;
+        var selected = SelectedAugments;
+
+        for (int index = 0; index < AugmentSlotCount; index++)
+        {
+            selected.Set(index, 0);
+        }
+
+        // 이전 후보와 일시 효과를 새 경기 기준으로 재생성
+        this.rerollLevel = 0;
+        this.lastAugmentSelectionFrame = -1;
+        SilverAugments = new SilverAugmentState(this, this.health);
+        GoldAugments = new GoldAugmentState(this, this.health, GetComponent<WaitRoomPlayerShooting>());
+        DiamondAugments = new DiamondAugmentState(this, this.health, GetComponent<WaitRoomPlayerShooting>());
+        this.health.ResetForMatch();
+        GetComponent<WaitRoomPlayerShooting>().ResetForMatch();
+        AugmentSelectionChanged?.Invoke();
+    }
+
+
     // 박스가 확정한 경험치 한 개를 획득자의 상태에 누적
     internal void AddExperience()
     {
         // 플레이어 상태 권한에서만 경험치 변경
-        if (Object == null || !Object.IsValid || !Object.HasStateAuthority || Experience == int.MaxValue)
+        if (Object == null || !Object.IsValid || !Object.HasStateAuthority || Experience == int.MaxValue ||
+            (this.session != null && !this.session.IsCombatActive))
         {
             return;
         }
@@ -206,7 +249,7 @@ public sealed class PlayerRoomState : NetworkBehaviour
     public override void FixedUpdateNetwork()
     {
         // 상태 권한에서만 예약된 레벨업 처리
-        if (!Object.HasStateAuthority || !LevelUpTimer.Expired(Runner))
+        if (!Object.HasStateAuthority || (this.session != null && !this.session.IsCombatActive) || !LevelUpTimer.Expired(Runner))
         {
             return;
         }
@@ -614,7 +657,10 @@ public sealed class PlayerRoomState : NetworkBehaviour
     private bool CanUseAugmentOption(int level, int option)
     {
         // 현재 선택 레벨과 로컬 플레이어 상태 권한 확인
-        return Object != null && Object.IsValid && Object.HasStateAuthority && Player == Runner.LocalPlayer &&
+        return this.session != null && !this.session.IsSceneLoading &&
+            (this.session.CurrentScreen == SharedSession.Screen.Room ||
+             (this.session.CurrentScreen == SharedSession.Screen.Game && this.session.RoomState != null && !this.session.RoomState.HasEnded)) &&
+            Object != null && Object.IsValid && Object.HasStateAuthority && Player == Runner.LocalPlayer &&
             this.lastAugmentSelectionFrame != Time.frameCount && level > 0 && level == GetPendingAugmentLevel() &&
             option >= 1 && option <= GetAugmentOptionCount(level);
     }

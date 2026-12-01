@@ -11172,7 +11172,6 @@ MonoBehaviour:
   - {fileID: 1945401142}
   - {fileID: 215784865}
   - {fileID: 509261395}
-  - {fileID: 0}
   - {fileID: 1152871437}
   - {fileID: 959800364}
   - {fileID: 1916635436}
@@ -19784,7 +19783,7 @@ MonoBehaviour:
   m_Name: 
   m_EditorClassIdentifier: Assembly-CSharp::GamePlayHud
   canvas: {fileID: 976564387}
-  font: {fileID: 0}
+  font: {fileID: 11400000, guid: 8cdfa53debc964344af7f40348e66f4b, type: 2}
   respawnCountdown: {fileID: 563470313}
 --- !u!114 &976564385
 MonoBehaviour:

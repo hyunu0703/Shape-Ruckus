@@ -13,8 +13,8 @@ using UnityEngine.SceneManagement;
 public sealed class SharedSession : MonoBehaviour, INetworkRunnerCallbacks
 {
     // 방 정원과 목록 필터 및 새로고침 제한
-    public const int MaxPlayers = 10;
-    public const string RoomKind = "shape-5v5-v18";
+    public const int MaxPlayers = 15;
+    public const string RoomKind = "shape-15-v19";
     public const float RefreshInterval = 5f;
     internal const string JoiningRoomStatus = "방에 접속하는 중…";
     private const ulong RoomNumberRange = 1_000_000_000_000UL;
@@ -78,7 +78,8 @@ public sealed class SharedSession : MonoBehaviour, INetworkRunnerCallbacks
     // 작업 가능 여부와 새로고침 제한 시간 조회
     public bool IsBusy => this.isBusy;
     public bool IsSceneLoading { get; private set; }
-    internal bool IsCombatActive => CurrentScreen == Screen.Room || CurrentScreen == Screen.Game;
+    internal bool IsCombatActive => !IsSceneLoading && (CurrentScreen == Screen.Room ||
+        (CurrentScreen == Screen.Game && this.roomState != null && this.roomState.IsMatchRunning));
     internal GamePlayMap CurrentMap { get; private set; }
     internal PlayerBushArea CurrentBushArea { get; private set; }
     internal bool HasConfiguredGameScene => !string.IsNullOrEmpty(this.gameScenePath) &&
@@ -419,7 +420,7 @@ public sealed class SharedSession : MonoBehaviour, INetworkRunnerCallbacks
     public async Task LeaveRoomAsync(SceneFade sceneFade)
     {
         // 방 대기실에서 중복되지 않는 퇴장 요청만 허용
-        if (!BeginOperation(Screen.Room))
+        if (!BeginOperation(CurrentScreen == Screen.Game ? Screen.Game : Screen.Room))
         {
             return;
         }
@@ -427,7 +428,7 @@ public sealed class SharedSession : MonoBehaviour, INetworkRunnerCallbacks
         try
         {
             // 페이드 시작 즉시 기존 방 Runner와 콜백을 분리해 뒤늦은 게임 시작 차단
-            Task cover = sceneFade.CoverAsync(LobbyReturning);
+            Task cover = sceneFade != null ? sceneFade.CoverAsync(LobbyReturning) : Task.CompletedTask;
             await Task.WhenAll(cover, StopRunnerAsync());
 
             // 화면 가림과 방 연결 종료가 모두 끝난 뒤 로비 복귀
@@ -597,8 +598,8 @@ public sealed class SharedSession : MonoBehaviour, INetworkRunnerCallbacks
         }
 
         // 늦은 시작 상태 통지가 완료된 게임 화면을 로딩 화면으로 되돌리는 경우 차단
-        if (CurrentScreen != Screen.Game && this.roomState != null && this.roomState.Object != null &&
-            this.roomState.Object.IsValid && this.roomState.IsStarting)
+        if (CurrentScreen == Screen.Room && this.roomState != null && this.roomState.Object != null &&
+            this.roomState.Object.IsValid && this.roomState.IsStarting && !this.roomState.HasEnded)
         {
             CurrentScreen = Screen.Loading;
             Status = "게임을 시작하는 중...";
@@ -1295,9 +1296,10 @@ public sealed class SharedSession : MonoBehaviour, INetworkRunnerCallbacks
         IsSceneLoading = true;
 
         // 최초 WaitRoom 등록과 실제 게임 시작 전환 구분
-        if (this.isWaitRoomSceneReady && (CurrentScreen == Screen.Room || CurrentScreen == Screen.Loading))
+        if (this.isWaitRoomSceneReady && this.roomState != null && !this.roomState.HasEnded &&
+            (CurrentScreen == Screen.Room || CurrentScreen == Screen.Loading))
         {
-            // 대기실에서 선택한 직업과 경험치를 가진 참가자 객체를 게임 씬까지 유지
+            // 참가자 식별자를 유지하고 게임 진입 시 성장 상태 초기화
             foreach (PlayerRoomState player in this.players.Values)
             {
                 if (player != null && player.Object != null && player.Object.IsValid)
@@ -1314,6 +1316,9 @@ public sealed class SharedSession : MonoBehaviour, INetworkRunnerCallbacks
             {
                 _ = this.gameSceneFade.CoverAsync(GameLoading);
             }
+
+            // 새 씬의 카메라와 입력 시스템이 활성화되기 전 대기실 표시 중단
+            SetSceneVisible(this.waitRoomScenePath, false);
         }
 
         NotifyChanged();
@@ -1370,6 +1375,15 @@ public sealed class SharedSession : MonoBehaviour, INetworkRunnerCallbacks
                 movement.TeleportForRespawn(CurrentMap.GetStartPosition(startIndex));
             }
 
+            // 각 소유자의 성장 초기화 완료 복제 후 공통 타이머 시작
+            if (local != null && local.TryGetComponent(out PlayerRoomState state))
+            {
+                state.ResetProgress(true);
+            }
+
+            SetSceneVisible(this.waitRoomScenePath, false);
+            SetSceneVisible(this.gameScenePath, true);
+            SceneManager.SetActiveScene(SceneManager.GetSceneByPath(this.gameScenePath));
             CurrentScreen = Screen.Game;
             CompleteGameFade();
         }
@@ -1379,6 +1393,8 @@ public sealed class SharedSession : MonoBehaviour, INetworkRunnerCallbacks
             BindBushArea(SceneManager.GetSceneByPath(this.waitRoomScenePath));
 
             // 입장 승인과 WaitRoom 로드가 모두 완료된 참가자만 스폰
+            CurrentMap = null;
+            CurrentScreen = Screen.Room;
             this.isWaitRoomSceneReady = true;
             if (this.isRoomAccepted)
             {
@@ -1388,6 +1404,52 @@ public sealed class SharedSession : MonoBehaviour, INetworkRunnerCallbacks
 
         // 최종 화면과 버튼 상태를 UI에 전달
         NotifyChanged();
+    }
+
+
+    // 결과 확인 후 연결을 유지한 채 기존 대기실 표시
+    public void ReturnToRoom()
+    {
+        // 종료된 경기의 로컬 참가자에게만 복귀 허용
+        if (CurrentScreen != Screen.Game || this.roomState == null || !this.roomState.HasEnded || IsSceneLoading ||
+            !this.players.TryGetValue(this.runner.LocalPlayer, out PlayerRoomState player))
+        {
+            return;
+        }
+
+        player.ResetProgress(false);
+        CurrentScreen = Screen.Room;
+        CurrentMap = null;
+        SetSceneVisible(this.gameScenePath, false);
+        SetSceneVisible(this.waitRoomScenePath, true);
+        Scene room = SceneManager.GetSceneByPath(this.waitRoomScenePath);
+        SceneManager.SetActiveScene(room);
+        BindBushArea(room);
+        float angle = (player.Player.AsIndex % MaxPlayers) * (Mathf.PI * 2f / MaxPlayers);
+        player.GetComponent<WaitRoomPlayerMovement>().TeleportForRespawn(
+            new Vector2(Mathf.Cos(angle), Mathf.Sin(angle)) * WaitRoomSpawnRadius);
+        NotifyChanged();
+    }
+
+
+    // 네트워크 등록을 유지하고 현재 화면의 씬 루트만 표시
+    private void SetSceneVisible(string path, bool visible)
+    {
+        // 방 상태는 경기 진행과 방장 승계를 위해 항상 활성 유지
+        Scene scene = SceneManager.GetSceneByPath(path);
+
+        if (!scene.isLoaded)
+        {
+            return;
+        }
+
+        foreach (GameObject root in scene.GetRootGameObjects())
+        {
+            if (root.GetComponent<RoomGameState>() == null && root.GetComponent<SharedSession>() == null)
+            {
+                root.SetActive(visible);
+            }
+        }
     }
 
 

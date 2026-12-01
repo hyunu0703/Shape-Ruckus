@@ -51,7 +51,7 @@ public sealed class ExperienceBox : NetworkBehaviour
     private readonly List<WaitRoomPlayerMovement> pickupCandidates = new(SharedSession.MaxPlayers);
 
     // HUD가 읽는 복제 체력과 각 클라이언트의 확정 피해 통지
-    internal bool IsAvailable => enabled && Object != null && Object.IsValid;
+    internal bool IsAvailable => isActiveAndEnabled && Object != null && Object.IsValid;
     internal int CurrentHealth => IsAvailable ? MaxHealth - DamageTaken : 0;
     internal event Action<int> DamageDisplayed;
 
@@ -204,7 +204,10 @@ public sealed class ExperienceBox : NetworkBehaviour
 
         foreach (WaitRoomPlayerMovement candidate in this.pickupCandidates)
         {
-            if (candidate == null || !candidate.TryGetPickupBounds(out Vector2 center, out Vector2 extents))
+            // 서로 다른 대기실과 경기 맵의 경험치 교차 획득 차단
+            bool isGameBox = gameObject.scene.path == "Assets/Scenes/GamePlay.unity";
+
+            if (candidate == null || candidate.GetComponent<PlayerRoomState>().IsInGame != isGameBox || !candidate.TryGetPickupBounds(out Vector2 center, out Vector2 extents))
             {
                 continue;
             }
@@ -241,7 +244,8 @@ public sealed class ExperienceBox : NetworkBehaviour
     {
         // 경험치를 받은 캐릭터가 여전히 방에 있을 때만 누적 요청 전달
         if (Runner.TryFindObject(collector, out NetworkObject target) &&
-            target.HasStateAuthority && target.TryGetComponent(out PlayerRoomState player))
+            target.HasStateAuthority && target.TryGetComponent(out PlayerRoomState player) &&
+            player.IsInGame == (gameObject.scene.path == "Assets/Scenes/GamePlay.unity"))
         {
             player.AddExperience();
         }

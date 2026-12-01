@@ -150,6 +150,20 @@ public sealed class WaitRoomPlayerShooting : NetworkBehaviour
     }
 
 
+    // 경기 경계에서 탄환과 탄약 및 공격 예약 초기화
+    internal void ResetForMatch()
+    {
+        // 이전 직업의 공격과 재장전 대기 폐기
+        ClearBullets();
+        ClearAimInput();
+        this.remainingBurstBullets = 0;
+        this.nextBurstTime = 0;
+        this.nextBulletTime = 0;
+        this.nextReloadTime = Time.timeAsDouble + ReloadInterval;
+        AmmoCount = MaxAmmo;
+    }
+
+
     // 총알 이동과 로컬 공격 입력 및 범위 표시
     private void LateUpdate()
     {

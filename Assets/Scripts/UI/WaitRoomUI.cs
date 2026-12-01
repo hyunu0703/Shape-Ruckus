@@ -69,9 +69,34 @@ public sealed class WaitRoomUI : MonoBehaviour
             return;
         }
 
+        // 기존 슬롯 스타일을 재사용해 정원만큼 세로 배치
+        if (this.playerSlots != null && this.playerSlots.Length > 0 && this.playerSlots[0] != null)
+        {
+            int previousCount = this.playerSlots.Length;
+            System.Array.Resize(ref this.playerSlots, SharedSession.MaxPlayers);
+
+            for (int index = previousCount; index < this.playerSlots.Length; index++)
+            {
+                GameObject copy = Instantiate(this.playerSlots[0].transform.parent.gameObject,
+                    this.playerSlots[0].transform.parent.parent);
+                copy.name = $"PlayerSlot{index + 1:00}";
+                this.playerSlots[index] = copy.GetComponentInChildren<TMP_Text>();
+            }
+
+            for (int index = 0; index < this.playerSlots.Length; index++)
+            {
+                RectTransform rect = (RectTransform)this.playerSlots[index].transform.parent;
+                float top = 0.85f - index * 0.043f;
+                rect.anchorMin = new Vector2(0.05f, top - 0.039f);
+                rect.anchorMax = new Vector2(0.95f, top);
+                rect.anchoredPosition = Vector2.zero;
+                rect.sizeDelta = Vector2.zero;
+            }
+        }
+
         if (this.playerSlots == null || this.playerSlots.Length != SharedSession.MaxPlayers)
         {
-            Debug.LogError("WaitRoomUI의 플레이어 슬롯 10개 설정 필요", this);
+            Debug.LogError("WaitRoomUI의 플레이어 슬롯 15개 설정 필요", this);
             enabled = false;
             return;
         }
@@ -221,6 +246,12 @@ public sealed class WaitRoomUI : MonoBehaviour
         // 독립된 버튼의 패널 토글은 네트워크 세션 없이도 연결
         this.toggleRoomPanel.onClick.AddListener(OnToggleRoomPanel);
 
+        // 게임 복귀 후에도 다음 경기의 페이드 다시 연결
+        if (this.session != null)
+        {
+            this.session.SetGameSceneFade(this.sceneFade);
+        }
+
         // 씬 최초 활성화에서는 Start가 세션 참조를 설정한 뒤 연결
         Subscribe();
     }
@@ -367,7 +398,7 @@ public sealed class WaitRoomUI : MonoBehaviour
     }
 
 
-    // 최대 10개 고정 슬롯에 현재 활성 플레이어와 방장 및 준비 상태 표시
+    // 최대 15개 고정 슬롯에 현재 활성 플레이어와 방장 및 준비 상태 표시
     private void RenderPlayers()
     {
         // 퇴장한 플레이어 표시가 남지 않도록 고정 슬롯을 대기 상태로 초기화

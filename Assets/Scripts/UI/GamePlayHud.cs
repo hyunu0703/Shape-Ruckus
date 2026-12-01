@@ -1,4 +1,6 @@
 using Fusion;
+using System.Collections.Generic;
+using UnityEngine.UI;
 using TMPro;
 using UnityEngine;
 
@@ -17,6 +19,13 @@ public sealed class GamePlayHud : MonoBehaviour
     private WaitRoomPlayerHealth health;
 
 
+    // 경기 시간과 종료 결과 표시
+    private const float ResultRowSpacing = 26f;
+    private TMP_Text timerLabel;
+    private GameObject resultPanel;
+    private readonly List<MatchResult> results = new(SharedSession.MaxPlayers);
+
+
     // 기존 증강 선택 화면을 게임 Canvas에 연결
     private void Start()
     {
@@ -30,6 +39,9 @@ public sealed class GamePlayHud : MonoBehaviour
 
         this.session = SharedSession.Instance;
         this.augmentSelection = new AugmentSelectionView(this.canvas.transform, this, this.font);
+        this.timerLabel = CreateLabel(this.canvas.transform, "MatchTimer", new Vector2(0.5f, 1f),
+            new Vector2(0f, -36f), new Vector2(200f, 60f), 40f);
+        this.timerLabel.text = "06:59";
     }
 
 
@@ -47,8 +59,22 @@ public sealed class GamePlayHud : MonoBehaviour
             this.health = local.GetComponent<WaitRoomPlayerHealth>();
         }
 
+        // 네트워크 종료 시각에서 표시 시간을 계산하고 확정 결과 한 번 생성
+        RoomGameState room = this.session != null ? this.session.RoomState : null;
+
+        if (isPlaying && room != null && room.Object != null && room.Object.IsValid)
+        {
+            int remaining = room.RemainingSeconds;
+            this.timerLabel.text = $"{remaining / 60:00}:{remaining % 60:00}";
+
+            if (room.HasEnded && this.resultPanel == null)
+            {
+                ShowResults(room);
+            }
+        }
+
         // 기존 선택창의 중복 연결 방지를 재사용
-        this.augmentSelection.Bind(isPlaying ? this.player : null);
+        this.augmentSelection.Bind(isPlaying && (room == null || !room.HasEnded) ? this.player : null);
         int seconds = isPlaying && this.health != null ? this.health.RespawnSeconds : 0;
         this.respawnCountdown.gameObject.SetActive(seconds > 0);
 
@@ -56,6 +82,106 @@ public sealed class GamePlayHud : MonoBehaviour
         {
             this.respawnCountdown.SetText("{0:0}", seconds);
         }
+    }
+
+
+    // 확정 결과를 점수 내림차순과 식별자 순서로 표시
+    private void ShowResults(RoomGameState room)
+    {
+        // 동점 순위는 공유하고 표시 순서만 입장 식별자로 고정
+        this.results.Clear();
+
+        for (int index = 0; index < room.ResultCount; index++)
+        {
+            this.results.Add(room.Results[index]);
+        }
+
+        this.results.Sort((left, right) => left.Score != right.Score ? right.Score.CompareTo(left.Score) :
+            left.Player.RawEncoded.CompareTo(right.Player.RawEncoded));
+        this.resultPanel = new GameObject("MatchResults", typeof(RectTransform), typeof(Image));
+        this.resultPanel.transform.SetParent(this.canvas.transform, false);
+        RectTransform rect = (RectTransform)this.resultPanel.transform;
+        rect.anchorMin = Vector2.zero;
+        rect.anchorMax = Vector2.one;
+        rect.offsetMin = Vector2.zero;
+        rect.offsetMax = Vector2.zero;
+        this.resultPanel.GetComponent<Image>().color = new Color(0.02f, 0.03f, 0.06f, 0.96f);
+        CreateLabel(rect, "Title", new Vector2(0.5f, 0.5f), new Vector2(0, 270), new Vector2(700, 60), 36).text = "게임 종료";
+        // 결과 행과 동일한 열 중심 좌표에 제목 정렬
+        CreateLabel(rect, "RankHeader", new Vector2(0.5f, 0.5f), new Vector2(-265, 220), new Vector2(80, 36), 24).text = "순위";
+        CreateLabel(rect, "NicknameHeader", new Vector2(0.5f, 0.5f), new Vector2(0, 220), new Vector2(390, 36), 24).text = "닉네임";
+        CreateLabel(rect, "ScoreHeader", new Vector2(0.5f, 0.5f), new Vector2(265, 220), new Vector2(100, 36), 24).text = "점수";
+        int rank = 0;
+
+        for (int index = 0; index < this.results.Count; index++)
+        {
+            if (index == 0 || this.results[index].Score != this.results[index - 1].Score)
+            {
+                rank = index + 1;
+            }
+
+            float y = 180 - index * ResultRowSpacing;
+            MatchResult result = this.results[index];
+            CreateLabel(rect, "Rank", new Vector2(0.5f, 0.5f), new Vector2(-265, y), new Vector2(80, 26), 20).text = rank.ToString();
+            TMP_Text name = CreateLabel(rect, "Nickname", new Vector2(0.5f, 0.5f), new Vector2(0, y), new Vector2(390, 26), 20);
+            name.richText = false;
+            name.text = result.Nickname.ToString();
+            CreateLabel(rect, "Score", new Vector2(0.5f, 0.5f), new Vector2(265, y), new Vector2(100, 26), 20).text = result.Score.ToString();
+        }
+
+        CreateButton(rect, "방으로 되돌아가기", new Vector2(-150, -250), ReturnToRoom);
+        CreateButton(rect, "방 나가기", new Vector2(150, -250), LeaveRoom);
+    }
+
+
+    // 방 연결을 유지하며 본인의 결과창 닫기
+    private void ReturnToRoom()
+    {
+        // 씬 해제 완료 여부와 관계없이 기존 대기실로 즉시 복귀
+        this.session.ReturnToRoom();
+    }
+
+
+    // 결과 화면의 중복 입력을 차단하고 MainMenu 복귀
+    private async void LeaveRoom()
+    {
+        // 세션의 기존 종료 및 로비 재연결 경계 재사용
+        await this.session.LeaveRoomAsync(null);
+    }
+
+
+    // 결과 패널 하단의 버튼과 입력 연결
+    private void CreateButton(Transform parent, string label, Vector2 position, UnityEngine.Events.UnityAction action)
+    {
+        // 기존 한글 폰트와 Canvas 좌표 사용
+        GameObject buttonObject = new GameObject(label, typeof(RectTransform), typeof(Image), typeof(Button));
+        buttonObject.transform.SetParent(parent, false);
+        RectTransform rect = (RectTransform)buttonObject.transform;
+        rect.sizeDelta = new Vector2(280, 60);
+        rect.anchoredPosition = position;
+        buttonObject.GetComponent<Image>().color = new Color(0.15f, 0.25f, 0.4f);
+        buttonObject.GetComponent<Button>().onClick.AddListener(action);
+        CreateLabel(rect, "Label", new Vector2(0.5f, 0.5f), Vector2.zero, rect.sizeDelta, 23).text = label;
+    }
+
+
+    // 공통 폰트를 사용하는 중앙 정렬 UI 텍스트 생성
+    private TMP_Text CreateLabel(Transform parent, string label, Vector2 anchor, Vector2 position, Vector2 size, float fontSize)
+    {
+        // 화면 해상도 대응은 기존 CanvasScaler 설정 재사용
+        GameObject textObject = new GameObject(label, typeof(RectTransform), typeof(TextMeshProUGUI));
+        textObject.transform.SetParent(parent, false);
+        RectTransform rect = (RectTransform)textObject.transform;
+        rect.anchorMin = anchor;
+        rect.anchorMax = anchor;
+        rect.anchoredPosition = position;
+        rect.sizeDelta = size;
+        TMP_Text text = textObject.GetComponent<TMP_Text>();
+        text.font = this.font;
+        text.fontSize = fontSize;
+        text.alignment = TextAlignmentOptions.Center;
+        text.raycastTarget = false;
+        return text;
     }
 
 

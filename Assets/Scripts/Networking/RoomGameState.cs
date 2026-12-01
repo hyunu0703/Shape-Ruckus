@@ -12,6 +12,17 @@ public sealed class RoomGameState : NetworkBehaviour, IStateAuthorityChanged
     [Networked, OnChangedRender(nameof(OnRoomChanged))]
     public NetworkBool IsStarting { get; private set; }
 
+    // 권한 승계 후에도 유지되는 경기 종료 시각과 확정 결과
+    private const float MatchDuration = 420f;
+    [Networked] private TickTimer MatchTimer { get; set; }
+    [Networked] public NetworkBool HasEnded { get; private set; }
+    [Networked] public int ResultCount { get; private set; }
+    [Networked, Capacity(SharedSession.MaxPlayers)]
+    public NetworkArray<MatchResult> Results => default;
+    private bool isUnloading;
+    public bool IsMatchRunning => IsStarting && MatchTimer.IsRunning && !MatchTimer.Expired(Runner) && !HasEnded;
+    public int RemainingSeconds => MatchTimer.IsRunning ? Mathf.Clamp(Mathf.FloorToInt(MatchTimer.RemainingTime(Runner) ?? 0f), 0, (int)MatchDuration - 1) : 419;
+
     // 로컬 세션 참조
     private SharedSession session;
 
@@ -67,6 +78,22 @@ public sealed class RoomGameState : NetworkBehaviour, IStateAuthorityChanged
         if (!Object.HasStateAuthority || !Runner.IsSharedModeMasterClient)
         {
             return;
+        }
+
+        // 전원 초기화 확인 후 공통 종료 틱 확정
+        if (IsStarting && !HasEnded && !MatchTimer.IsRunning && AllPlayersInGame(true))
+        {
+            MatchTimer = TickTimer.CreateFromSeconds(Runner, MatchDuration);
+        }
+
+        if (!HasEnded && MatchTimer.Expired(Runner))
+        {
+            CaptureResults();
+        }
+
+        if (IsStarting && HasEnded && !this.isUnloading && AllPlayersInGame(false))
+        {
+            FinishReturn();
         }
 
         PlayerRef next = GetNextMaster();
@@ -138,11 +165,14 @@ public sealed class RoomGameState : NetworkBehaviour, IStateAuthorityChanged
         try
         {
             // 현재 참가자의 시작 상태를 잠그고 추가 참가와 로비 노출 차단
+            MatchTimer = TickTimer.None;
+            HasEnded = false;
+            ResultCount = 0;
             IsStarting = true;
             runner.SessionInfo.IsOpen = false;
             runner.SessionInfo.IsVisible = false;
             OnRoomChanged();
-            await runner.LoadScene(SceneRef.FromIndex(gameIndex), LoadSceneMode.Single);
+            await runner.LoadScene(SceneRef.FromIndex(gameIndex), LoadSceneMode.Additive);
         }
         catch (Exception exception)
         {
@@ -165,6 +195,78 @@ public sealed class RoomGameState : NetworkBehaviour, IStateAuthorityChanged
     }
 
 
+    // 현재 참가자 전원의 경기 진입 또는 결과 확인 완료 여부 조회
+    private bool AllPlayersInGame(bool expected)
+    {
+        // 아직 복제되지 않은 플레이어의 완료 오판 방지
+        foreach (PlayerRef id in Runner.ActivePlayers)
+        {
+            if (!this.session.Players.TryGetValue(id, out PlayerRoomState player) ||
+                player == null || player.IsInGame != expected)
+            {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+
+    // 종료 틱의 닉네임과 누적 경험치를 결과 원본으로 고정
+    private void CaptureResults()
+    {
+        // 결과 확인 중 퇴장과 초기화가 발생해도 점수 보존
+        int count = 0;
+        var results = Results;
+
+        foreach (PlayerRoomState player in this.session.Players.Values)
+        {
+            if (player == null || !player.IsInGame || count >= SharedSession.MaxPlayers)
+            {
+                continue;
+            }
+
+            results.Set(count++, new MatchResult { Player = player.Player, Nickname = player.Nickname, Score = player.Experience });
+        }
+
+        ResultCount = count;
+        HasEnded = true;
+        OnRoomChanged();
+    }
+
+
+    // 전원 결과 확인 후 게임 씬만 해제하고 같은 방 재개
+    private async void FinishReturn()
+    {
+        // 중복 씬 해제 방지
+        this.isUnloading = true;
+
+        try
+        {
+            int index = SceneUtility.GetBuildIndexByScenePath("Assets/Scenes/GamePlay.unity");
+            await Runner.UnloadScene(SceneRef.FromIndex(index));
+
+            if (Object != null && Object.IsValid && Object.HasStateAuthority)
+            {
+                MatchTimer = TickTimer.None;
+                IsStarting = false;
+                Runner.SessionInfo.IsOpen = true;
+                Runner.SessionInfo.IsVisible = true;
+                OnRoomChanged();
+            }
+        }
+        catch (Exception exception)
+        {
+            // 실패한 씬 상태에서 재시작 차단
+            Debug.LogException(exception, this);
+        }
+        finally
+        {
+            this.isUnloading = false;
+        }
+    }
+
+
     // 시작 상태와 권한 변경을 로컬 UI에 전달
     private void OnRoomChanged()
     {
@@ -174,4 +276,15 @@ public sealed class RoomGameState : NetworkBehaviour, IStateAuthorityChanged
             this.session.NotifyRoomChanged();
         }
     }
+}
+
+/// <summary>
+/// 경기 종료 시 참가자 식별자와 닉네임 및 점수 스냅샷
+/// </summary>
+public struct MatchResult : INetworkStruct
+{
+    // 결과 표시용 확정 데이터
+    public PlayerRef Player;
+    public NetworkString<_32> Nickname;
+    public int Score;
 }
