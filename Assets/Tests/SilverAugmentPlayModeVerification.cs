@@ -97,6 +97,20 @@ public static partial class SilverAugmentPlayModeVerification
         try
         {
             await StartRunner();
+
+            if (SessionState.GetBool(SharedOnlyKey, false))
+            {
+                await VerifySharedInputAudit();
+                Check(errorCount == 0, "Shared 플레이 중 오류 로그 없음");
+                exitCode = 0;
+                return;
+            }
+
+            if (SessionState.GetBool(AuditKey, false))
+            {
+                await VerifyAugmentAudit();
+            }
+
             await VerifyShieldOverlay();
             await VerifySelection();
             await VerifyAttackAndMovement();
@@ -124,6 +138,11 @@ public static partial class SilverAugmentPlayModeVerification
                 await VerifyDiamondGrowthAndSkills();
             }
 
+            if (SessionState.GetBool(AuditKey, false))
+            {
+                await VerifySharedInputAudit();
+            }
+
             Check(errorCount == 0, "플레이 중 오류 로그 없음");
             exitCode = 0;
         }
@@ -143,11 +162,15 @@ public static partial class SilverAugmentPlayModeVerification
             }
 
             Directory.CreateDirectory(Path.GetDirectoryName(ResultPath));
-            string resultPath = SessionState.GetBool(DiamondKey, false) ? "Logs/DiamondAugmentVerification.txt" :
+            string resultPath = SessionState.GetBool(SharedOnlyKey, false) ? "Logs/AugmentSharedAuditVerification.txt" :
+                SessionState.GetBool(AuditKey, false) ? "Logs/AugmentAuditVerification.txt" :
+                SessionState.GetBool(DiamondKey, false) ? "Logs/DiamondAugmentVerification.txt" :
                 SessionState.GetBool(GoldKey, false) ? "Logs/GoldAugmentVerification.txt" : ResultPath;
             File.WriteAllLines(resultPath, Results, new System.Text.UTF8Encoding(false));
             SessionState.SetBool(GoldKey, false);
             SessionState.SetBool(DiamondKey, false);
+            SessionState.SetBool(AuditKey, false);
+            SessionState.SetBool(SharedOnlyKey, false);
             SessionState.SetInt(ExitKey, exitCode);
             EditorApplication.ExitPlaymode();
         }

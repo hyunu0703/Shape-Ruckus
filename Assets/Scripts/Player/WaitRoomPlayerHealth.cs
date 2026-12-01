@@ -807,6 +807,14 @@ public sealed class WaitRoomPlayerHealth : NetworkBehaviour
             ? 1f + GoldAugmentCatalog.ShieldDamageBonus : 1f;
         float shieldRate = shieldMultiplier * (1f - reduction - barrierReduction);
         shieldDamage = Mathf.Min(shield, Mathf.RoundToInt(damage * shieldRate));
+
+        if (shield > shieldDamage)
+        {
+            // 보호막이 남는 타격은 흡수량 반올림과 무관하게 체력으로 넘기지 않는 처리
+            healthDamage = 0;
+            return;
+        }
+
         int spentOnShield = Mathf.CeilToInt(shieldDamage / shieldRate);
         healthDamage = Mathf.Min(health, Mathf.RoundToInt(Mathf.Max(0, damage - spentOnShield) * (1f - reduction)));
     }
