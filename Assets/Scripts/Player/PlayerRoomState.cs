@@ -52,7 +52,7 @@ public sealed class PlayerRoomState : NetworkBehaviour
     private NetworkArray<int> SelectedAugments => default;
     private readonly int[] rerollOptions = new int[LaterAugmentOptionCount];
     private readonly bool[] usedRerolls = new bool[LaterAugmentOptionCount];
-    private readonly int[] availableCandidates = new int[SilverAugmentCatalog.Count];
+    private readonly int[] availableCandidates = new int[SilverAugmentCatalog.Count + GoldAugmentCatalog.Count];
     private int rerollLevel;
     private int lastAugmentSelectionFrame = -1;
 
@@ -62,6 +62,11 @@ public sealed class PlayerRoomState : NetworkBehaviour
 
     // 선택 원본에서 파생되는 실버 일시 효과 소유자
     internal SilverAugmentState SilverAugments { get; private set; }
+
+    // 골드 일시 효과와 경기 중 영구 체력 성장 중첩
+    internal GoldAugmentState GoldAugments { get; private set; }
+    [Networked]
+    internal int FeastStacks { get; private set; }
 
     // 도달한 레벨에 따른 최대 체력 및 공격력 상승률
     private const int BonusLevelInterval = 3;
@@ -137,6 +142,7 @@ public sealed class PlayerRoomState : NetworkBehaviour
         if (TryGetComponent(out this.health))
         {
             SilverAugments = new SilverAugmentState(this, this.health);
+            GoldAugments = new GoldAugmentState(this, this.health, GetComponent<WaitRoomPlayerShooting>());
         }
     }
 
@@ -201,9 +207,15 @@ public sealed class PlayerRoomState : NetworkBehaviour
 
         if (this.health != null)
         {
-            int growthPercent = SelectedStartingAugment.HealthGrowthPercent;
-            int baseGrowthPercent = growthPercent > 0 ? growthPercent : DefaultHealthGrowthPercent;
-            this.health.IncreaseMaxHealth(CalculateStatGrowth(this.health.MaxHealth, baseGrowthPercent, level));
+            if (SelectedStartingAugment.Health > 0)
+            {
+                // 레벨 기본 체력에 실버와 골드 체력 증가율을 한 번만 합산
+                RefreshMaxHealth();
+            }
+            else
+            {
+                this.health.IncreaseMaxHealth(CalculateStatGrowth(this.health.MaxHealth, DefaultHealthGrowthPercent, level));
+            }
         }
 
         // 연출 중 쌓인 경험치가 다음 레벨 기준도 충족하면 이어서 예약
@@ -254,7 +266,7 @@ public sealed class PlayerRoomState : NetworkBehaviour
             return option;
         }
 
-        EnsureSilverOptions(level);
+        EnsureAugmentOptions(level);
         return this.rerollOptions[option - 1];
     }
 
@@ -278,9 +290,9 @@ public sealed class PlayerRoomState : NetworkBehaviour
             return false;
         }
 
-        // 현재 카드와 기보유 증강을 제외한 실버 후보로 교체
-        EnsureSilverOptions(level);
-        candidate = DrawSilverCandidate();
+        // 현재 카드와 기보유 증강을 제외한 실버 및 골드 후보로 교체
+        EnsureAugmentOptions(level);
+        candidate = DrawAugmentCandidate();
 
         if (candidate == 0)
         {
@@ -293,8 +305,8 @@ public sealed class PlayerRoomState : NetworkBehaviour
     }
 
 
-    // 새 선택 레벨의 실버 후보 세 장을 한 번만 추첨
-    private void EnsureSilverOptions(int level)
+    // 새 선택 레벨의 실버 및 골드 후보 세 장을 한 번만 추첨
+    private void EnsureAugmentOptions(int level)
     {
         // UI 재연결과 일반 갱신에서 기존 후보 및 리롤 사용 상태 유지
         if (this.rerollLevel == level)
@@ -308,23 +320,24 @@ public sealed class PlayerRoomState : NetworkBehaviour
 
         for (int index = 0; index < this.rerollOptions.Length; index++)
         {
-            this.rerollOptions[index] = DrawSilverCandidate();
+            this.rerollOptions[index] = DrawAugmentCandidate();
         }
     }
 
 
     // 보유 여부와 직업 조건을 반영한 후보 균등 추첨
-    private int DrawSilverCandidate()
+    private int DrawAugmentCandidate()
     {
         // 이미 보이는 카드와 선택한 증강 및 즉발 직업의 투사체 속도 증강 제외
         int count = 0;
 
-        for (int candidate = 1; candidate <= SilverAugmentCatalog.Count; candidate++)
+        for (int index = 0; index < this.availableCandidates.Length; index++)
         {
-            var id = (SilverAugmentCatalog.Id)candidate;
+            int candidate = index < SilverAugmentCatalog.Count ? index + 1 :
+                GoldAugmentCatalog.FirstId + index - SilverAugmentCatalog.Count;
 
-            if (HasSilverAugment(id) || System.Array.IndexOf(this.rerollOptions, candidate) >= 0 ||
-                (id == SilverAugmentCatalog.Id.SteadyAim && SelectedStartingAugment.UsesTriangleBullet))
+            if (!IsSelectableAugment(candidate) || HasAugment(candidate) ||
+                System.Array.IndexOf(this.rerollOptions, candidate) >= 0)
             {
                 continue;
             }
@@ -339,21 +352,81 @@ public sealed class PlayerRoomState : NetworkBehaviour
     // 시작 직업 슬롯을 제외한 네트워크 선택 원본 조회
     internal bool HasSilverAugment(SilverAugmentCatalog.Id id)
     {
-        // 초기화 전과 잘못된 식별자의 네트워크 배열 접근 차단
-        if (Object == null || !Object.IsValid || id == SilverAugmentCatalog.Id.None)
+        // 등급별 식별자를 공통 보유 원본으로 전달
+        return SilverAugmentCatalog.IsValid((int)id) && HasAugment((int)id);
+    }
+
+
+    // 골드 보유 여부를 공통 선택 원본에서 조회
+    internal bool HasGoldAugment(GoldAugmentCatalog.Id id)
+    {
+        // 실버와 겹치지 않는 골드 식별자 범위 확인
+        return GoldAugmentCatalog.IsValid((int)id) && HasAugment((int)id);
+    }
+
+
+    // 직업과 구현 상태에 따른 실제 선택 가능 여부 조회
+    internal bool IsSelectableAugment(int candidate)
+    {
+        // 즉발 직업의 무효 속도 효과와 스킬 미구현 네 증강 제외
+        return SilverAugmentCatalog.IsValid(candidate)
+            ? candidate != (int)SilverAugmentCatalog.Id.SteadyAim || !SelectedStartingAugment.UsesTriangleBullet
+            : GoldAugmentCatalog.IsSelectable(candidate);
+    }
+
+
+    // 등급과 무관한 증강 보유 여부 조회
+    internal bool HasAugment(int candidate)
+    {
+        // 초기화 전과 미선택 번호의 네트워크 배열 접근 차단
+        if (Object == null || !Object.IsValid || candidate == 0)
         {
             return false;
         }
 
         for (int slot = 1; slot < AugmentSlotCount; slot++)
         {
-            if (SelectedAugments[slot] == (int)id)
+            if (SelectedAugments[slot] == candidate)
             {
                 return true;
             }
         }
 
         return false;
+    }
+
+
+    // 증강 증가분을 제외한 현재 레벨의 직업 최대 체력 조회
+    internal int GetBaseMaxHealth()
+    {
+        // 포식 성장 기준을 선택 시점 체력이 아닌 레벨 성장 원본에 고정
+        var starting = SelectedStartingAugment;
+        return CalculateGrownStat(starting.Health, starting.HealthGrowthPercent);
+    }
+
+
+    // 레벨 기본 체력과 실버 및 골드 체력 보너스 합산
+    internal void RefreshMaxHealth()
+    {
+        // 체력 원본 변경은 기존 체력 API에서 잃은 체력량을 유지하며 처리
+        float bonus = HasSilverAugment(SilverAugmentCatalog.Id.SturdyFoundation) ? SilverAugmentCatalog.MaxHealthBonus : 0f;
+        bonus += FeastStacks * GoldAugmentCatalog.FeastHealthPerStack;
+        this.health.SetMaxHealth(Mathf.RoundToInt(GetBaseMaxHealth() * (1f + bonus)));
+    }
+
+
+    // 승인된 처치의 영구 체력 중첩을 상한 이내로 적용
+    internal void AddFeastStack()
+    {
+        // 상태 권한과 실제 보유 여부 및 최대 중첩 확인
+        if (!Object.HasStateAuthority || !HasGoldAugment(GoldAugmentCatalog.Id.FeastGrowth) ||
+            FeastStacks >= GoldAugmentCatalog.FeastMaxStacks)
+        {
+            return;
+        }
+
+        FeastStacks++;
+        RefreshMaxHealth();
     }
 
 
@@ -380,10 +453,9 @@ public sealed class PlayerRoomState : NetworkBehaviour
             var augment = GetStartingAugment(candidate);
             this.health.SetMaxHealth(CalculateGrownStat(augment.Health, augment.HealthGrowthPercent));
         }
-        else if (SilverAugments == null || !SilverAugmentCatalog.IsValid(candidate) ||
-            HasSilverAugment((SilverAugmentCatalog.Id)candidate))
+        else if (SilverAugments == null || GoldAugments == null || !IsSelectableAugment(candidate) || HasAugment(candidate))
         {
-            // 유효한 전투 캐릭터의 미보유 실버 증강만 확정
+            // 실버와 골드 모두 미보유이면서 현재 구현된 후보만 확정
             return false;
         }
 
@@ -393,7 +465,14 @@ public sealed class PlayerRoomState : NetworkBehaviour
 
         if (level != AugmentLevels[0])
         {
-            SilverAugments.OnSelected((SilverAugmentCatalog.Id)candidate, Runner.SimulationTime);
+            if (SilverAugmentCatalog.IsValid(candidate))
+            {
+                SilverAugments.OnSelected((SilverAugmentCatalog.Id)candidate, Runner.SimulationTime);
+            }
+            else
+            {
+                GoldAugments.OnSelected((GoldAugmentCatalog.Id)candidate);
+            }
         }
 
         this.lastAugmentSelectionFrame = Time.frameCount;

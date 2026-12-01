@@ -439,12 +439,14 @@ internal sealed class AugmentSelectionView
     }
 
 
-    // 실버 카드에 등급과 이름 및 실제 효과 표시
+    // 실버와 골드 카드에 등급과 이름 및 실제 효과 표시
     private static void SetCandidateLabel(TextMeshProUGUI label, int candidate)
     {
         // 전투 규칙과 같은 카탈로그 원본에서 이름과 수치 설명 조회
-        var definition = SilverAugmentCatalog.Get(candidate);
-        label.SetText($"<size=60%><color=#666666>실버</color></size>\n\n{definition.Name}\n\n<size=60%>{definition.Description}</size>");
+        bool isGold = GoldAugmentCatalog.IsValid(candidate);
+        var definition = isGold ? GoldAugmentCatalog.Get(candidate) : SilverAugmentCatalog.Get(candidate);
+        string grade = isGold ? "<color=#956500>골드</color>" : "<color=#666666>실버</color>";
+        label.SetText($"<size=60%>{grade}</size>\n\n{definition.Name}\n\n<size=60%>{definition.Description}</size>");
     }
 
 

@@ -59,8 +59,13 @@ public sealed class WaitRoomPlayerHealth : NetworkBehaviour
     // 보호막과 사망 폭발의 상태 권한 원본 및 전투 증강 참조
     [Networked]
     internal int Shield { get; private set; }
+    private const int ShieldSourceCount = 4;
+    [Networked, Capacity(ShieldSourceCount)]
+    private NetworkArray<int> ShieldAmounts => default;
+    [Networked, Capacity(ShieldSourceCount)]
+    private NetworkArray<TickTimer> ShieldTimers => default;
     [Networked]
-    private TickTimer ShieldTimer { get; set; }
+    private TickTimer SlowTimer { get; set; }
     [Networked]
     private TickTimer ExplosionTimer { get; set; }
     [Networked]
@@ -70,6 +75,14 @@ public sealed class WaitRoomPlayerHealth : NetworkBehaviour
     private int secondaryHitId;
     private PlayerRoomState player;
     private readonly List<WaitRoomPlayerHealth> explosionTargets = new();
+
+    internal enum ShieldSource
+    {
+        Periodic,
+        Emergency,
+        Skill,
+        Overheal
+    }
 
     private enum LifeState
     {
@@ -103,6 +116,10 @@ public sealed class WaitRoomPlayerHealth : NetworkBehaviour
     private bool CanTakeDamage => IsInWaitRoom && State == LifeState.Alive && !IsFrozen;
     internal bool CanUseAugments => CanTakeDamage && this.player != null && this.player.SilverAugments != null;
     internal bool IsPlayer => this.movement != null;
+    internal float SlowMultiplier => IsInWaitRoom && SlowTimer.IsRunning && !SlowTimer.Expired(Runner)
+        ? 1f - GoldAugmentCatalog.SlowFraction : 1f;
+    internal float ShieldGenerationMultiplier => this.player != null &&
+        this.player.HasGoldAugment(GoldAugmentCatalog.Id.ShieldAmplification) ? 1f + GoldAugmentCatalog.ShieldBonus : 1f;
     internal float? ExplosionRemaining => IsInWaitRoom && ExplosionTimer.IsRunning
         ? ExplosionTimer.RemainingTime(Runner) : null;
     internal int DisplayHealth => this.pendingDamage.Count > 0
@@ -181,10 +198,7 @@ public sealed class WaitRoomPlayerHealth : NetworkBehaviour
         }
 
         // 자연 만료는 보호막 파괴 증강의 발동 대상에서 제외
-        if (Shield > 0 && ShieldTimer.Expired(Runner))
-        {
-            ClearShield();
-        }
+        ExpireShields();
 
         if (State != LifeState.Alive && StateTimer.Expired(Runner))
         {
@@ -202,6 +216,7 @@ public sealed class WaitRoomPlayerHealth : NetworkBehaviour
 
         if (this.player != null && this.player.SilverAugments != null)
         {
+            this.player.GoldAugments.Tick(Runner.SimulationTime);
             this.player.SilverAugments.Tick(Runner.SimulationTime, Runner.DeltaTime);
         }
 
@@ -214,8 +229,16 @@ public sealed class WaitRoomPlayerHealth : NetworkBehaviour
         // 최대 체력 이내에서 회복하고 부족한 경우에만 다음 회복 예약
         float recoveryFraction = this.movement == null ? DummyRecoveryFraction : RecoveryFraction;
         int recovered = Mathf.CeilToInt(MaxHealth * recoveryFraction);
-        CurrentHealth += Mathf.Min(MaxHealth - CurrentHealth, recovered);
-        HealthRevision++;
+        if (IsPlayer)
+        {
+            // 기본 자동 회복도 초과 회복 전환과 같은 체력 변경 경로 사용
+            Heal(recovered);
+        }
+        else
+        {
+            CurrentHealth += Mathf.Min(MaxHealth - CurrentHealth, recovered);
+            HealthRevision++;
+        }
         RecoveryTimer = CurrentHealth < MaxHealth
             ? TickTimer.CreateFromSeconds(Runner, RecoveryInterval)
             : TickTimer.None;
@@ -255,7 +278,9 @@ public sealed class WaitRoomPlayerHealth : NetworkBehaviour
         DamageWindow++;
         StateTimer = TickTimer.CreateFromSeconds(Runner, InvulnerabilityDuration);
         ClearShield();
+        SlowTimer = TickTimer.None;
         this.player.SilverAugments.ResetLife(Runner.SimulationTime);
+        this.player.GoldAugments.ResetLife(Runner.SimulationTime);
     }
 
 
@@ -322,6 +347,7 @@ public sealed class WaitRoomPlayerHealth : NetworkBehaviour
             if (this.player != null && this.player.SilverAugments != null)
             {
                 this.player.SilverAugments.ResetLife(Runner.SimulationTime);
+                this.player.GoldAugments.ResetLife(Runner.SimulationTime);
             }
         }
     }
@@ -343,11 +369,14 @@ public sealed class WaitRoomPlayerHealth : NetworkBehaviour
             CurrentHealth += recovered;
             HealthRevision++;
         }
+
+        // 실버 회복과 기존 자동 회복의 초과분을 골드 보호막 전환에 전달
+        this.player.GoldAugments.OnOverheal(amount - recovered);
     }
 
 
     // 주기 보호막을 중첩 없이 생성하고 만료 시각 설정
-    internal void GrantShield(int amount, float duration)
+    internal void GrantShield(int amount, float duration, ShieldSource source = ShieldSource.Periodic)
     {
         // 보호막 상태의 단일 소유자에서 생존과 권한 확인
         if (amount <= 0 || duration <= 0f || !CanUseAugments || !Object.HasStateAuthority)
@@ -355,9 +384,124 @@ public sealed class WaitRoomPlayerHealth : NetworkBehaviour
             return;
         }
 
-        Shield = amount;
-        ShieldTimer = TickTimer.CreateFromSeconds(Runner, duration);
+        // 다른 출처의 보호막과 만료 시각은 보존하고 같은 출처만 교체
+        SetShieldSource(source, Mathf.RoundToInt(amount * ShieldGenerationMultiplier), duration);
+    }
+
+
+    // 초과 회복 보호막을 출처별 상한 안에서 누적
+    internal void AddOverhealShield(int amount)
+    {
+        // 보호막 증폭은 전환 잔여량 계산에서 이미 적용한 값 사용
+        if (amount <= 0 || !CanUseAugments || !Object.HasStateAuthority)
+        {
+            return;
+        }
+
+        int cap = Mathf.RoundToInt(MaxHealth * GoldAugmentCatalog.OverhealCap * ShieldGenerationMultiplier);
+        int shield = Mathf.Min(cap, ShieldAmounts[(int)ShieldSource.Overheal] + amount);
+        SetShieldSource(ShieldSource.Overheal, shield, GoldAugmentCatalog.OverhealDuration);
+    }
+
+
+    // 보호막 출처 한 개의 수치와 만료 시각 변경
+    private void SetShieldSource(ShieldSource source, int amount, float duration)
+    {
+        // 네트워크 배열을 상태 권한에서 수정한 뒤 표시 합계 갱신
+        var amounts = ShieldAmounts;
+        var timers = ShieldTimers;
+        amounts.Set((int)source, amount);
+        timers.Set((int)source, TickTimer.CreateFromSeconds(Runner, duration));
+        RecalculateShield();
+    }
+
+
+    // 출처별 보호막의 합계를 HUD와 피해 예측 원본에 반영
+    private void RecalculateShield()
+    {
+        // 독립 만료되는 보호막을 표시용 합계로 집계
+        int total = 0;
+
+        for (int index = 0; index < ShieldSourceCount; index++)
+        {
+            total += ShieldAmounts[index];
+        }
+
+        Shield = total;
         HealthRevision++;
+    }
+
+
+    // 자연 만료된 출처만 제거하고 파괴 보상은 발생시키지 않는 정리
+    private void ExpireShields()
+    {
+        // 다른 출처의 남은 보호막과 수명 보존
+        bool changed = false;
+        var amounts = ShieldAmounts;
+        var timers = ShieldTimers;
+
+        for (int index = 0; index < ShieldSourceCount; index++)
+        {
+            if (amounts[index] > 0 && timers[index].Expired(Runner))
+            {
+                amounts.Set(index, 0);
+                timers.Set(index, TickTimer.None);
+                changed = true;
+            }
+        }
+
+        if (changed)
+        {
+            RecalculateShield();
+        }
+    }
+
+
+    // 만료가 가까운 보호막부터 실제 흡수량 차감
+    private void ConsumeShield(int amount)
+    {
+        // 출처 수가 고정된 네 칸에서 가장 빠른 만료 우선 소모
+        var amounts = ShieldAmounts;
+        var timers = ShieldTimers;
+
+        while (amount > 0)
+        {
+            int selected = -1;
+            float nearestExpiry = float.PositiveInfinity;
+
+            for (int index = 0; index < ShieldSourceCount; index++)
+            {
+                float remaining = timers[index].RemainingTime(Runner) ?? 0f;
+
+                if (amounts[index] > 0 && remaining < nearestExpiry)
+                {
+                    selected = index;
+                    nearestExpiry = remaining;
+                }
+            }
+
+            if (selected < 0)
+            {
+                break;
+            }
+
+            int consumed = Mathf.Min(amounts[selected], amount);
+            amounts.Set(selected, amounts[selected] - consumed);
+            amount -= consumed;
+        }
+
+        RecalculateShield();
+    }
+
+
+    // 승인된 추격 효과를 대상의 현재 생명 구간에 적용
+    internal void ApplyPursuitSlow(int damageWindow)
+    {
+        // 무적과 사망 및 이전 생명에 대한 늦은 둔화 차단
+        if (Object.HasStateAuthority && CanTakeDamage && IsPlayer && DamageWindow == damageWindow)
+        {
+            SlowTimer = TickTimer.CreateFromSeconds(Runner, GoldAugmentCatalog.SlowDuration);
+        }
     }
 
 
@@ -366,7 +510,15 @@ public sealed class WaitRoomPlayerHealth : NetworkBehaviour
     {
         // 보호막 표시와 피해 예측이 같은 버전으로 갱신되도록 기록
         Shield = 0;
-        ShieldTimer = TickTimer.None;
+        var amounts = ShieldAmounts;
+        var timers = ShieldTimers;
+
+        for (int index = 0; index < ShieldSourceCount; index++)
+        {
+            amounts.Set(index, 0);
+            timers.Set(index, TickTimer.None);
+        }
+
         HealthRevision++;
     }
 
@@ -467,7 +619,8 @@ public sealed class WaitRoomPlayerHealth : NetworkBehaviour
 
     // 피격 결과를 현재 체력에 반영
     internal void ApplyDamage(NetworkBehaviourId shooter, int shotId, int damageWindow, int damage,
-        PlayerRef attacker, Vector2 hitOffset, Vector2 direction, int attackId = 0, bool isSecondary = false)
+        PlayerRef attacker, Vector2 hitOffset, Vector2 direction, int attackId = 0, bool isSecondary = false,
+        bool isSkill = false, bool isReflected = false)
     {
         // 대기실에 있는 대상의 상태 소유자만 체력 변경
         if (!IsInWaitRoom || !Object.HasStateAuthority || damage <= 0)
@@ -507,14 +660,11 @@ public sealed class WaitRoomPlayerHealth : NetworkBehaviour
         }
 
         // 이미 만료된 보호막으로 늦은 명중 피해를 흡수하지 않도록 정리
-        if (Shield > 0 && ShieldTimer.Expired(Runner))
-        {
-            ClearShield();
-        }
-
-        int absorbed = Mathf.Min(Shield, damage);
-        Shield -= absorbed;
-        int appliedDamage = Mathf.Min(CurrentHealth, damage - absorbed);
+        ExpireShields();
+        WaitRoomPlayerHealth source = FindCombatHealth(shooter);
+        CalculateDamageParts(damage, Shield, CurrentHealth, source, !isReflected, out int absorbed, out int appliedDamage);
+        ConsumeShield(absorbed);
+        bool brokeShield = absorbed > 0 && Shield == 0;
         CurrentHealth -= appliedDamage;
         HealthRevision++;
 
@@ -525,7 +675,9 @@ public sealed class WaitRoomPlayerHealth : NetworkBehaviour
             StateTimer = TickTimer.CreateFromSeconds(Runner, RespawnDelay);
             RecoveryTimer = TickTimer.None;
             ClearShield();
+            SlowTimer = TickTimer.None;
             this.player.SilverAugments.ResetLife(Runner.SimulationTime);
+            this.player.GoldAugments.ResetLife(Runner.SimulationTime);
 
             if (this.player.HasSilverAugment(SilverAugmentCatalog.Id.FinalExplosion))
             {
@@ -539,16 +691,20 @@ public sealed class WaitRoomPlayerHealth : NetworkBehaviour
         // 보호막 흡수 보상은 피해와 사망 상태 확정 후 적용
         if (absorbed > 0 && this.player != null && this.player.SilverAugments != null)
         {
-            this.player.SilverAugments.OnShieldDamaged(Shield == 0, Runner.SimulationTime);
+            this.player.SilverAugments.OnShieldDamaged(brokeShield, Runner.SimulationTime);
+
+            if (brokeShield)
+            {
+                this.player.GoldAugments.OnShieldBroken(Runner.SimulationTime);
+            }
         }
 
         // 플레이어끼리 승인된 피해만 전투 판정과 명중 및 처치 보상에 전달
-        WaitRoomPlayerHealth source = FindCombatHealth(shooter);
-
         if (IsPlayer && source != null && source.IsPlayer && source != this)
         {
             this.player.SilverAugments.RecordCombat(Runner.SimulationTime);
-            RPC_PlayerHit(shooter, attackId, State == LifeState.Dead, !isSecondary);
+            RPC_PlayerHit(shooter, attackId, State == LifeState.Dead, !isSecondary && !isSkill,
+                brokeShield, isSkill && !isSecondary);
 
             if (!isSecondary && appliedDamage > 0 && this.player.HasSilverAugment(SilverAugmentCatalog.Id.ThornArmor))
             {
@@ -560,6 +716,36 @@ public sealed class WaitRoomPlayerHealth : NetworkBehaviour
 
         RPC_ConfirmDamage(shotId, appliedDamage + absorbed, CurrentHealth, Shield,
             HealthRevision, DamageWindow, attacker, hitOffset, direction, isSecondary);
+    }
+
+
+    // 발사자 화면에서 확정 전 증폭 피해 예측
+    internal int PreviewIncomingDamage(int damage, WaitRoomPlayerHealth source)
+    {
+        // 표시 중 체력과 보호막을 사용해 기존 예측 수치에 대상 조건 반영
+        CalculateDamageParts(damage, DisplayShield, DisplayHealth, source, true, out int shieldDamage, out int healthDamage);
+        return shieldDamage + healthDamage;
+    }
+
+
+    // 마무리와 보호막 전용 증폭을 체력 초과 피해와 분리 계산
+    private void CalculateDamageParts(int damage, int shield, int health, WaitRoomPlayerHealth source,
+        bool allowAugments, out int shieldDamage, out int healthDamage)
+    {
+        // 플레이어 간 일반 공격과 스킬 및 폭발에 대상 조건 적용하고 반사 증폭 제외
+        bool canModify = allowAugments && IsPlayer && source != null && source.IsPlayer && source.player != null;
+
+        if (canModify && health <= MaxHealth * SilverAugmentCatalog.LowHealthThreshold &&
+            source.player.HasGoldAugment(GoldAugmentCatalog.Id.FinishingBlow))
+        {
+            damage = Mathf.RoundToInt(damage * (1f + GoldAugmentCatalog.FinisherBonus));
+        }
+
+        float shieldMultiplier = canModify && source.player.HasGoldAugment(GoldAugmentCatalog.Id.ShieldBreaker)
+            ? 1f + GoldAugmentCatalog.ShieldDamageBonus : 1f;
+        shieldDamage = Mathf.Min(shield, Mathf.RoundToInt(damage * shieldMultiplier));
+        int spentOnShield = Mathf.CeilToInt(shieldDamage / shieldMultiplier);
+        healthDamage = Mathf.Min(health, Mathf.Max(0, damage - spentOnShield));
     }
 
 
@@ -578,7 +764,8 @@ public sealed class WaitRoomPlayerHealth : NetworkBehaviour
 
     // 피격 대상이 승인한 명중 결과를 발신자 상태 권한에 전달
     [Rpc(RpcSources.StateAuthority, RpcTargets.All, TickAligned = false)]
-    private void RPC_PlayerHit(NetworkBehaviourId sourceId, int attackId, bool killed, bool isNormalAttack)
+    private void RPC_PlayerHit(NetworkBehaviourId sourceId, int attackId, bool killed, bool isNormalAttack,
+        bool brokeShield, bool isSkill)
     {
         // 허수아비와 사라진 발신자 및 방 이탈 후 보상 제외
         WaitRoomPlayerHealth source = FindCombatHealth(sourceId);
@@ -586,6 +773,14 @@ public sealed class WaitRoomPlayerHealth : NetworkBehaviour
         if (!IsInWaitRoom || source == null || !source.IsPlayer || !source.Object.HasStateAuthority)
         {
             return;
+        }
+
+        // 영구 체력 성장을 먼저 적용해 실버 처치 회복이 새 최대 체력 기준을 사용하도록 연결
+        source.player.GoldAugments.OnPlayerHit(Id, DamageWindow, attackId, killed, isNormalAttack, brokeShield, Runner.SimulationTime);
+
+        if (isSkill)
+        {
+            source.player.GoldAugments.OnSkillHit(attackId, Runner.SimulationTime);
         }
 
         source.player.SilverAugments.OnPlayerHit(attackId, killed, isNormalAttack, Runner.SimulationTime);
@@ -600,7 +795,7 @@ public sealed class WaitRoomPlayerHealth : NetworkBehaviour
         if (IsInWaitRoom && Runner.TryFindBehaviour(targetId, out WaitRoomPlayerHealth target) && target != this)
         {
             target.ApplyDamage(Id, eventId, damageWindow, damage, Object.StateAuthority,
-                Vector2.zero, Vector2.zero, isSecondary: true);
+                Vector2.zero, Vector2.zero, isSecondary: true, isReflected: true);
         }
     }
 

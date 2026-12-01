@@ -20,6 +20,7 @@ public static class SilverAugmentPlayModeVerification
     // 배치 실행과 도메인 재로드 사이 검증 수명 보관
     private const string PendingKey = "SilverAugmentVerification.Pending";
     private const string ExitKey = "SilverAugmentVerification.Exit";
+    private const string GoldKey = "SilverAugmentVerification.Gold";
     private const string ResultPath = "Logs/SilverAugmentVerification.txt";
     private const string PrefabPath = "Assets/Prefabs/WaitRoomPlayer.prefab";
     private const BindingFlags PrivateInstance = BindingFlags.Instance | BindingFlags.NonPublic;
@@ -57,6 +58,15 @@ public static class SilverAugmentPlayModeVerification
     }
 
 
+    // 실버 회귀와 골드 조합 검증의 배치 실행 진입점
+    public static void RunGold()
+    {
+        // 기존 오프라인 실행 환경을 공유하고 골드 시나리오만 추가
+        SessionState.SetBool(GoldKey, true);
+        Run();
+    }
+
+
     // 플레이 진입 시 검증 시작 및 종료 코드 전달
     private static void OnPlayModeChanged(PlayModeStateChange state)
     {
@@ -76,6 +86,9 @@ public static class SilverAugmentPlayModeVerification
     // 네트워크 실행과 전투 및 UI 시나리오 순차 검증
     private static async void VerifyAsync()
     {
+        // 새 검증 복사본의 에디터 시작 지연 작업이 끝난 뒤 게임 오류 계측 시작
+        await Wait(0.5f);
+
         // 예외 발생 시에도 결과 파일과 종료 상태 보존
         int exitCode = 1;
         Application.logMessageReceived += CountErrors;
@@ -89,6 +102,16 @@ public static class SilverAugmentPlayModeVerification
             await VerifyHealing();
             await VerifyShield();
             await VerifyReflectionAndExplosion();
+
+            if (SessionState.GetBool(GoldKey, false))
+            {
+                await VerifyGoldSelection();
+                await VerifyGoldGrowthAndAttack();
+                await VerifyGoldProtection();
+                await VerifyGoldAmmoAndPursuit();
+                await VerifySkillHooks();
+            }
+
             Check(errorCount == 0, "플레이 중 오류 로그 없음");
             exitCode = 0;
         }
@@ -108,7 +131,9 @@ public static class SilverAugmentPlayModeVerification
             }
 
             Directory.CreateDirectory(Path.GetDirectoryName(ResultPath));
-            File.WriteAllLines(ResultPath, Results, new System.Text.UTF8Encoding(false));
+            string resultPath = SessionState.GetBool(GoldKey, false) ? "Logs/GoldAugmentVerification.txt" : ResultPath;
+            File.WriteAllLines(resultPath, Results, new System.Text.UTF8Encoding(false));
+            SessionState.SetBool(GoldKey, false);
             SessionState.SetInt(ExitKey, exitCode);
             EditorApplication.ExitPlaymode();
         }
@@ -176,13 +201,15 @@ public static class SilverAugmentPlayModeVerification
 
         foreach (TextMeshProUGUI label in canvasObject.GetComponentsInChildren<TextMeshProUGUI>())
         {
-            hasDescription |= label.text.Contains(SilverAugmentCatalog.Get(rerolled).Name) && label.text.Contains("실버");
+            bool isGold = GoldAugmentCatalog.IsValid(rerolled);
+            var definition = isGold ? GoldAugmentCatalog.Get(rerolled) : SilverAugmentCatalog.Get(rerolled);
+            hasDescription |= label.text.Contains(definition.Name) && label.text.Contains(isGold ? "골드" : "실버");
         }
 
-        Check(hasDescription, "선택 카드의 실버 등급 및 이름·효과 표시");
+        Check(hasDescription, "선택 카드의 등급 및 이름·효과 표시");
         FindButton(canvasObject, "증강 1").onClick.Invoke();
         await Wait(0.3f);
-        Check(player.HasSilverAugment((SilverAugmentCatalog.Id)rerolled), "실버 UI 선택의 실제 보유 상태 반영");
+        Check(player.HasAugment(rerolled), "증강 UI 선택의 실제 보유 상태 반영");
         SetProperty(player, "ConfirmedLevelIndex", 5);
         Check(player.GetAugmentOption(6, 1) != rerolled && player.GetAugmentOption(6, 2) != rerolled &&
             player.GetAugmentOption(6, 3) != rerolled, "다음 레벨에서 기보유 증강 후보 제외");
@@ -257,6 +284,10 @@ public static class SilverAugmentPlayModeVerification
 
         while (EditorApplication.timeSinceStartup < deadline)
         {
+            // 점사 예약탄도 기존 발사 함수로 생성한 뒤 오프라인 이동 판정 진행
+            shooting.enabled = true;
+            Invoke(shooting, "AdvanceBurst", Time.timeAsDouble);
+            shooting.enabled = false;
             Invoke(shooting, "AdvanceBullets", true);
             Invoke(shooting, "ReloadAmmo", Time.timeAsDouble);
             await Wait(0.02f);
@@ -269,9 +300,8 @@ public static class SilverAugmentPlayModeVerification
     {
         PlayerRoomState player = SpawnPlayer();
         var health = player.GetComponent<WaitRoomPlayerHealth>();
-        int originalMax = health.MaxHealth;
         Choose(player, SilverAugmentCatalog.Id.SturdyFoundation);
-        Check(health.MaxHealth == originalMax + Mathf.RoundToInt(originalMax * 0.08f), "튼튼한 기초 최대 체력 8% 증가");
+        Check(health.MaxHealth == Mathf.RoundToInt(player.GetBaseMaxHealth() * 1.08f), "튼튼한 기초 최대 체력 8% 증가");
         Choose(player, SilverAugmentCatalog.Id.FirstAid);
         SetProperty(health, "CurrentHealth", Mathf.FloorToInt(health.MaxHealth * 0.2f));
         int before = health.CurrentHealth;
@@ -408,15 +438,308 @@ public static class SilverAugmentPlayModeVerification
         await Wait(0.15f);
         secondBefore = secondHealth.CurrentHealth;
         int farBefore = far.GetComponent<WaitRoomPlayerHealth>().CurrentHealth;
-        Damage(firstHealth, secondHealth, firstHealth.CurrentHealth);
+        int lethalDamage = firstHealth.CurrentHealth;
+        Damage(firstHealth, secondHealth, lethalDamage);
         Check(firstHealth.IsDead && firstHealth.ExplosionRemaining > 0f, "최후의 폭발 사망 후 예고 예약");
-        Check(secondHealth.CurrentHealth == secondBefore - Mathf.RoundToInt((firstBefore - 100) * 0.1f),
+        Check(secondHealth.CurrentHealth == secondBefore - Mathf.RoundToInt(lethalDamage * 0.1f),
             "치명타 직후 반사만 적용하고 폭발 지연");
         secondBefore = secondHealth.CurrentHealth;
         await Wait(0.85f);
         Check(secondBefore - secondHealth.CurrentHealth == Mathf.RoundToInt(firstHealth.MaxHealth * 0.5f),
             "최후의 폭발 예고 후 반경 내 최대 체력 50% 피해");
         Check(far.GetComponent<WaitRoomPlayerHealth>().CurrentHealth == farBefore, "폭발 반경 밖 대상 피해 없음");
+        ClearPlayers();
+    }
+
+
+    // 실버와 골드의 중복 제외 및 스킬 후보 차단 검증
+    private static async Task VerifyGoldSelection()
+    {
+        PlayerRoomState player = SpawnPlayer();
+        Choose(player, SilverAugmentCatalog.Id.SturdyFoundation);
+        ChooseGold(player, GoldAugmentCatalog.Id.ReserveMagazine);
+        SetProperty(player, "ConfirmedLevelIndex", 8);
+        bool sawSilver = false;
+        bool sawGold = false;
+
+        // 반복 추첨에서 구현된 두 등급과 미보유 조건을 함께 확인
+        for (int iteration = 0; iteration < 40; iteration++)
+        {
+            SetField(player, "rerollLevel", -1);
+
+            for (int option = 1; option <= 3; option++)
+            {
+                int candidate = player.GetAugmentOption(9, option);
+                Check(!player.HasAugment(candidate) && player.IsSelectableAugment(candidate), "통합 후보의 미보유 및 구현 상태 확인");
+                sawGold |= GoldAugmentCatalog.IsValid(candidate);
+                sawSilver |= SilverAugmentCatalog.IsValid(candidate);
+            }
+        }
+
+        Check(sawSilver && sawGold, "실버와 골드 통합 후보 등장");
+        ((int[])GetField(player, "rerollOptions"))[0] = (int)GoldAugmentCatalog.Id.ReserveMagazine;
+        SetField(player, "lastAugmentSelectionFrame", -1);
+        Check(!player.TrySelectAugment(9, 1), "기보유 골드 강제 후보 선택도 거절");
+
+        foreach (GoldAugmentCatalog.Id id in new[] { GoldAugmentCatalog.Id.SkillBarrier,
+            GoldAugmentCatalog.Id.SkillAmplification, GoldAugmentCatalog.Id.CrossAttack, GoldAugmentCatalog.Id.CombatCycle })
+        {
+            Check(!player.IsSelectableAugment((int)id), "스킬 미구현 후보 제외: " + id);
+        }
+
+        // 실제 선택창에서 골드 이름과 효과 및 선택 반영 확인
+        ((int[])GetField(player, "rerollOptions"))[0] = (int)GoldAugmentCatalog.Id.LongRange;
+        var canvasObject = new GameObject("Gold Verification Canvas", typeof(Canvas));
+        canvasObject.GetComponent<Canvas>().renderMode = RenderMode.ScreenSpaceOverlay;
+        var font = (TMP_FontAsset)GetField(player.GetComponent<WaitRoomPlayerHud>(), "nicknameFont");
+        var view = new AugmentSelectionView(canvasObject.transform, session, font);
+        view.Bind(player);
+        await Wait(0.35f);
+        bool goldLabel = false;
+
+        foreach (TextMeshProUGUI label in canvasObject.GetComponentsInChildren<TextMeshProUGUI>())
+        {
+            goldLabel |= label.text.Contains("골드") && label.text.Contains("장거리 사격");
+        }
+
+        Check(goldLabel, "골드 카드 이름과 등급 표시");
+        FindButton(canvasObject, "증강 1").onClick.Invoke();
+        await Wait(0.3f);
+        Check(player.HasGoldAugment(GoldAugmentCatalog.Id.LongRange), "실제 골드 카드 선택 반영");
+        float range = (float)GetProperty(player.GetComponent<WaitRoomPlayerShooting>(), "AttackRange");
+        Check(Mathf.Approximately(range, player.SelectedStartingAugment.Range + 2f), "장거리 사격 사거리 증가");
+        view.Bind(null);
+        UnityEngine.Object.Destroy(canvasObject);
+        ClearPlayers();
+    }
+
+
+    // 영구 체력 성장과 실버 처치 회복 및 다탄 추가 피해 검증
+    private static async Task VerifyGoldGrowthAndAttack()
+    {
+        PlayerRoomState source = SpawnPlayer();
+        Choose(source, SilverAugmentCatalog.Id.SturdyFoundation);
+        ChooseGold(source, GoldAugmentCatalog.Id.FeastGrowth);
+        Choose(source, SilverAugmentCatalog.Id.HuntingReward);
+        var health = source.GetComponent<WaitRoomPlayerHealth>();
+
+        // 처치 성장 상한과 새 최대 체력 기준의 실버 회복 확인
+        for (int kill = 1; kill <= 6; kill++)
+        {
+            var victim = SpawnPlayer().GetComponent<WaitRoomPlayerHealth>();
+            SetProperty(health, "CurrentHealth", health.MaxHealth / 2);
+            int before = health.CurrentHealth;
+            int beforeMax = health.MaxHealth;
+            Damage(victim, health, victim.MaxHealth);
+            int expectedMax = Mathf.RoundToInt(source.GetBaseMaxHealth() * (1.08f + Mathf.Min(kill, 5) * 0.05f));
+            Check(source.FeastStacks == Mathf.Min(kill, 5) && health.MaxHealth == expectedMax, "포식 성장 중첩과 상한 " + kill);
+            Check(health.CurrentHealth == before + expectedMax - beforeMax + Mathf.RoundToInt(expectedMax * 0.1f),
+                "성장 후 최대 체력 기준 실버 처치 회복 " + kill);
+            runner.Despawn(victim.Object);
+        }
+
+        ClearPlayers();
+        // 사망 폭발과 포식 성장의 조합도 실제 사망 상태에서 확인
+        source = SpawnPlayer();
+        ChooseGold(source, GoldAugmentCatalog.Id.FeastGrowth);
+        Choose(source, SilverAugmentCatalog.Id.FinalExplosion);
+        ChooseGold(source, GoldAugmentCatalog.Id.FinishingBlow);
+        var blastTarget = SpawnPlayer().GetComponent<WaitRoomPlayerHealth>();
+        blastTarget.SetMaxHealth(100000);
+        source.GetComponent<WaitRoomPlayerMovement>().TeleportForRespawn(Vector2.zero);
+        blastTarget.GetComponent<WaitRoomPlayerMovement>().TeleportForRespawn(Vector2.right);
+        int blastDamage = Mathf.RoundToInt(source.GetComponent<WaitRoomPlayerHealth>().MaxHealth * 0.5f);
+        SetProperty(blastTarget, "CurrentHealth", Mathf.CeilToInt(blastDamage * 1.1f));
+        await Wait(0.15f);
+        health = source.GetComponent<WaitRoomPlayerHealth>();
+        Damage(health, blastTarget, health.CurrentHealth);
+        await Wait(0.85f);
+        Check(health.IsDead && blastTarget.IsDead && source.FeastStacks == 1,
+            "사망 폭발의 마무리 일격 증폭과 처치 후 포식 성장 영구 중첩");
+        ClearPlayers();
+        source = SpawnPlayer(true, 2);
+        ChooseGold(source, GoldAugmentCatalog.Id.HealthPower);
+        ChooseGold(source, GoldAugmentCatalog.Id.AttackPreparation);
+        Choose(source, SilverAugmentCatalog.Id.OpeningRound);
+        ChooseGold(source, GoldAugmentCatalog.Id.FocusFire);
+        var target = SpawnPlayer(true, 1).GetComponent<WaitRoomPlayerHealth>();
+        target.SetMaxHealth(100000);
+        var shooting = source.GetComponent<WaitRoomPlayerShooting>();
+        source.GetComponent<WaitRoomPlayerMovement>().TeleportForRespawn(Vector2.zero);
+        target.GetComponent<WaitRoomPlayerMovement>().TeleportForRespawn(new Vector2(1.5f, 0f));
+        await Wait(3.15f);
+        int targetBefore = target.CurrentHealth;
+        Invoke(shooting, "TryStartBurst", Time.timeAsDouble, Vector2.right);
+        shooting.enabled = false;
+        await DriveShooting(shooting, 0.6f);
+        int baseDamage = source.GetAttackDamage(source.SelectedStartingAugment.Damage);
+        int flat = Mathf.RoundToInt(source.GetComponent<WaitRoomPlayerHealth>().MaxHealth * 0.05f);
+        int expected = Mathf.RoundToInt(baseDamage * 1.45f) * 3 + flat;
+        Check(targetBefore - target.CurrentHealth == expected,
+            $"공격 준비+첫 탄 합산 및 체력 추가 피해 3탄 분배 actual={targetBefore - target.CurrentHealth}, expected={expected}");
+        Check(Mathf.Approximately(source.GoldAugments.BeginNormalAttack(runner.SimulationTime).DamageBonus, 0f),
+            "공격 준비 다음 공격 소비");
+        Check(Mathf.Approximately(source.GoldAugments.BeginNormalAttack(runner.SimulationTime).FocusBonus, 0.05f),
+            "산탄 세 발 명중을 집중 사격 한 중첩으로 계산");
+
+        // 다음 실제 산탄에 이전 공격의 집중 배율을 동일하게 고정
+        targetBefore = target.CurrentHealth;
+        shooting.enabled = true;
+        Invoke(shooting, "TryStartBurst", Time.timeAsDouble, Vector2.right);
+        shooting.enabled = false;
+        await DriveShooting(shooting, 0.6f);
+        expected = 0;
+
+        for (int pellet = 0; pellet < 3; pellet++)
+        {
+            int share = flat / 3 + (pellet < flat % 3 ? 1 : 0);
+            expected += Mathf.RoundToInt((baseDamage + share) * 1.05f);
+        }
+
+        Check(targetBefore - target.CurrentHealth == expected, "집중 사격의 다음 공격 실제 투사체 피해와 공격 내 배율 고정");
+        ClearPlayers();
+    }
+
+
+    // 실버 보호막과 골드 증폭 및 회복 전환과 반격 검증
+    private static async Task VerifyGoldProtection()
+    {
+        PlayerRoomState player = SpawnPlayer();
+        ChooseGold(player, GoldAugmentCatalog.Id.EmergencyBarrier);
+        ChooseGold(player, GoldAugmentCatalog.Id.ShieldAmplification);
+        Choose(player, SilverAugmentCatalog.Id.AbsorptionEmber);
+        Choose(player, SilverAugmentCatalog.Id.ShieldAfterglow);
+        ChooseGold(player, GoldAugmentCatalog.Id.ShieldRetaliation);
+        var health = player.GetComponent<WaitRoomPlayerHealth>();
+        var attacker = SpawnPlayer().GetComponent<WaitRoomPlayerHealth>();
+        SetProperty(health, "CurrentHealth", health.MaxHealth / 5);
+        await Wait(0.15f);
+        int emergency = Mathf.RoundToInt(Mathf.RoundToInt(health.MaxHealth * 0.4f) * 1.5f);
+        Check(health.Shield == emergency, "위기 방벽과 보호막 증폭 조합");
+        health.GrantShield(100, 0.2f);
+        Check(health.Shield == emergency + 150, "서로 다른 보호막 출처 합산 및 실버 보호막 증폭");
+        await Wait(0.35f);
+        Check(health.Shield == emergency, "짧은 보호막 만료가 긴 보호막을 제거하지 않는 처리");
+        int before = health.CurrentHealth;
+        Damage(health, attacker, health.Shield + 10);
+        Check(health.CurrentHealth == before - 10 + Mathf.RoundToInt(health.MaxHealth * 0.03f), "골드 보호막에 실버 흡수 회복 적용");
+        Check(Mathf.Approximately(player.SilverAugments.GetMovementMultiplier(runner.SimulationTime), 1.08f),
+            "골드 보호막 파괴에 실버 이동 보너스 적용");
+        var modifiers = player.GoldAugments.BeginNormalAttack(runner.SimulationTime);
+        Check(modifiers.FlatDamage == Mathf.RoundToInt(health.MaxHealth * 0.05f) &&
+            player.GoldAugments.BeginNormalAttack(runner.SimulationTime).FlatDamage == 0, "방패 반격 한 공격 추가 피해 및 소비");
+        ClearPlayers();
+
+        player = SpawnPlayer();
+        ChooseGold(player, GoldAugmentCatalog.Id.Overhealing);
+        ChooseGold(player, GoldAugmentCatalog.Id.ShieldAmplification);
+        Choose(player, SilverAugmentCatalog.Id.Recuperation);
+        health = player.GetComponent<WaitRoomPlayerHealth>();
+        health.GrantShield(100, 6f);
+        health.Heal(200);
+        Check(health.Shield == 300, "초과 회복 50% 전환과 보호막 50% 증폭");
+        health.Heal(health.MaxHealth * 10);
+        int cap = Mathf.RoundToInt(health.MaxHealth * 0.1f * 1.5f);
+        Check(health.Shield == 150 + cap, "과잉 회복 보호막 출처별 상한");
+        player.SilverAugments.RecordCombat(runner.SimulationTime);
+        await Wait(4.2f);
+        Check(health.Shield == 150, "과잉 회복 만료 후 다른 보호막 유지");
+        await Wait(1.3f);
+        Check(health.Shield > 150, "실버 재정비의 초과 회복도 보호막으로 전환");
+        ClearPlayers();
+    }
+
+
+    // 게이지 확장과 부분 회복 및 추격과 마무리 검증
+    private static async Task VerifyGoldAmmoAndPursuit()
+    {
+        PlayerRoomState source = SpawnPlayer();
+        ChooseGold(source, GoldAugmentCatalog.Id.ReserveMagazine);
+        ChooseGold(source, GoldAugmentCatalog.Id.EmergencyReload);
+        Choose(source, SilverAugmentCatalog.Id.QuickReload);
+        ChooseGold(source, GoldAugmentCatalog.Id.HuntingMomentum);
+        var health = source.GetComponent<WaitRoomPlayerHealth>();
+        var shooting = source.GetComponent<WaitRoomPlayerShooting>();
+        Check(shooting.AmmoCapacity == 4 && shooting.AmmoCount == 4, "예비 탄창 최대 4칸과 추가 탄약 지급");
+        SetProperty(shooting, "AmmoCount", 0);
+        SetField(shooting, "nextReloadTime", Time.timeAsDouble + 2.0);
+        SetProperty(health, "CurrentHealth", health.MaxHealth / 5);
+        await Wait(0.15f);
+        Check(shooting.AmmoCount == 1, "긴급 장전 저체력 한 칸 회복");
+        var target = SpawnPlayer().GetComponent<WaitRoomPlayerHealth>();
+        Damage(target, health, target.MaxHealth);
+        Invoke(shooting, "ReloadAmmo", Time.timeAsDouble);
+        Check(Mathf.Abs((float)(double)GetField(shooting, "reloadDuration") - 2f / 1.5f) < 0.001f,
+            "사냥의 기세와 실버 신속 장전 회복 속도 합산");
+        Check(Mathf.Approximately(source.GoldAugments.GetMovementBonus(runner.SimulationTime), 0.1f), "사냥의 기세 이동 보너스");
+        ClearPlayers();
+
+        source = SpawnPlayer();
+        ChooseGold(source, GoldAugmentCatalog.Id.ShieldBreaker);
+        ChooseGold(source, GoldAugmentCatalog.Id.FinishingBlow);
+        ChooseGold(source, GoldAugmentCatalog.Id.RelentlessPursuit);
+        ChooseGold(source, GoldAugmentCatalog.Id.FocusFire);
+        Choose(source, SilverAugmentCatalog.Id.PursuingSteps);
+        health = source.GetComponent<WaitRoomPlayerHealth>();
+        shooting = source.GetComponent<WaitRoomPlayerShooting>();
+        target = SpawnPlayer().GetComponent<WaitRoomPlayerHealth>();
+        target.SetMaxHealth(100000);
+        target.GrantShield(50, 10f);
+        SetProperty(shooting, "AmmoCount", 2);
+        SetField(shooting, "nextReloadTime", Time.timeAsDouble + 2.0);
+        int before = target.CurrentHealth;
+        Damage(target, health, 100);
+        Check(target.Shield == 0 && before - target.CurrentHealth == 64, "방패 파쇄자 증폭을 보호막 구간에만 적용");
+        Check(shooting.AmmoCount == 2 && shooting.ReloadProgress >= 0.49f, "보호막 파괴 보상 0.5칸 진행률 반영");
+        shooting.RestoreAmmo(0.5f);
+        Check(shooting.AmmoCount == 3, "부분 게이지 보상 누적 시 완충");
+        Damage(target, health, 100);
+        Damage(target, health, 100);
+        Check(Mathf.Approximately(target.SlowMultiplier, 0.8f), "끈질긴 추격 세 번째 일반 공격 명중 둔화");
+        Check(Mathf.Approximately(source.GoldAugments.BeginNormalAttack(runner.SimulationTime).FocusBonus, 0.15f),
+            "집중 사격 공격 단위 중첩");
+        Damage(target, health, 100);
+        Damage(target, health, 100);
+        Check(Mathf.Approximately(source.GoldAugments.BeginNormalAttack(runner.SimulationTime).FocusBonus, 0.2f),
+            "집중 사격 20% 상한");
+        await Wait(1.15f);
+        Check(Mathf.Approximately(target.SlowMultiplier, 1f), "둔화 1초 만료와 6초 재사용 제한");
+        SetProperty(target, "CurrentHealth", 30000);
+        before = target.CurrentHealth;
+        Damage(target, health, 100);
+        Check(before - target.CurrentHealth == 120, "마무리 일격 30% 이하 피해 증가");
+        ClearPlayers();
+    }
+
+
+    // 선택 후보에서 제외한 스킬 네 증강의 연동 함수 검증
+    private static async Task VerifySkillHooks()
+    {
+        PlayerRoomState player = SpawnPlayer();
+        var selected = (NetworkArray<int>)GetProperty(player, "SelectedAugments");
+        selected.Set(1, (int)GoldAugmentCatalog.Id.SkillBarrier);
+        selected.Set(2, (int)GoldAugmentCatalog.Id.SkillAmplification);
+        selected.Set(3, (int)GoldAugmentCatalog.Id.CrossAttack);
+        selected.Set(4, (int)GoldAugmentCatalog.Id.CombatCycle);
+        var health = player.GetComponent<WaitRoomPlayerHealth>();
+        var shooting = player.GetComponent<WaitRoomPlayerShooting>();
+        var target = SpawnPlayer().GetComponent<WaitRoomPlayerHealth>();
+        Damage(target, health, 10);
+        Check(player.GoldAugments.GetSkillDamage(100, runner.SimulationTime) == 170, "스킬 증폭과 교차 스킬 피해 연동");
+        player.GoldAugments.OnSkillUsed();
+        Check(player.GoldAugments.GetSkillDamage(100, runner.SimulationTime) == 150, "교차 스킬 강화 사용 소비");
+        SetProperty(shooting, "AmmoCount", 1);
+        SetField(shooting, "nextReloadTime", Time.timeAsDouble + 2.0);
+        int id = ++shotId;
+        target.ApplyDamage(shooting.Id, id, target.DamageWindow, 10, runner.LocalPlayer, Vector2.zero,
+            Vector2.right, id, isSkill: true);
+        Check(health.Shield == Mathf.RoundToInt(health.MaxHealth * 0.2f) && shooting.AmmoCount == 2,
+            $"승인된 스킬 명중의 스킬 방벽과 전투 순환 연동 shield={health.Shield}, ammo={shooting.AmmoCount}");
+        Check(Mathf.Approximately(player.GoldAugments.BeginNormalAttack(runner.SimulationTime).DamageBonus, 0.2f),
+            "스킬 명중의 교차 일반 공격 강화 연동");
+        player.GoldAugments.OnSkillHit(id, runner.SimulationTime);
+        Check(shooting.AmmoCount == 2, "같은 스킬 중복 명중의 게이지 보상 차단");
+        await Wait(0.05f);
         ClearPlayers();
     }
 
@@ -458,6 +781,29 @@ public static class SilverAugmentPlayModeVerification
         ((int[])GetField(player, "rerollOptions"))[0] = (int)id;
         SetField(player, "lastAugmentSelectionFrame", -1);
         Check(player.TrySelectAugment(level, 1), "시험 증강 선택: " + SilverAugmentCatalog.Get((int)id).Name);
+        player.RefreshMaxHealth();
+        SetField(player, "lastAugmentSelectionFrame", -1);
+    }
+
+
+    // 시나리오의 골드 후보를 고정하고 실제 선택 검증 경로 사용
+    private static void ChooseGold(PlayerRoomState player, GoldAugmentCatalog.Id id)
+    {
+        // 실제 전투 구현 후보만 선택하고 시험용 레벨 준비 후 체력 성장 반영
+        int level = player.GetPendingAugmentLevel();
+
+        while (level == 0)
+        {
+            int index = (int)GetProperty(player, "ConfirmedLevelIndex");
+            SetProperty(player, "ConfirmedLevelIndex", index + 1);
+            level = player.GetPendingAugmentLevel();
+        }
+
+        player.GetAugmentOption(level, 1);
+        ((int[])GetField(player, "rerollOptions"))[0] = (int)id;
+        SetField(player, "lastAugmentSelectionFrame", -1);
+        Check(player.TrySelectAugment(level, 1), "시험 골드 선택: " + GoldAugmentCatalog.Get((int)id).Name);
+        player.RefreshMaxHealth();
         SetField(player, "lastAugmentSelectionFrame", -1);
     }
 

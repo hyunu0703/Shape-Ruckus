@@ -44,8 +44,7 @@ internal sealed class SilverAugmentState
         // 경기 중 선택 즉시 반영하고 주기 보호막은 30초 후 첫 생성
         if (id == SilverAugmentCatalog.Id.SturdyFoundation)
         {
-            this.health.IncreaseMaxHealth(SilverAugmentCatalog.HealthAmount(
-                this.health.MaxHealth, SilverAugmentCatalog.MaxHealthBonus));
+            this.player.RefreshMaxHealth();
         }
         else if (id == SilverAugmentCatalog.Id.CyclicBarrier)
         {

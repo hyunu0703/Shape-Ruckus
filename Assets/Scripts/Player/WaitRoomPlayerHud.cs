@@ -81,8 +81,8 @@ public sealed class WaitRoomPlayerHud : MonoBehaviour
     private const float ExplosionLineWidth = 0.045f;
     private SpriteRenderer shieldFill;
     private LineRenderer explosionRing;
-    private readonly SpriteRenderer[] ammoParts = new SpriteRenderer[WaitRoomPlayerShooting.MaxAmmo];
-    private readonly SpriteRenderer[] ammoFills = new SpriteRenderer[WaitRoomPlayerShooting.MaxAmmo];
+    private readonly SpriteRenderer[] ammoParts = new SpriteRenderer[WaitRoomPlayerShooting.MaxSupportedAmmo];
+    private readonly SpriteRenderer[] ammoFills = new SpriteRenderer[WaitRoomPlayerShooting.MaxSupportedAmmo];
     private TextMeshPro nicknameLabel;
     private TextMeshPro healthLabel;
     private NetworkString<_32> displayedNickname;
@@ -488,6 +488,7 @@ public sealed class WaitRoomPlayerHud : MonoBehaviour
         // 완충된 칸 수와 다음 한 칸의 진행률로 각 너비 계산
         int readyAmmo = showAmmo ? this.shooting.AmmoCount : 0;
         float ammo = showAmmo ? readyAmmo + this.shooting.ReloadProgress : 0f;
+        int capacity = showAmmo ? this.shooting.AmmoCapacity : WaitRoomPlayerShooting.MaxAmmo;
 
         // 로컬 캐릭터에게 필요한 칸만 첫 표시 시 생성
         for (int index = 0; index < this.ammoParts.Length; index++)
@@ -496,7 +497,7 @@ public sealed class WaitRoomPlayerHud : MonoBehaviour
 
             if (part == null)
             {
-                if (!showAmmo)
+                if (!showAmmo || index >= capacity)
                 {
                     continue;
                 }
@@ -508,14 +509,14 @@ public sealed class WaitRoomPlayerHud : MonoBehaviour
 
             // 충전 중에는 회색으로 채우고 완충된 칸은 주황색으로 표시
             SpriteRenderer ammoFill = this.ammoFills[index];
-            float x = (index - (this.ammoParts.Length - 1) * 0.5f) * (AmmoWidth + AmmoGap) * scale.x;
+            float x = (index - (capacity - 1) * 0.5f) * (AmmoWidth + AmmoGap) * scale.x;
             part.transform.localPosition = new Vector3(x, AmmoOffset, 0f);
             part.transform.localScale = new Vector3(AmmoWidth * scale.x, AmmoHeight * scale.y, 1f);
             float fullWidth = AmmoFillWidth * scale.x;
             float width = fullWidth * Mathf.Clamp01(ammo - index);
             float xOffset = (width - fullWidth) * 0.5f;
-            part.enabled = showAmmo;
-            ammoFill.enabled = showAmmo && width > 0f;
+            part.enabled = showAmmo && index < capacity;
+            ammoFill.enabled = showAmmo && index < capacity && width > 0f;
             ammoFill.color = index < readyAmmo ? AmmoReady : AmmoCharging;
             ammoFill.transform.localPosition = part.transform.localPosition + new Vector3(xOffset, 0f, 0f);
             ammoFill.transform.localScale = new Vector3(width, AmmoFillHeight * scale.y, 1f);
