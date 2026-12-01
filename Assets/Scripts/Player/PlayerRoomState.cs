@@ -36,10 +36,11 @@ public sealed class PlayerRoomState : NetworkBehaviour
     private const int AugmentSlotCount = 6;
     private static readonly StartingAugment[] StartingAugments =
     {
-        new StartingAugment("근거리1", 4000, 500, 3f, 2, 16f),
-        new StartingAugment("근거리2", 3200, 250, 4f, 3, 24f),
-        new StartingAugment("원거리1", 2200, 100, 7f, 5, 14f),
-        new StartingAugment("원거리2", 1800, 800, 10f, 1, 22f, 10f)
+        new StartingAugment("근거리1", 4000, 500, 3f, 2, 16f, healthGrowthPercent: 6, attackGrowthPercent: 4),
+        new StartingAugment("근거리2", 3200, 250, 4f, 3, 24f, healthGrowthPercent: 5, attackGrowthPercent: 5),
+        new StartingAugment("원거리1", 2200, 100, 7f, 5, 14f, healthGrowthPercent: 4, attackGrowthPercent: 6),
+        new StartingAugment("원거리2", 1800, 800, 10f, 1, 22f, healthGrowthPercent: 3, attackGrowthPercent: 4,
+            cameraSizeOverride: 10f)
     };
     private const int LaterAugmentOptionCount = 3;
     private const int LaterAugmentCandidateCount = 6;
@@ -56,10 +57,9 @@ public sealed class PlayerRoomState : NetworkBehaviour
 
     // 도달한 레벨에 따른 최대 체력 및 공격력 상승률
     private const int BonusLevelInterval = 3;
-    private const int HealthGrowthPercent = 10;
-    private const int BonusHealthGrowthPercent = 20;
-    private const int AttackGrowthPercent = 5;
-    private const int BonusAttackGrowthPercent = 10;
+    private const int BonusGrowthMultiplier = 2;
+    private const int DefaultHealthGrowthPercent = 10;
+    private const int DefaultAttackGrowthPercent = 5;
     private const int PercentScale = 100;
     private WaitRoomPlayerHealth health;
 
@@ -82,10 +82,14 @@ public sealed class PlayerRoomState : NetworkBehaviour
         internal readonly float BulletSpeed;
         internal readonly float CameraSizeOverride;
 
+        // 일반 레벨에서 적용할 직업별 능력치 증가율
+        internal readonly int HealthGrowthPercent;
+        internal readonly int AttackGrowthPercent;
+
 
         // 직업 정의 구성
         internal StartingAugment(string name, int health, int damage, float range, int bulletCount, float bulletSpeed,
-            float cameraSizeOverride = 0f)
+            int healthGrowthPercent, int attackGrowthPercent, float cameraSizeOverride = 0f)
         {
             // 카드 순서에 대응하는 기본 값 보관
             Name = name;
@@ -95,6 +99,10 @@ public sealed class PlayerRoomState : NetworkBehaviour
             BulletCount = bulletCount;
             BulletSpeed = bulletSpeed;
             CameraSizeOverride = cameraSizeOverride;
+
+            // 보너스 레벨 계산의 기준이 되는 증가율 보관
+            HealthGrowthPercent = healthGrowthPercent;
+            AttackGrowthPercent = attackGrowthPercent;
         }
     }
 
@@ -167,8 +175,9 @@ public sealed class PlayerRoomState : NetworkBehaviour
 
         if (this.health != null)
         {
-            int growthPercent = level % BonusLevelInterval == 0 ? BonusHealthGrowthPercent : HealthGrowthPercent;
-            this.health.IncreaseMaxHealth(CalculateStatGrowth(this.health.MaxHealth, growthPercent));
+            int growthPercent = SelectedStartingAugment.HealthGrowthPercent;
+            int baseGrowthPercent = growthPercent > 0 ? growthPercent : DefaultHealthGrowthPercent;
+            this.health.IncreaseMaxHealth(CalculateStatGrowth(this.health.MaxHealth, baseGrowthPercent, level));
         }
 
         // 연출 중 쌓인 경험치가 다음 레벨 기준도 충족하면 이어서 예약
@@ -292,15 +301,8 @@ public sealed class PlayerRoomState : NetworkBehaviour
                 return false;
             }
 
-            int maxHealth = GetStartingAugment(candidate).Health;
-
-            for (int reachedLevel = 2; reachedLevel <= ConfirmedLevelIndex + 1; reachedLevel++)
-            {
-                int growthPercent = reachedLevel % BonusLevelInterval == 0 ? BonusHealthGrowthPercent : HealthGrowthPercent;
-                maxHealth += CalculateStatGrowth(maxHealth, growthPercent);
-            }
-
-            this.health.SetMaxHealth(maxHealth);
+            var augment = GetStartingAugment(candidate);
+            this.health.SetMaxHealth(CalculateGrownStat(augment.Health, augment.HealthGrowthPercent));
         }
 
         // 카드 위치의 최신 후보 번호를 동기화하고 같은 프레임의 추가 입력 차단
@@ -333,24 +335,34 @@ public sealed class PlayerRoomState : NetworkBehaviour
     // 기본 탄환 피해에 현재 레벨까지의 공격력 상승 누적
     internal int GetAttackDamage(int baseDamage)
     {
-        // 각 레벨 직전의 정수 공격력을 기준으로 다음 상승량 계산
+        // 직업 확정 전에는 기존 성장률 사용
+        int growthPercent = SelectedStartingAugment.AttackGrowthPercent;
+        return CalculateGrownStat(baseDamage, growthPercent > 0 ? growthPercent : DefaultAttackGrowthPercent);
+    }
+
+
+    // 기본 능력치에 확정 레벨까지의 상승량 누적
+    private int CalculateGrownStat(int stat, int baseGrowthPercent)
+    {
+        // 각 레벨 직전의 정수 능력치를 기준으로 다음 상승량 계산
         int level = ConfirmedLevelIndex + 1;
-        int damage = baseDamage;
 
         for (int reachedLevel = 2; reachedLevel <= level; reachedLevel++)
         {
-            int growthPercent = reachedLevel % BonusLevelInterval == 0 ? BonusAttackGrowthPercent : AttackGrowthPercent;
-            damage += CalculateStatGrowth(damage, growthPercent);
+            stat += CalculateStatGrowth(stat, baseGrowthPercent, reachedLevel);
         }
 
-        return damage;
+        return stat;
     }
 
 
     // 정수 능력치에 적용할 상승량 계산
-    private static int CalculateStatGrowth(int stat, int growthPercent)
+    private static int CalculateStatGrowth(int stat, int baseGrowthPercent, int level)
     {
-        // 소수점 첫째 자리에서 반올림하고 정수 상한 이내의 상승량 반환
+        // 3의 배수 레벨에서 일반 증가율을 두 배로 적용
+        int growthPercent = level % BonusLevelInterval == 0 ? baseGrowthPercent * BonusGrowthMultiplier : baseGrowthPercent;
+
+        // 증가량을 반올림한 뒤 정수 상한 이내로 제한
         long roundedGrowth = ((long)stat * growthPercent + PercentScale / 2) / PercentScale;
         return (int)System.Math.Min(roundedGrowth, int.MaxValue - stat);
     }
