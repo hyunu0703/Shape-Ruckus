@@ -133,11 +133,34 @@ public sealed class WaitRoomPlayerMovement : NetworkBehaviour
             Vector2 displacement = this.moveInput * (this.moveSpeed * multiplier * Runner.DeltaTime);
             GamePlayMap map = this.session.CurrentMap;
 
-            // 게임 씬 바위와 사각형 경계에만 이동 제한 적용
+            // 게임 맵 충돌 또는 대기실 그리드 경계에 플레이어 크기를 반영한 이동 제한 적용
             Position = map != null
                 ? map.ResolveMovement(Position, displacement, this.appearance.bounds.extents)
-                : Position + displacement;
+                : ResolveWaitRoomMovement(Position + displacement);
         }
+    }
+
+
+    // 대기실 바닥의 표시 범위 안으로 플레이어 몸체 전체 이동 제한
+    private Vector2 ResolveWaitRoomMovement(Vector2 position)
+    {
+        // 필수 바닥 참조가 없는 초기화 상태에서 경계 밖 이동 차단
+        SpriteRenderer floor = this.session.WaitRoomFloor;
+
+        if (floor == null)
+        {
+            return Position;
+        }
+
+        // 몸체 중심 오프셋과 크기를 제외한 그리드 내부 좌표를 네트워크 위치에 전달
+        Bounds bounds = floor.bounds;
+        Bounds body = this.appearance.bounds;
+        Vector2 offset = body.center - transform.position;
+        float limitX = Mathf.Max(0f, bounds.extents.x - body.extents.x);
+        float limitY = Mathf.Max(0f, bounds.extents.y - body.extents.y);
+        Vector2 center = (Vector2)bounds.center - offset;
+        return new Vector2(Mathf.Clamp(position.x, center.x - limitX, center.x + limitX),
+            Mathf.Clamp(position.y, center.y - limitY, center.y + limitY));
     }
 
 

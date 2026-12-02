@@ -81,6 +81,7 @@ public sealed class SharedSession : MonoBehaviour, INetworkRunnerCallbacks
     internal bool IsCombatActive => !IsSceneLoading && (CurrentScreen == Screen.Room ||
         (CurrentScreen == Screen.Game && this.roomState != null && this.roomState.IsMatchRunning));
     internal GamePlayMap CurrentMap { get; private set; }
+    internal SpriteRenderer WaitRoomFloor { get; private set; }
     internal PlayerBushArea CurrentBushArea { get; private set; }
     internal bool HasConfiguredGameScene => !string.IsNullOrEmpty(this.gameScenePath) &&
         SceneUtility.GetBuildIndexByScenePath(this.gameScenePath) >= 0;
@@ -1091,6 +1092,7 @@ public sealed class SharedSession : MonoBehaviour, INetworkRunnerCallbacks
         this.isWaitRoomSceneReady = false;
         CurrentMap = null;
         CurrentBushArea = null;
+        WaitRoomFloor = null;
         this.roomState = null;
         IsSceneLoading = false;
     }
@@ -1392,7 +1394,25 @@ public sealed class SharedSession : MonoBehaviour, INetworkRunnerCallbacks
         }
         else if (SceneManager.GetSceneByPath(this.waitRoomScenePath).isLoaded)
         {
-            // 대기실에서도 게임 맵 경계나 부활점을 바꾸지 않고 수풀만 사용
+            // 대기실 바닥의 실제 표시 영역을 이동 경계로 연결
+            WaitRoomFloor = null;
+
+            foreach (GameObject root in SceneManager.GetSceneByPath(this.waitRoomScenePath).GetRootGameObjects())
+            {
+                if (root.name == "FloorGrid" && root.TryGetComponent(out SpriteRenderer floor))
+                {
+                    WaitRoomFloor = floor;
+                    break;
+                }
+            }
+
+            if (WaitRoomFloor == null || WaitRoomFloor.sprite == null)
+            {
+                RecoverGameInitialization(runner, "WaitRoom 씬의 FloorGrid 스프라이트 참조 누락");
+                return;
+            }
+
+            // 경계와 별도로 대기실 수풀 영역 연결
             BindBushArea(SceneManager.GetSceneByPath(this.waitRoomScenePath));
 
             // 입장 승인과 WaitRoom 로드가 모두 완료된 참가자만 스폰
