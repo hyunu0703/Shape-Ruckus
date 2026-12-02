@@ -12,6 +12,7 @@ internal sealed class AugmentSelectionView
     // 참고 이미지 기준 카드 비율과 행 배치 및 색상
     private static readonly Vector2 ReferenceSize = new Vector2(1018f, 529f);
     private const float LayoutScale = 0.8f;
+    private const float StartingCardSizeMultiplier = 1.32f;
     private const int CardWidth = 249;
     private const int CardHeight = 343;
     private const float CornerRadius = 43f;
@@ -161,10 +162,13 @@ internal sealed class AugmentSelectionView
     // 카드 수에 맞춰 행 넓이 안에서 동일한 비율로 카드 배치
     private void LayoutCards(int level)
     {
-        // 시작 카드 네 장도 참고 이미지와 동일한 세로 비율로 축소
+        // 시작 직업 카드만 확대하고 기존 세로 비율과 카드 간격 유지
         int optionCount = PlayerRoomState.GetAugmentOptionCount(level);
         bool hasReroll = PlayerRoomState.HasAugmentReroll(level);
         float width = (RowWidth - CardGap * (optionCount - 1)) / optionCount;
+        width *= level == 1 ? StartingCardSizeMultiplier : 1f;
+        float rowWidth = width * optionCount + CardGap * (optionCount - 1);
+        float rowLeft = RowLeft + (RowWidth - rowWidth) * 0.5f;
         float height = width * CardHeight / CardWidth;
         float bottom = (RowCenterY - height * 0.5f) / ReferenceSize.y;
         float top = (RowCenterY + height * 0.5f) / ReferenceSize.y;
@@ -182,7 +186,7 @@ internal sealed class AugmentSelectionView
 
             if (isVisible)
             {
-                float left = RowLeft + index * (width + CardGap);
+                float left = rowLeft + index * (width + CardGap);
                 SetAnchors(card, new Vector2(left / ReferenceSize.x, bottom),
                     new Vector2((left + width) / ReferenceSize.x, top));
                 card.localRotation = Quaternion.identity;
@@ -200,8 +204,21 @@ internal sealed class AugmentSelectionView
                 }
                 else
                 {
-                    // 실제 전투에 적용되는 시작 직업 이름 표시
-                    label.SetText(PlayerRoomState.GetStartingAugment(index + 1).Name);
+                    // 전투 원본의 직종 이름과 기본 능력치를 카드에 표시
+                    var augment = PlayerRoomState.GetStartingAugment(index + 1);
+
+                    // 직종별 성장 방향을 짧은 키워드로 표시
+                    string growthKeywords = index switch
+                    {
+                        0 => "체력 특화 · 한방 데미지",
+                        1 => "공수 균형 · 근접 화력",
+                        2 => "중거리 특화 · 연속 화력",
+                        3 => "장거리 특화 · 단발 화력",
+                        _ => string.Empty
+                    };
+                    label.SetText($"{augment.Name}\n\n<size=50%>체력 [ {augment.Health} ]\n" +
+                        $"공격력 ({augment.Damage} x {augment.BulletCount})\n사거리 {augment.Range:0.##}</size>\n\n" +
+                        $"<size=45%>{growthKeywords}</size>");
                 }
             }
 

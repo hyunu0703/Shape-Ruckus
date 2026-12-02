@@ -40,13 +40,13 @@ public sealed class PlayerRoomState : NetworkBehaviour
     private const int AugmentSlotCount = 7;
     private static readonly StartingAugment[] StartingAugments =
     {
-        new StartingAugment("근거리1", 4000, 1500, 3f, 1, 10f, bulletSize: 1f,
+        new StartingAugment("파쇄포", 4000, 1500, 3f, 1, 10f, bulletSize: 1f,
             healthGrowthPercent: 6, attackGrowthPercent: 4, usesTriangleBullet: true),
-        new StartingAugment("근거리2", 3200, 400, 4f, 3, 12f, bulletSize: 0.5f,
+        new StartingAugment("산탄포", 3200, 400, 4f, 3, 12f, bulletSize: 0.5f,
             healthGrowthPercent: 5, attackGrowthPercent: 5, bulletSpreadAngle: 15f),
-        new StartingAugment("원거리1", 2200, 100, 5f, 5, 14f, bulletSize: 0.35f,
+        new StartingAugment("속사포", 2200, 100, 5f, 5, 14f, bulletSize: 0.35f,
             healthGrowthPercent: 4, attackGrowthPercent: 6),
-        new StartingAugment("원거리2", 1800, 800, 7f, 1, 16f, bulletSize: 0.3f,
+        new StartingAugment("저격포", 1800, 800, 7f, 1, 16f, bulletSize: 0.3f,
             healthGrowthPercent: 3, attackGrowthPercent: 4)
     };
     private const int LaterAugmentOptionCount = 3;
