@@ -3,6 +3,7 @@ using Fusion;
 using UnityEngine;
 using UnityEngine.EventSystems;
 using UnityEngine.InputSystem;
+using UnityEngine.SceneManagement;
 
 /// <summary>
 /// 대기실 캐릭터의 탄약 관리와 포인터 조준 및 피격 전달
@@ -34,6 +35,9 @@ public sealed class WaitRoomPlayerShooting : NetworkBehaviour
     private int burstBaseDamage;
     private int burstFlatDamage;
     private bool burstIsTwin;
+    private PlayerRoomState.StartingAugment burstAugment;
+    private float burstRange;
+    private float burstSpeed;
 
     public int AmmoCount { get; private set; } = MaxAmmo;
     internal int AmmoCapacity => this.player != null && this.player.HasDiamondAugment(DiamondAugmentCatalog.Id.SingleRound)
@@ -72,6 +76,11 @@ public sealed class WaitRoomPlayerShooting : NetworkBehaviour
     private Vector2 burstDirection;
     private int remainingBurstBullets;
     private double nextBulletTime;
+
+    // 공격 가능 시점 직전 입력 한 번의 짧은 보관
+    private const double AttackInputBufferDuration = 0.15;
+    private Vector2 bufferedShotDirection;
+    private double bufferedShotExpiresAt;
 
     // 총알 상태와 반복 판정용 버퍼
     private readonly List<Bullet> bullets = new();
@@ -115,6 +124,9 @@ public sealed class WaitRoomPlayerShooting : NetworkBehaviour
         public bool UsesTriangle;
         public float RemainingDistance;
         public int LastTick;
+        public int FireTick;
+        public Vector2 Origin;
+        public float Range;
         public Transform Visual;
     }
 
@@ -156,6 +168,9 @@ public sealed class WaitRoomPlayerShooting : NetworkBehaviour
         // 이전 직업의 공격과 재장전 대기 폐기
         ClearBullets();
         ClearAimInput();
+
+        // 새 전투 공간의 활성 카메라로 조준 참조 갱신
+        this.aimCamera = null;
         this.remainingBurstBullets = 0;
         this.nextBurstTime = 0;
         this.nextBulletTime = 0;
@@ -195,6 +210,7 @@ public sealed class WaitRoomPlayerShooting : NetworkBehaviour
 
             AdvanceBurst(now);
             UpdateLocalAim(now);
+            ConsumeBufferedShot(now);
         }
         else
         {
@@ -280,16 +296,16 @@ public sealed class WaitRoomPlayerShooting : NetworkBehaviour
     internal void RequestPursuitSlow(NetworkBehaviourId target, int damageWindow)
     {
         // 발신자의 상태 권한에서만 둔화 RPC 생성
-        if (Object.HasStateAuthority)
+        if (Object.HasStateAuthority && Runner.TryFindBehaviour(target, out WaitRoomPlayerHealth receiver))
         {
-            RPC_PursuitSlow(target, damageWindow);
+            RPC_PursuitSlow(target, damageWindow, receiver.RpcRecipient);
         }
     }
 
 
     // 둔화 명중 결과를 대상 상태 권한으로 전달
     [Rpc(RpcSources.StateAuthority, RpcTargets.All, TickAligned = false)]
-    private void RPC_PursuitSlow(NetworkBehaviourId targetId, int damageWindow)
+    private void RPC_PursuitSlow(NetworkBehaviourId targetId, int damageWindow, [RpcTarget] PlayerRef recipient)
     {
         // 실제 증강 보유와 이전 생명 구간의 늦은 상태 효과 차단
         if (this.health.IsInWaitRoom && this.player.HasGoldAugment(GoldAugmentCatalog.Id.RelentlessPursuit) &&
@@ -369,6 +385,8 @@ public sealed class WaitRoomPlayerShooting : NetworkBehaviour
     {
         // 다음 조작 프레임으로 넘어가는 입력 제거
         this.requestedTouchShot = Vector2.zero;
+        this.bufferedShotDirection = Vector2.zero;
+        this.bufferedShotExpiresAt = 0;
         ShowAimPreview(Vector2.zero);
     }
 
@@ -389,7 +407,7 @@ public sealed class WaitRoomPlayerShooting : NetworkBehaviour
             Vector2 shot = this.requestedTouchShot;
             this.requestedTouchShot = Vector2.zero;
             ShowAimPreview(this.touchControls.AimPreviewDirection);
-            TryStartBurst(now, shot);
+            BufferShot(now, shot);
             return;
         }
 
@@ -400,8 +418,44 @@ public sealed class WaitRoomPlayerShooting : NetworkBehaviour
 
         if (mouse != null && mouse.leftButton.wasPressedThisFrame)
         {
-            TryStartBurst(now, direction);
+            BufferShot(now, direction);
         }
+    }
+
+
+    // 유효한 공격 입력 한 번만 짧게 보관
+    private void BufferShot(double now, Vector2 direction)
+    {
+        // 빈 방향과 탄약이 없는 입력은 지연 발사 대상으로 제외
+        if (direction == Vector2.zero || AmmoCount == 0)
+        {
+            return;
+        }
+
+        this.bufferedShotDirection = direction;
+        this.bufferedShotExpiresAt = now + AttackInputBufferDuration;
+    }
+
+
+    // 공격 제한이 풀린 첫 프레임에 보관한 입력 한 번 소비
+    private void ConsumeBufferedShot(double now)
+    {
+        // 사망과 메뉴 전환 및 만료된 입력의 뒤늦은 발사 차단
+        if (!CanAim || now > this.bufferedShotExpiresAt)
+        {
+            this.bufferedShotDirection = Vector2.zero;
+            return;
+        }
+
+        if (this.bufferedShotDirection == Vector2.zero || this.remainingBurstBullets > 0 ||
+            now < this.nextBurstTime || now < this.nextBulletTime)
+        {
+            return;
+        }
+
+        Vector2 direction = this.bufferedShotDirection;
+        this.bufferedShotDirection = Vector2.zero;
+        TryStartBurst(now, direction);
     }
 
 
@@ -414,15 +468,19 @@ public sealed class WaitRoomPlayerShooting : NetworkBehaviour
             return Vector2.zero;
         }
 
-        // 활성 조준 카메라 참조 지연 확보
-        if (this.aimCamera == null)
+        // 비활성 카메라 및 이전 전투 공간의 캐시를 현재 활성 카메라로 교체
+        Scene activeScene = SceneManager.GetActiveScene();
+
+        if (this.aimCamera == null || !this.aimCamera.isActiveAndEnabled ||
+            this.aimCamera.gameObject.scene != activeScene)
         {
             this.aimCamera = Camera.main;
+        }
 
-            if (this.aimCamera == null)
-            {
-                return Vector2.zero;
-            }
+        if (this.aimCamera == null || !this.aimCamera.isActiveAndEnabled || this.aimCamera.gameObject.scene != activeScene)
+        {
+            this.aimCamera = null;
+            return Vector2.zero;
         }
 
         // 카메라 추적과 같은 XY 평면 위의 캐릭터 좌표에서 조준
@@ -472,6 +530,12 @@ public sealed class WaitRoomPlayerShooting : NetworkBehaviour
 
         this.nextBurstTime = now + BurstInterval;
         this.burstDirection = direction;
+
+        // 한 번의 공격에서 발사 시점의 직업 및 투사체 능력치 보존
+        this.burstAugment = augment;
+        this.burstRange = AttackRange;
+        this.burstSpeed = (augment.BulletSpeed > 0f ? augment.BulletSpeed : DefaultBulletSpeed) *
+            this.player.SilverAugments.GetProjectileSpeedMultiplier();
         this.burstBaseBulletCount = augment.BulletCount > 0 ? augment.BulletCount : DefaultBulletsPerBurst;
         this.burstIsTwin = this.player.HasDiamondAugment(DiamondAugmentCatalog.Id.TwinProjectiles) && !augment.UsesTriangleBullet;
         this.remainingBurstBullets = this.burstBaseBulletCount * (this.burstIsTwin ? 2 : 1);
@@ -575,7 +639,7 @@ public sealed class WaitRoomPlayerShooting : NetworkBehaviour
         while (this.remainingBurstBullets > 0 && now >= this.nextBulletTime)
         {
             // 산탄은 같은 예약 시각에 모두 발사하고 점사는 탄 간격 적용
-            var augment = this.player.SelectedStartingAugment;
+            var augment = this.burstAugment;
             int index = this.burstBulletCount - this.remainingBurstBullets;
             bool additional = this.burstIsTwin && index % 2 == 1;
             this.remainingBurstBullets--;
@@ -588,8 +652,7 @@ public sealed class WaitRoomPlayerShooting : NetworkBehaviour
             // 직업의 타격당 피해, 사거리, 속도 및 탄환 크기를 발사 이벤트에 고정
             float projectileScale = additional ? DiamondAugmentCatalog.AdditionalProjectileScale : 1f;
             int damage = Mathf.RoundToInt(this.burstBaseDamage * this.burstDamageMultiplier * projectileScale);
-            float speed = augment.BulletSpeed > 0f ? augment.BulletSpeed : DefaultBulletSpeed;
-            speed *= this.player.SilverAugments.GetProjectileSpeedMultiplier();
+            float speed = this.burstSpeed;
             // 고정 추가 피해는 공격 전체 수치를 각 투사체에 정수 분배
             int extraDamage = this.burstFlatDamage / this.burstBulletCount;
 
@@ -613,7 +676,7 @@ public sealed class WaitRoomPlayerShooting : NetworkBehaviour
             Vector2 direction = GetShotDirection(this.burstDirection, this.burstBaseBulletCount, directionIndex, augment.BulletSpreadAngle);
             int id = ++this.shotId;
             Vector3 origin = transform.position;
-            float range = AttackRange;
+            float range = this.burstRange;
             float size = ResolveBulletSize(augment);
 
             if (augment.UsesTriangleBullet)
@@ -710,6 +773,9 @@ public sealed class WaitRoomPlayerShooting : NetworkBehaviour
             Size = size,
             RemainingDistance = range,
             LastTick = fireTick,
+            FireTick = fireTick,
+            Origin = origin,
+            Range = range,
             Visual = visual.transform
         });
     }
@@ -793,12 +859,33 @@ public sealed class WaitRoomPlayerShooting : NetworkBehaviour
             Bullet bullet = this.bullets[index];
             int elapsedTicks = currentTick - bullet.LastTick;
 
-            if (elapsedTicks <= 0)
+            // 원격 위치 보간과 같은 시간축으로 탄환을 매 렌더 프레임 표시
+            double renderTime = isShooter ? Runner.LocalRenderTime : Runner.RemoteRenderTime;
+            float renderDistance = Mathf.Clamp((float)(renderTime - (double)bullet.FireTick * Runner.DeltaTime) *
+                bullet.Speed, 0f, bullet.Range);
+
+            if (!isShooter)
             {
+                // 원격 표시는 로컬 시뮬레이션 틱보다 앞서 만료시키지 않는 수명 처리
+                if (renderDistance >= bullet.Range)
+                {
+                    RemoveBullet(index);
+                    continue;
+                }
+
+                Vector2 remotePosition = bullet.Origin + bullet.Direction * renderDistance;
+                bullet.Visual.position = new Vector3(remotePosition.x, remotePosition.y, transform.position.z);
                 continue;
             }
 
-            // 수신이 늦은 원격 탄환과 낮은 프레임에서 경과한 경로 반영
+            if (elapsedTicks <= 0)
+            {
+                Vector2 localPosition = bullet.Origin + bullet.Direction * renderDistance;
+                bullet.Visual.position = new Vector3(localPosition.x, localPosition.y, transform.position.z);
+                continue;
+            }
+
+            // 낮은 프레임에서도 경과한 모든 로컬 탄환 경로 판정
             bullet.LastTick = currentTick;
             float step = Mathf.Min(bullet.Speed * Runner.DeltaTime * elapsedTicks, bullet.RemainingDistance);
 
@@ -818,7 +905,8 @@ public sealed class WaitRoomPlayerShooting : NetworkBehaviour
                 continue;
             }
 
-            bullet.Visual.position = new Vector3(bullet.Position.x, bullet.Position.y, transform.position.z);
+            Vector2 renderPosition = bullet.Origin + bullet.Direction * renderDistance;
+            bullet.Visual.position = new Vector3(renderPosition.x, renderPosition.y, transform.position.z);
             this.bullets[index] = bullet;
         }
     }
@@ -866,7 +954,7 @@ public sealed class WaitRoomPlayerShooting : NetworkBehaviour
         Vector2 hitPoint = bullet.Position + bullet.Direction * hitDistance;
         Vector2 hitOffset = hitPoint - (Vector2)target.transform.position;
         int damage = target.Id == bullet.FocusTarget ? Mathf.RoundToInt(bullet.Damage * (1f + bullet.FocusBonus)) : bullet.Damage;
-        target.PreviewDamage(bullet.Id, target.PreviewIncomingDamage(damage, this.health));
+        target.PreviewDamage(bullet.Id, target.PreviewIncomingDamage(damage, this.health), hitOffset, bullet.Direction);
         RPC_Hit(bullet.Id, bullet.AttackId, target.Id, target.DamageWindow, damage, hitOffset, bullet.Direction, bullet.UsesTriangle);
         return true;
     }
@@ -1045,13 +1133,13 @@ public sealed class WaitRoomPlayerShooting : NetworkBehaviour
             }
         }
 
-        // 대기실 박스와 캐릭터의 피해를 각 상태 권한에 위임
-        if (targetId == default || !Runner.TryFindBehaviour(targetId, out NetworkBehaviour hitTarget))
+        // 전투 중인 발신자의 피해만 박스와 캐릭터의 상태 권한에 위임
+        if (!this.health.IsInWaitRoom || targetId == default || !Runner.TryFindBehaviour(targetId, out NetworkBehaviour hitTarget))
         {
             return;
         }
 
-        if (this.health.IsInWaitRoom && hitTarget is ExperienceBox box && box != null)
+        if (hitTarget is ExperienceBox box && box != null)
         {
             box.ApplyDamage(damage);
         }

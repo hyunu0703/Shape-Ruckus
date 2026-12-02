@@ -496,11 +496,11 @@ public static partial class SilverAugmentPlayModeVerification
             SetProperty(sourceHealth, "CurrentHealth", sourceHealth.MaxHealth / 5);
             source.GoldAugments.Tick(runner.SimulationTime);
             Check(sourceHealth.Shield == Mathf.RoundToInt(Mathf.RoundToInt(sourceHealth.MaxHealth * 0.4f) * 1.5f) &&
-                Mathf.Approximately(source.SilverAugments.GetAttackMultiplier(3, 3), 1.08f),
+                Mathf.Approximately(source.SilverAugments.GetAttackMultiplier(3, 3), 1.12f),
                 "위기 방벽과 보호막 증폭의 방벽 공세 활성화 직업 " + job);
             Damage(sourceHealth, attacker, sourceHealth.Shield + sourceHealth.CurrentHealth);
             Check(sourceHealth.CurrentHealth == 1 && sourceHealth.Shield > 0 &&
-                Mathf.Approximately(source.SilverAugments.GetAttackMultiplier(3, 3), 1.08f),
+                Mathf.Approximately(source.SilverAugments.GetAttackMultiplier(3, 3), 1.12f),
                 "재기의 심장으로 생성된 보호막의 방벽 공세 유지 직업 " + job);
             ClearPlayers();
         }

@@ -95,6 +95,15 @@ public static partial class SilverAugmentPlayModeVerification
             Application.runInBackground = true;
             InputSystem.settings.backgroundBehavior = InputSettings.BackgroundBehavior.IgnoreFocus;
             InputSystem.settings.editorInputBehaviorInPlayMode = InputSettings.EditorInputBehaviorInPlayMode.AllDeviceInputAlwaysGoesToGameView;
+
+            if (UnityEditor.SessionState.GetBool(NetworkFixesKey, false))
+            {
+                // 네트워크 수정 검증은 포인터 장치 대신 실제 발사와 권한 승인 경로에 집중
+                await VerifySharedOffensiveSilver(first, second);
+                await VerifySharedDelayedFeedback(first, second);
+                return;
+            }
+
             keyboard = InputSystem.AddDevice<Keyboard>();
             mouse = InputSystem.AddDevice<Mouse>();
             keyboard.MakeCurrent();
@@ -223,6 +232,7 @@ public static partial class SilverAugmentPlayModeVerification
             first.Despawn(source.Object);
             second.Despawn(victim.Object);
             await VerifySharedOffensiveSilver(first, second);
+            await VerifySharedDelayedFeedback(first, second);
 
         }
         finally
@@ -258,6 +268,70 @@ public static partial class SilverAugmentPlayModeVerification
     }
 
 
+    // 생존 신호 지연 중 명중과 예측 연출 및 원격 승인 중복 방지 검증
+    private static async Task VerifySharedDelayedFeedback(NetworkRunner first, NetworkRunner second)
+    {
+        // 서로 다른 상태 권한의 실제 명중과 반사 요청 준비
+        PlayerRoomState source = await SpawnSharedPlayer(first, Vector2.zero);
+        PlayerRoomState victim = await SpawnSharedPlayer(second, Vector2.right * 3f);
+        Check(source.TrySelectAugment(1, 4) && victim.TrySelectAugment(1, 1), "지연 명중 검증의 두 직업 선택");
+        SetField(source, "lastAugmentSelectionFrame", -1);
+        VerifyBufferedAttackInput(source);
+        ChooseGold(source, GoldAugmentCatalog.Id.RelentlessPursuit);
+        Choose(victim, SilverAugmentCatalog.Id.ThornArmor);
+        await WaitUntil(() => first.TryFindBehaviour(victim.Id, out PlayerRoomState remote) &&
+            remote.HasSilverAugment(SilverAugmentCatalog.Id.ThornArmor) &&
+            second.TryFindBehaviour(source.Id, out PlayerRoomState other), 5f);
+        first.TryFindBehaviour(victim.Id, out PlayerRoomState visibleVictim);
+        var target = visibleVictim.GetComponent<WaitRoomPlayerHealth>();
+        var ownedTarget = victim.GetComponent<WaitRoomPlayerHealth>();
+        var shooting = source.GetComponent<WaitRoomPlayerShooting>();
+        int impacts = 0;
+        System.Action<Vector2, Vector2> countImpact = (offset, direction) => impacts++;
+        target.Impact += countImpact;
+
+        try
+        {
+            // 생존 신호 지연은 피격 거절 사유가 아닌 표시 상태로만 사용
+            SetField(target, "heartbeatReceivedAt", Time.unscaledTimeAsDouble - 3.0);
+            Check(target.IsFrozen && target.TryGetHitBounds(out _), "생존 신호 지연 중에도 명중 후보 유지");
+            int before = ownedTarget.CurrentHealth;
+            int reflectedBefore = source.GetComponent<WaitRoomPlayerHealth>().CurrentHealth;
+            int hit = ++shotId;
+            target.PreviewDamage(hit, 10, Vector2.zero, Vector2.right);
+            Check(impacts == 1, "상대 승인 전 발사자 화면의 명중 연출 즉시 재생");
+            Invoke(shooting, "RPC_Hit", hit, hit, target.Id, target.DamageWindow, 10,
+                Vector2.zero, Vector2.right, false, default(RpcInfo));
+            await WaitUntil(() => ownedTarget.CurrentHealth == before - 10 &&
+                source.GetComponent<WaitRoomPlayerHealth>().CurrentHealth < reflectedBefore &&
+                ((System.Collections.ICollection)GetField(target, "pendingDamage")).Count == 0, 5f);
+            Check(impacts == 1, "원격 피해 승인 후 예측 명중 연출 중복 재생 없음");
+            Check(true, "두 상태 권한 사이 일반 피해와 대상 지정 반사 및 승인 완료");
+
+            // 같은 명중 재전송은 피해를 늘리지 않고 서로 다른 세 공격만 둔화 발동
+            Invoke(shooting, "RPC_Hit", hit, hit, target.Id, target.DamageWindow, 10,
+                Vector2.zero, Vector2.right, false, default(RpcInfo));
+
+            for (int index = 0; index < 2; index++)
+            {
+                hit = ++shotId;
+                Invoke(shooting, "RPC_Hit", hit, hit, target.Id, target.DamageWindow, 10,
+                    Vector2.zero, Vector2.right, false, default(RpcInfo));
+            }
+
+            await WaitUntil(() => ownedTarget.SlowMultiplier < 1f, 5f);
+            Check(ownedTarget.CurrentHealth == before - 30, "대상 지정 명중 보상과 세 번째 명중 둔화 및 중복 피해 차단");
+        }
+        finally
+        {
+            // 다음 시나리오에 연출 구독과 플레이어 상태를 남기지 않는 정리
+            target.Impact -= countImpact;
+            first.Despawn(source.Object);
+            second.Despawn(victim.Object);
+        }
+    }
+
+
     // 두 상태 권한 사이의 공격형 실버 피해와 약화 및 화상 검증
     private static async Task VerifySharedOffensiveSilver(NetworkRunner first, NetworkRunner second)
     {
@@ -285,8 +359,8 @@ public static partial class SilverAugmentPlayModeVerification
             visible.GetComponent<WaitRoomPlayerHealth>().MaxHealth == health.MaxHealth, 5f);
         first.TryFindBehaviour(victim.Id, out PlayerRoomState visibleVictim);
         var visibleHealth = visibleVictim.GetComponent<WaitRoomPlayerHealth>();
-        int rawDamage = Mathf.RoundToInt(source.GetAttackDamage(source.SelectedStartingAugment.Damage) * 1.06f);
-        int directDamage = Mathf.RoundToInt(rawDamage * 1.15f);
+        int rawDamage = Mathf.RoundToInt(source.GetAttackDamage(source.SelectedStartingAugment.Damage) * 1.10f);
+        int directDamage = Mathf.RoundToInt(rawDamage * 1.20f);
         int burnDamage = Mathf.RoundToInt(rawDamage * SilverAugmentCatalog.BurnFraction);
         int before = health.CurrentHealth;
         await FireAndDrive(source.GetComponent<WaitRoomPlayerShooting>());
@@ -301,7 +375,7 @@ public static partial class SilverAugmentPlayModeVerification
         Invoke(victimShooting, "ReloadAmmo", Time.timeAsDouble);
         Check(Mathf.Abs((float)(double)GetField(victimShooting, "reloadDuration") - 2f / (1.2f * 0.85f)) < 0.001f,
             "Shared 신속 장전과 견제 사격의 속도 합산 후 감속");
-        Check(Mathf.Approximately(victim.SilverAugments.BeginNormalAttack(3, 3, true), 1.12f),
+        Check(Mathf.Approximately(victim.SilverAugments.BeginNormalAttack(3, 3, true), 1.18f),
             "Shared 원격 일반 공격 피격의 응수 준비");
         await Wait(2.3f);
         Check(before - health.CurrentHealth + 80 == directDamage + burnDamage,
@@ -345,6 +419,8 @@ public static partial class SilverAugmentPlayModeVerification
         await WaitUntil(() => remoteSource.GetComponent<WaitRoomPlayerHealth>().CurrentHealth == sourceHealth.CurrentHealth &&
             visibleVictim.GetComponent<WaitRoomPlayerHealth>().CurrentHealth == health.CurrentHealth, 3f);
         Check(true, "Shared 광역 추가 피해와 흡혈 확정 체력의 두 권한 동기화");
+        first.Despawn(source.Object);
+        second.Despawn(victim.Object);
     }
 
 

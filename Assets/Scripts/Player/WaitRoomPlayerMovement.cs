@@ -31,7 +31,7 @@ public sealed class WaitRoomPlayerMovement : NetworkBehaviour
     private Vector2 moveInput;
     private Vector2 touchMoveInput;
 
-    // 상태 권한이 멈춘 캐릭터의 피격 불가 표시 투명도
+    // 상태 권한의 생존 신호가 지연된 캐릭터 표시 투명도
     private const float FrozenAlphaScale = 0.35f;
     private float baseAlpha = 1f;
 

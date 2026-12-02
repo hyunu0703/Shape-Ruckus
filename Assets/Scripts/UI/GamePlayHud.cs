@@ -5,7 +5,7 @@ using TMPro;
 using UnityEngine;
 
 /// <summary>
-/// 게임 씬에서 기존 증강 선택창과 부활 대기 숫자 연결
+/// 게임 씬의 증강 선택과 부활 대기 및 경기 순위와 결과 표시
 /// </summary>
 public sealed class GamePlayHud : MonoBehaviour
 {
@@ -25,6 +25,13 @@ public sealed class GamePlayHud : MonoBehaviour
     private GameObject resultPanel;
     private readonly List<MatchResult> results = new(SharedSession.MaxPlayers);
 
+    // 좌측 상단 상위 다섯 명의 순위와 닉네임 및 점수 표시
+    private const int LeaderboardRowCount = 5;
+    private const float LeaderboardRowSpacing = 30f;
+    private readonly TMP_Text[] leaderboardNames = new TMP_Text[LeaderboardRowCount];
+    private readonly TMP_Text[] leaderboardScores = new TMP_Text[LeaderboardRowCount];
+    private readonly List<PlayerRoomState> rankedPlayers = new(SharedSession.MaxPlayers);
+
 
     // 기존 증강 선택 화면을 게임 Canvas에 연결
     private void Start()
@@ -42,6 +49,7 @@ public sealed class GamePlayHud : MonoBehaviour
         this.timerLabel = CreateLabel(this.canvas.transform, "MatchTimer", new Vector2(0.5f, 1f),
             new Vector2(0f, -36f), new Vector2(200f, 60f), 40f);
         this.timerLabel.text = "06:59";
+        CreateLeaderboard();
     }
 
 
@@ -73,6 +81,9 @@ public sealed class GamePlayHud : MonoBehaviour
             }
         }
 
+        // 복제된 경기 참가자의 점수를 좌측 상단 순위표에 반영
+        UpdateLeaderboard(isPlaying);
+
         // 기존 선택창의 중복 연결 방지를 재사용
         this.augmentSelection.Bind(isPlaying && (room == null || !room.HasEnded) ? this.player : null);
         int seconds = isPlaying && this.health != null ? this.health.RespawnSeconds : 0;
@@ -81,6 +92,88 @@ public sealed class GamePlayHud : MonoBehaviour
         if (seconds > 0)
         {
             this.respawnCountdown.SetText("{0:0}", seconds);
+        }
+    }
+
+
+    // 기존 Canvas의 좌측 상단에 제목과 고정 다섯 행 생성
+    private void CreateLeaderboard()
+    {
+        // 화면 가장자리 여백을 둔 배경 패널 구성
+        GameObject panel = new GameObject("Leaderboard", typeof(RectTransform), typeof(Image));
+        panel.transform.SetParent(this.canvas.transform, false);
+        RectTransform rect = (RectTransform)panel.transform;
+        rect.anchorMin = new Vector2(0f, 1f);
+        rect.anchorMax = rect.anchorMin;
+        rect.pivot = rect.anchorMin;
+        rect.anchoredPosition = new Vector2(16f, -16f);
+        rect.sizeDelta = new Vector2(400f, 198f);
+        Image background = panel.GetComponent<Image>();
+        background.color = new Color(0.02f, 0.03f, 0.06f, 0.8f);
+        background.raycastTarget = false;
+
+        // 동일한 열 위치로 제목과 순위별 닉네임 및 점수 정렬
+        Vector2 anchor = new Vector2(0f, 1f);
+        CreateLabel(rect, "RankHeader", anchor, new Vector2(40f, -22f), new Vector2(64f, 30f), 20f).text = "순위";
+        CreateLabel(rect, "NicknameHeader", anchor, new Vector2(184f, -22f), new Vector2(216f, 30f), 20f).text = "닉네임";
+        CreateLabel(rect, "ScoreHeader", anchor, new Vector2(344f, -22f), new Vector2(96f, 30f), 20f).text = "점수";
+
+        for (int index = 0; index < LeaderboardRowCount; index++)
+        {
+            float y = -52f - index * LeaderboardRowSpacing;
+            CreateLabel(rect, $"Rank{index + 1}", anchor, new Vector2(40f, y), new Vector2(64f, 30f), 20f).text = $"{index + 1}위";
+            TMP_Text name = CreateLabel(rect, $"Nickname{index + 1}", anchor, new Vector2(184f, y), new Vector2(216f, 30f), 20f);
+            name.richText = false;
+            name.textWrappingMode = TextWrappingModes.NoWrap;
+            name.overflowMode = TextOverflowModes.Ellipsis;
+            this.leaderboardNames[index] = name;
+            this.leaderboardScores[index] = CreateLabel(rect, $"Score{index + 1}", anchor, new Vector2(344f, y), new Vector2(96f, 30f), 18f);
+            this.leaderboardScores[index].enableAutoSizing = true;
+            this.leaderboardScores[index].fontSizeMin = 10f;
+            this.leaderboardScores[index].fontSizeMax = 18f;
+        }
+
+        UpdateLeaderboard(false);
+    }
+
+
+    // 경기 참가자의 복제 점수를 정렬해 상위 다섯 행 갱신
+    private void UpdateLeaderboard(bool isPlaying)
+    {
+        // 대기실 참가자와 디스폰된 객체를 순위에서 제외
+        this.rankedPlayers.Clear();
+
+        if (isPlaying)
+        {
+            foreach (PlayerRoomState candidate in this.session.Players.Values)
+            {
+                if (candidate != null && candidate.Object != null && candidate.Object.IsValid && candidate.IsInGame)
+                {
+                    this.rankedPlayers.Add(candidate);
+                }
+            }
+        }
+
+        // 동점은 입장 식별자 순서로 고정해 1위부터 5위까지 배치
+        this.rankedPlayers.Sort((left, right) => left.Score != right.Score ? right.Score.CompareTo(left.Score) :
+            left.Player.RawEncoded.CompareTo(right.Player.RawEncoded));
+
+        for (int index = 0; index < LeaderboardRowCount; index++)
+        {
+            PlayerRoomState ranked = index < this.rankedPlayers.Count ? this.rankedPlayers[index] : null;
+            string nickname = ranked != null ? ranked.Nickname.ToString() : "-";
+            string score = ranked != null ? ranked.Score.ToString() : "-";
+
+            // 표시값이 달라질 때만 텍스트 메시 갱신 요청
+            if (this.leaderboardNames[index].text != nickname)
+            {
+                this.leaderboardNames[index].text = nickname;
+            }
+
+            if (this.leaderboardScores[index].text != score)
+            {
+                this.leaderboardScores[index].text = score;
+            }
         }
     }
 

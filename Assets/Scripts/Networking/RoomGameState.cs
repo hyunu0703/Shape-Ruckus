@@ -212,7 +212,7 @@ public sealed class RoomGameState : NetworkBehaviour, IStateAuthorityChanged
     }
 
 
-    // 종료 틱의 닉네임과 누적 경험치를 결과 원본으로 고정
+    // 종료 틱의 닉네임과 누적 점수를 결과 원본으로 고정
     private void CaptureResults()
     {
         // 결과 확인 중 퇴장과 초기화가 발생해도 점수 보존
@@ -226,7 +226,7 @@ public sealed class RoomGameState : NetworkBehaviour, IStateAuthorityChanged
                 continue;
             }
 
-            results.Set(count++, new MatchResult { Player = player.Player, Nickname = player.Nickname, Score = player.Experience });
+            results.Set(count++, new MatchResult { Player = player.Player, Nickname = player.Nickname, Score = player.Score });
         }
 
         ResultCount = count;

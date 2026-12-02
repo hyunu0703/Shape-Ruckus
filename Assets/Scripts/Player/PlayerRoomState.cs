@@ -26,6 +26,10 @@ public sealed class PlayerRoomState : NetworkBehaviour
     [Networked]
     public int Experience { get; private set; }
 
+    // 누적 경험치에서 파생되는 획득 점수
+    private const int ScorePerExperience = 500;
+    public int Score => (int)System.Math.Min((long)Experience * ScorePerExperience, int.MaxValue);
+
     // 레벨업 게이지 완주와 숫자 연출이 끝나는 네트워크 시점
     internal const float LevelUpFillDuration = 0.45f;
     internal const float LevelUpHoldDuration = 0.18f;
@@ -40,13 +44,13 @@ public sealed class PlayerRoomState : NetworkBehaviour
     private const int AugmentSlotCount = 7;
     private static readonly StartingAugment[] StartingAugments =
     {
-        new StartingAugment("파쇄포", 4000, 1500, 3f, 1, 10f, bulletSize: 1f,
+        new StartingAugment("파쇄포", 2800, 800, 3f, 1, 10f, bulletSize: 1f,
             healthGrowthPercent: 6, attackGrowthPercent: 4, usesTriangleBullet: true),
-        new StartingAugment("산탄포", 3200, 400, 4f, 3, 12f, bulletSize: 0.5f,
+        new StartingAugment("산탄포", 2600, 400, 4f, 3, 12f, bulletSize: 0.5f,
             healthGrowthPercent: 5, attackGrowthPercent: 5, bulletSpreadAngle: 15f),
-        new StartingAugment("속사포", 2200, 100, 5f, 5, 14f, bulletSize: 0.35f,
+        new StartingAugment("속사포", 2200, 200, 5f, 5, 14f, bulletSize: 0.35f,
             healthGrowthPercent: 4, attackGrowthPercent: 6),
-        new StartingAugment("저격포", 1800, 800, 7f, 1, 16f, bulletSize: 0.3f,
+        new StartingAugment("저격포", 1800, 1100, 7f, 1, 16f, bulletSize: 0.3f,
             healthGrowthPercent: 3, attackGrowthPercent: 4)
     };
     private const int LaterAugmentOptionCount = 3;

@@ -56,8 +56,8 @@ public sealed class WaitRoomPlayerHealth : NetworkBehaviour
     private int HeartbeatTick { get; set; }
     private SharedSession session;
     private const int RecentHitCapacity = 256;
-    private readonly HashSet<(NetworkBehaviourId Shooter, int Shot)> recentHits = new();
-    private readonly Queue<(NetworkBehaviourId Shooter, int Shot)> hitOrder = new();
+    private readonly HashSet<(NetworkBehaviourId Shooter, int Shot, int Window)> recentHits = new();
+    private readonly Queue<(NetworkBehaviourId Shooter, int Shot, int Window)> hitOrder = new();
 
     // 마지막 확정 피해 이후 다른 참가자에게 보이는 시간
     private const float BushRevealDuration = 1f;
@@ -134,7 +134,7 @@ public sealed class WaitRoomPlayerHealth : NetworkBehaviour
     // 다른 화면에서 생존 신호가 끊긴 원격 캐릭터 판정
     internal bool IsFrozen => IsInWaitRoom && !Object.HasStateAuthority &&
         Time.unscaledTimeAsDouble - this.heartbeatReceivedAt > FrozenTimeout;
-    private bool CanTakeDamage => IsInWaitRoom && State == LifeState.Alive && !IsFrozen;
+    private bool CanTakeDamage => IsInWaitRoom && State == LifeState.Alive;
     internal bool CanUseAugments => CanTakeDamage && this.player != null && this.player.SilverAugments != null;
     // 본인과 원격 화면에서 공유할 피격 노출을 제외한 실제 은신 상태
     internal bool IsConcealedInBush => IsInWaitRoom && IsPlayer && !IsDead &&
@@ -142,6 +142,8 @@ public sealed class WaitRoomPlayerHealth : NetworkBehaviour
         (!BushRevealTimer.IsRunning || BushRevealTimer.Expired(Runner));
     internal bool IsHiddenInBush => IsConcealedInBush && Runner.LocalPlayer != Object.StateAuthority;
     internal bool IsPlayer => this.movement != null;
+    // Single 모드의 권한 None을 실제 로컬 RPC 수신자로 변환
+    internal PlayerRef RpcRecipient => Runner.IsSinglePlayer ? Runner.LocalPlayer : Object.StateAuthority;
     internal Vector2 CombatPosition => this.movement != null ? this.movement.CombatPosition : (Vector2)transform.position;
     internal bool IsStunned => IsInWaitRoom && StunTimer.IsRunning && !StunTimer.Expired(Runner);
     internal float SlowMultiplier => IsInWaitRoom && SlowTimer.IsRunning && !SlowTimer.Expired(Runner)
@@ -170,15 +172,17 @@ public sealed class WaitRoomPlayerHealth : NetworkBehaviour
         public readonly int ShotId;
         public readonly int Amount;
         public readonly double ExpiresAt;
+        public readonly bool FeedbackPlayed;
 
 
         // 로컬 명중 시 미확정 피해 기록
-        public PendingDamage(int shotId, int amount)
+        public PendingDamage(int shotId, int amount, bool feedbackPlayed)
         {
             // 실제 피해가 늦게 도착해도 표시 체력을 복구할 기한 설정
             ShotId = shotId;
             Amount = amount;
             ExpiresAt = Time.unscaledTimeAsDouble + PredictionTimeout;
+            FeedbackPlayed = feedbackPlayed;
         }
     }
 
@@ -350,9 +354,9 @@ public sealed class WaitRoomPlayerHealth : NetworkBehaviour
             this.heartbeatReceivedAt = Time.unscaledTimeAsDouble;
         }
 
-        // 첫 탄환 만료나 대상 멈춤 시 포함 여부를 알 수 없는 예측 묶음 해제
+        // 첫 탄환 예측 만료나 생명 구간 변경 시 미확정 표시 복구
         if (this.pendingDamage.Count == 0 ||
-            (this.predictedDamageWindow == DamageWindow && !IsFrozen &&
+            (this.predictedDamageWindow == DamageWindow &&
             Time.unscaledTimeAsDouble < this.pendingDamage[0].ExpiresAt))
         {
             return;
@@ -387,6 +391,10 @@ public sealed class WaitRoomPlayerHealth : NetworkBehaviour
         DamageWindow++;
         HealthRevision++;
         this.healingRemainder = 0f;
+
+        // 증강 상태 재생성으로 재사용되는 피해 ID와 이전 경기 기록 분리
+        this.recentHits.Clear();
+        this.hitOrder.Clear();
         this.pendingDamage.Clear();
         this.pendingTotal = 0;
     }
@@ -698,7 +706,7 @@ public sealed class WaitRoomPlayerHealth : NetworkBehaviour
     }
 
 
-    // 승인된 명중의 몸체와 충돌 효과 요청
+    // 예측 및 승인 명중의 몸체와 충돌 효과 요청
     internal void PlayHitFeedback(Vector2 hitOffset, Vector2 direction)
     {
         // 대기실에서 명중을 받은 화면에 위치와 진행 방향 전달
@@ -710,7 +718,7 @@ public sealed class WaitRoomPlayerHealth : NetworkBehaviour
 
 
     // 발사자 화면에서 예상 피해 표시
-    internal void PreviewDamage(int shotId, int damage)
+    internal void PreviewDamage(int shotId, int damage, Vector2 hitOffset, Vector2 direction)
     {
         // 같은 화면에서 실제 피해를 확정할 수 있으면 확정값 사용
         if (!CanTakeDamage || Object.HasStateAuthority)
@@ -728,9 +736,15 @@ public sealed class WaitRoomPlayerHealth : NetworkBehaviour
         }
 
         int displayedDamage = Mathf.Min(DisplayHealth + DisplayShield, damage);
-        this.pendingDamage.Add(new PendingDamage(shotId, damage));
+        this.pendingDamage.Add(new PendingDamage(shotId, damage, displayedDamage > 0));
         this.pendingTotal += damage;
         DamageDisplayed?.Invoke(shotId, displayedDamage, false);
+
+        // 실제 피해 승인 전에도 발사자 화면의 명중 반응 즉시 표시
+        if (displayedDamage > 0)
+        {
+            PlayHitFeedback(hitOffset, direction);
+        }
     }
 
 
@@ -745,8 +759,8 @@ public sealed class WaitRoomPlayerHealth : NetworkBehaviour
             return;
         }
 
-        // 명중 순서와 무관하게 같은 탄환의 중복 확정 차단
-        var hit = (shooter, shotId);
+        // 생존 구간별로 탄환을 구분하여 같은 구간의 중복 확정 차단
+        var hit = (shooter, shotId, damageWindow);
 
         if (!this.recentHits.Add(hit))
         {
@@ -760,10 +774,8 @@ public sealed class WaitRoomPlayerHealth : NetworkBehaviour
             this.recentHits.Remove(this.hitOrder.Dequeue());
         }
 
-        // 사망이나 부활 보호 중 요청과 이전 생명 구간 및 이 화면이 멈춘 동안 쌓인 명중 거절
-        bool resumedFromFreeze = Time.unscaledDeltaTime > FrozenTimeout;
-
-        if (!CanTakeDamage || damageWindow != DamageWindow || resumedFromFreeze)
+        // 통신이나 프레임 지연과 무관하게 현재 생명 구간의 피해만 승인
+        if (!CanTakeDamage || damageWindow != DamageWindow)
         {
             RPC_ConfirmDamage(shotId, 0, CurrentHealth, Shield, HealthRevision, DamageWindow,
                 attacker, hitOffset, direction, isSecondary);
@@ -862,13 +874,14 @@ public sealed class WaitRoomPlayerHealth : NetworkBehaviour
             }
 
             RPC_PlayerHit(shooter, attackId, State == LifeState.Dead, !isSecondary && !isSkill,
-                brokeShield, isSkill && !isSecondary, appliedDamage + absorbed, isReflected, isArea, damage, damageWindow);
+                brokeShield, isSkill && !isSecondary, appliedDamage + absorbed, isReflected, isArea, damage, damageWindow,
+                source.RpcRecipient);
 
             if (!isSecondary && appliedDamage > 0 && this.player.HasSilverAugment(SilverAugmentCatalog.Id.ThornArmor))
             {
                 // 반사는 실제 체력 손실만 사용하고 반사 재발동은 차단
                 int reflected = SilverAugmentCatalog.HealthAmount(appliedDamage, SilverAugmentCatalog.ReflectionFraction);
-                RPC_SecondaryHit(-++this.secondaryHitId, source.Id, source.DamageWindow, reflected);
+                RPC_SecondaryHit(-++this.secondaryHitId, source.Id, source.DamageWindow, reflected, source.RpcRecipient);
             }
         }
 
@@ -978,25 +991,26 @@ public sealed class WaitRoomPlayerHealth : NetworkBehaviour
     // 피격 대상이 승인한 명중 결과를 발신자 상태 권한에 전달
     [Rpc(RpcSources.StateAuthority, RpcTargets.All, TickAligned = false)]
     private void RPC_PlayerHit(NetworkBehaviourId sourceId, int attackId, bool killed, bool isNormalAttack,
-        bool brokeShield, bool isSkill, int actualDamage, bool isReflected, bool isArea, int rawDamage, int hitWindow)
+        bool brokeShield, bool isSkill, int actualDamage, bool isReflected, bool isArea, int rawDamage, int hitWindow,
+        [RpcTarget] PlayerRef recipient)
     {
         // 허수아비와 사라진 발신자 및 방 이탈 후 보상 제외
         WaitRoomPlayerHealth source = FindCombatHealth(sourceId);
 
-        if (!IsInWaitRoom || source == null || !source.IsPlayer || !source.Object.HasStateAuthority)
+        if (!IsInWaitRoom || source == null || !source.IsPlayer || !source.Object.HasStateAuthority || !source.IsInWaitRoom)
         {
             return;
         }
 
         // 영구 체력 성장을 먼저 적용해 실버 처치 회복이 새 최대 체력 기준을 사용하도록 연결
-        source.player.GoldAugments.OnPlayerHit(Id, DamageWindow, attackId, killed, isNormalAttack, brokeShield, Runner.SimulationTime);
+        source.player.GoldAugments.OnPlayerHit(Id, hitWindow, attackId, killed, isNormalAttack, brokeShield, Runner.SimulationTime);
 
         if (isSkill)
         {
             source.player.GoldAugments.OnSkillHit(attackId, Runner.SimulationTime);
         }
 
-        source.player.DiamondAugments.OnConfirmedHit(Id, DamageWindow, attackId, actualDamage,
+        source.player.DiamondAugments.OnConfirmedHit(Id, hitWindow, attackId, actualDamage,
             isNormalAttack, isSkill, killed, isReflected, isArea, Runner.SimulationTime);
         source.player.SilverAugments.OnPlayerHit(attackId, killed, isNormalAttack, Runner.SimulationTime);
 
@@ -1012,16 +1026,18 @@ public sealed class WaitRoomPlayerHealth : NetworkBehaviour
     internal void RequestAugmentDamage(NetworkBehaviourId target, int damageWindow, int damage, bool area)
     {
         // 일반 명중으로 재처리되지 않는 별도 피해 이벤트 생성
-        if (Object.HasStateAuthority && CanUseAugments && damage > 0)
+        if (Object.HasStateAuthority && CanUseAugments && damage > 0 &&
+            Runner.TryFindBehaviour(target, out WaitRoomPlayerHealth receiver))
         {
-            RPC_AugmentDamage(-++this.secondaryHitId, target, damageWindow, damage, area);
+            RPC_AugmentDamage(-++this.secondaryHitId, target, damageWindow, damage, area, receiver.RpcRecipient);
         }
     }
 
 
     // 추가 피해를 기존 중복 방지와 생명 구간 검증에 위임
     [Rpc(RpcSources.StateAuthority, RpcTargets.All, TickAligned = false)]
-    private void RPC_AugmentDamage(int eventId, NetworkBehaviourId targetId, int damageWindow, int damage, bool area)
+    private void RPC_AugmentDamage(int eventId, NetworkBehaviourId targetId, int damageWindow, int damage, bool area,
+        [RpcTarget] PlayerRef recipient)
     {
         // 실제 체력 변경은 대상 상태 권한에서만 수행
         if (IsInWaitRoom && Runner.TryFindBehaviour(targetId, out WaitRoomPlayerHealth target) && target != this)
@@ -1034,7 +1050,8 @@ public sealed class WaitRoomPlayerHealth : NetworkBehaviour
 
     // 반사 피해를 피격자의 현재 생명 구간에 한 번만 요청
     [Rpc(RpcSources.StateAuthority, RpcTargets.All, TickAligned = false)]
-    private void RPC_SecondaryHit(int eventId, NetworkBehaviourId targetId, int damageWindow, int damage)
+    private void RPC_SecondaryHit(int eventId, NetworkBehaviourId targetId, int damageWindow, int damage,
+        [RpcTarget] PlayerRef recipient)
     {
         // 체력 변경은 대상의 상태 권한에서 기존 피해 검증 경로 사용
         if (IsInWaitRoom && Runner.TryFindBehaviour(targetId, out WaitRoomPlayerHealth target) && target != this)
@@ -1089,8 +1106,24 @@ public sealed class WaitRoomPlayerHealth : NetworkBehaviour
             return;
         }
 
-        // 승인된 명중만 효과 재생하고 이전 생명의 늦은 효과 차단
-        if (damage > 0 && damageWindow >= DamageWindow && (State != LifeState.Invulnerable || damageWindow > DamageWindow))
+        // 발사자 화면에서 이미 재생한 예측 효과의 중복 재생 차단
+        bool hasPredictedFeedback = false;
+
+        if (Runner.LocalPlayer == attacker && !info.IsInvokeLocal && !isSecondary)
+        {
+            foreach (PendingDamage pending in this.pendingDamage)
+            {
+                if (pending.ShotId == shotId)
+                {
+                    hasPredictedFeedback = pending.FeedbackPlayed;
+                    break;
+                }
+            }
+        }
+
+        // 피해자와 관전자의 승인 효과 및 이전 생명의 늦은 효과 차단
+        if (!hasPredictedFeedback && damage > 0 && damageWindow >= DamageWindow &&
+            (State != LifeState.Invulnerable || damageWindow > DamageWindow))
         {
             PlayHitFeedback(hitOffset, direction);
         }

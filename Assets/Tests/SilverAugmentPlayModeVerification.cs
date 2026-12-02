@@ -79,6 +79,15 @@ public static partial class SilverAugmentPlayModeVerification
         else if (state == PlayModeStateChange.EnteredEditMode && SessionState.GetBool(PendingKey, false))
         {
             SessionState.SetBool(PendingKey, false);
+
+            // 열린 에디터에서 시작한 검증은 기존 장면으로 복귀
+            if (SessionState.GetBool(NetworkFixesKey, false))
+            {
+                SessionState.SetBool(NetworkFixesKey, false);
+                EditorSceneManager.OpenScene(SessionState.GetString(NetworkPreviousSceneKey, ""));
+                return;
+            }
+
             EditorApplication.Exit(SessionState.GetInt(ExitKey, 1));
         }
     }
@@ -97,6 +106,29 @@ public static partial class SilverAugmentPlayModeVerification
         try
         {
             await StartRunner();
+            await VerifyBugFixes();
+
+            if (SessionState.GetBool(NetworkFixesKey, false))
+            {
+                // 입력과 기존 보상 회귀 후 실제 두 클라이언트 통신 검증
+                await VerifyAttackAndMovement();
+                await VerifyApprovalAndGiantRewards();
+                await VerifySharedInputAudit();
+                Check(errorCount == 0, "네트워크 전투 회귀 중 예상하지 않은 오류 로그 없음");
+                exitCode = 0;
+                return;
+            }
+
+            if (SessionState.GetBool(BugFixesOnlyKey, false))
+            {
+                // 변경된 공격과 명중 보상 및 초기화 실패 복구 경로에 검증 범위 한정
+                await VerifyAttackAndMovement();
+                await VerifyApprovalAndGiantRewards();
+                await VerifyInitializationRecovery();
+                Check(errorCount == 0, "버그 회귀 플레이 중 예상하지 않은 오류 로그 없음");
+                exitCode = 0;
+                return;
+            }
 
             if (SessionState.GetBool(ClassMatrixKey, false))
             {
@@ -173,13 +205,16 @@ public static partial class SilverAugmentPlayModeVerification
             }
 
             Directory.CreateDirectory(Path.GetDirectoryName(ResultPath));
-            string resultPath = SessionState.GetBool(ClassMatrixKey, false) ? "Logs/SilverClassMatrixVerification.txt" :
+            string resultPath = SessionState.GetBool(NetworkFixesKey, false) ? "Logs/NetworkCombatVerification.txt" :
+                SessionState.GetBool(BugFixesOnlyKey, false) ? "Logs/BugFixVerification.txt" :
+                SessionState.GetBool(ClassMatrixKey, false) ? "Logs/SilverClassMatrixVerification.txt" :
                 SessionState.GetBool(OffenseKey, false) ? "Logs/SilverOffenseVerification.txt" :
                 SessionState.GetBool(SharedOnlyKey, false) ? "Logs/AugmentSharedAuditVerification.txt" :
                 SessionState.GetBool(AuditKey, false) ? "Logs/AugmentAuditVerification.txt" :
                 SessionState.GetBool(DiamondKey, false) ? "Logs/DiamondAugmentVerification.txt" :
                 SessionState.GetBool(GoldKey, false) ? "Logs/GoldAugmentVerification.txt" : ResultPath;
             File.WriteAllLines(resultPath, Results, new System.Text.UTF8Encoding(false));
+            SessionState.SetBool(BugFixesOnlyKey, false);
             SessionState.SetBool(GoldKey, false);
             SessionState.SetBool(DiamondKey, false);
             SessionState.SetBool(AuditKey, false);
@@ -230,7 +265,8 @@ public static partial class SilverAugmentPlayModeVerification
         await Wait(0.35f);
         FindButton(canvasObject, "증강 4").onClick.Invoke();
         await Wait(0.3f);
-        Check(player.GetPendingAugmentLevel() == 0 && player.SelectedStartingAugment.Range == 10f,
+        Check(player.GetPendingAugmentLevel() == 0 &&
+            player.SelectedStartingAugment.Name == PlayerRoomState.GetStartingAugment(4).Name,
             "시작 직업 카드 선택 및 입력 잠금 해제");
 
         // 기존 경험치 경로로 3레벨 증강창 진입
@@ -506,17 +542,15 @@ public static partial class SilverAugmentPlayModeVerification
     }
 
 
-    // 실버와 골드의 중복 제외 및 스킬 후보 차단 검증
+    // 골드 선택 레벨의 등급과 중복 제외 및 스킬 후보 차단 검증
     private static async Task VerifyGoldSelection()
     {
         PlayerRoomState player = SpawnPlayer();
         Choose(player, SilverAugmentCatalog.Id.SturdyFoundation);
         ChooseGold(player, GoldAugmentCatalog.Id.ReserveMagazine);
         SetProperty(player, "ConfirmedLevelIndex", 8);
-        bool sawSilver = false;
-        bool sawGold = false;
 
-        // 반복 추첨에서 구현된 두 등급과 미보유 조건을 함께 확인
+        // 9레벨의 골드 전용 후보와 미보유 및 구현 상태 확인
         for (int iteration = 0; iteration < 40; iteration++)
         {
             SetField(player, "rerollLevel", -1);
@@ -524,13 +558,11 @@ public static partial class SilverAugmentPlayModeVerification
             for (int option = 1; option <= 3; option++)
             {
                 int candidate = player.GetAugmentOption(9, option);
-                Check(!player.HasAugment(candidate) && player.IsSelectableAugment(candidate), "통합 후보의 미보유 및 구현 상태 확인");
-                sawGold |= GoldAugmentCatalog.IsValid(candidate);
-                sawSilver |= SilverAugmentCatalog.IsValid(candidate);
+                Check(GoldAugmentCatalog.IsValid(candidate) && !player.HasAugment(candidate) && player.IsSelectableAugment(candidate),
+                    "9레벨 골드 후보의 등급과 미보유 및 구현 상태 확인");
             }
         }
 
-        Check(sawSilver && sawGold, "실버와 골드 통합 후보 등장");
         ((int[])GetField(player, "rerollOptions"))[0] = (int)GoldAugmentCatalog.Id.ReserveMagazine;
         SetField(player, "lastAugmentSelectionFrame", -1);
         Check(!player.TrySelectAugment(9, 1), "기보유 골드 강제 후보 선택도 거절");
@@ -758,10 +790,25 @@ public static partial class SilverAugmentPlayModeVerification
             "집중 사격 20% 상한");
         await Wait(1.15f);
         Check(Mathf.Approximately(target.SlowMultiplier, 1f), "둔화 1초 만료와 6초 재사용 제한");
-        SetProperty(target, "CurrentHealth", 30000);
+
+        // 실제 최대 체력에서 경계값을 계산해 정상 피해와 저체력 증폭을 구분
+        Check(source.HasGoldAugment(GoldAugmentCatalog.Id.FinishingBlow), "마무리 일격 실제 보유 상태");
+        int threshold = Mathf.FloorToInt(target.MaxHealth * SilverAugmentCatalog.LowHealthThreshold);
+        SetProperty(target, "CurrentHealth", threshold + 1);
         before = target.CurrentHealth;
         Damage(target, health, 100);
-        Check(before - target.CurrentHealth == 120, "마무리 일격 30% 이하 피해 증가");
+        Check(before - target.CurrentHealth == 100,
+            $"마무리 일격 30% 초과에서 추가 피해 없음 actual={before - target.CurrentHealth}, max={target.MaxHealth}");
+        SetProperty(target, "CurrentHealth", threshold);
+        before = target.CurrentHealth;
+        Damage(target, health, 100);
+        Check(before - target.CurrentHealth == 120,
+            $"마무리 일격 30% 경계에서 피해 20% 증가 actual={before - target.CurrentHealth}, max={target.MaxHealth}");
+        SetProperty(target, "CurrentHealth", threshold - 1);
+        before = target.CurrentHealth;
+        Damage(target, health, 100);
+        Check(before - target.CurrentHealth == 120,
+            $"마무리 일격 30% 미만에서 피해 20% 증가 actual={before - target.CurrentHealth}, max={target.MaxHealth}");
         ClearPlayers();
     }
 

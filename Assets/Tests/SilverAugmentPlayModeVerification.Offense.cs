@@ -53,16 +53,16 @@ public static partial class SilverAugmentPlayModeVerification
         await Wait(1f);
         int before = target.CurrentHealth;
         await FireAndDrive(source.GetComponent<WaitRoomPlayerShooting>());
-        int expected = Mathf.RoundToInt(source.GetAttackDamage(source.SelectedStartingAugment.Damage) * 1.32f);
+        int expected = Mathf.RoundToInt(source.GetAttackDamage(source.SelectedStartingAugment.Damage) * 1.49f);
         Check(before - target.CurrentHealth == expected, "날카로운 탄환·여유로운 공세·방벽 공세·고정 포대의 실제 발사 합산");
 
         source.GetComponent<WaitRoomPlayerMovement>().TeleportForRespawn(Vector2.left);
-        Check(Mathf.Approximately(source.SilverAugments.GetAttackMultiplier(3, 3), 1.22f), "고정 포대 이동 직후 강화 해제");
+        Check(Mathf.Approximately(source.SilverAugments.GetAttackMultiplier(3, 3), 1.34f), "고정 포대 이동 직후 강화 해제");
         Damage(health, target, 100);
-        Check(Mathf.Approximately(source.SilverAugments.BeginNormalAttack(3, 3, true), 1.34f) &&
-            Mathf.Approximately(source.SilverAugments.BeginNormalAttack(3, 3, true), 1.22f), "응수는 다음 공격 한 번만 강화");
+        Check(Mathf.Approximately(source.SilverAugments.BeginNormalAttack(3, 3, true), 1.52f) &&
+            Mathf.Approximately(source.SilverAugments.BeginNormalAttack(3, 3, true), 1.34f), "응수는 다음 공격 한 번만 강화");
         Damage(health, target, 100);
-        Check(Mathf.Approximately(source.SilverAugments.GetAttackMultiplier(3, 3), 1.22f), "응수 재사용 중 재피격의 갱신 차단");
+        Check(Mathf.Approximately(source.SilverAugments.GetAttackMultiplier(3, 3), 1.34f), "응수 재사용 중 재피격의 갱신 차단");
         ClearPlayers();
 
         // 저체력 발사 조건과 회복에 따른 해제 확인
@@ -70,7 +70,7 @@ public static partial class SilverAugmentPlayModeVerification
         Choose(source, SilverAugmentCatalog.Id.CorneredAssault);
         health = source.GetComponent<WaitRoomPlayerHealth>();
         SetProperty(health, "CurrentHealth", Mathf.FloorToInt(health.MaxHealth * 0.3f));
-        Check(Mathf.Approximately(source.SilverAugments.GetAttackMultiplier(3, 3), 1.12f), "궁지의 맹공 체력 30% 경계 발동");
+        Check(Mathf.Approximately(source.SilverAugments.GetAttackMultiplier(3, 3), 1.18f), "궁지의 맹공 체력 30% 경계 발동");
         health.Heal(health.MaxHealth);
         Check(Mathf.Approximately(source.SilverAugments.GetAttackMultiplier(3, 3), 1f), "궁지의 맹공 회복 후 해제");
         ClearPlayers();
@@ -92,17 +92,17 @@ public static partial class SilverAugmentPlayModeVerification
         PositionPair(source, target, 3f);
         int before = target.CurrentHealth;
         Damage(target, health, 100);
-        Check(before - target.CurrentHealth == 127, "근접 압박 거리 3과 선제 타격 합산");
+        Check(before - target.CurrentHealth == 138, "근접 압박 거리 3과 선제 타격 합산");
         PositionPair(source, target, 6f);
         before = target.CurrentHealth;
         Damage(target, health, 100);
-        Check(before - target.CurrentHealth == 125, "거리의 이점 거리 6과 선제 타격 합산");
+        Check(before - target.CurrentHealth == 135, "거리의 이점 거리 6과 선제 타격 합산");
         PositionPair(source, target, 4f);
         SetProperty(target, "CurrentHealth", 8900);
         target.ApplyPursuitSlow(target.DamageWindow);
         before = target.CurrentHealth;
         Damage(target, health, 100);
-        Check(before - target.CurrentHealth == 110, "빈틈 포착 둔화 적용과 선제 타격 체력 조건 해제");
+        Check(before - target.CurrentHealth == 115, "빈틈 포착 둔화 적용과 선제 타격 체력 조건 해제");
         before = target.CurrentHealth;
         target.ApplyDamage(health.Id, -++shotId, target.DamageWindow, 100, runner.LocalPlayer,
             Vector2.zero, Vector2.zero, isSecondary: true);
@@ -211,11 +211,11 @@ public static partial class SilverAugmentPlayModeVerification
         Check(before - second.CurrentHealth == 112, "전환 사격 3초 재사용 후 재발동");
         int previousWindow = second.DamageWindow;
         Damage(second, health, second.MaxHealth);
-        Check(Mathf.Approximately(source.SilverAugments.GetAttackMultiplier(3, 3), 1.12f), "사냥의 열기 실제 처치 후 발동");
+        Check(Mathf.Approximately(source.SilverAugments.GetAttackMultiplier(3, 3), 1.18f), "사냥의 열기 실제 처치 후 발동");
         await Wait(3f);
         Damage(first, health, first.MaxHealth);
         await Wait(2.2f);
-        Check(Mathf.Approximately(source.SilverAugments.GetAttackMultiplier(3, 3), 1.12f), "사냥의 열기 추가 처치 시 시간 갱신과 중첩 없음");
+        Check(Mathf.Approximately(source.SilverAugments.GetAttackMultiplier(3, 3), 1.18f), "사냥의 열기 추가 처치 시 시간 갱신과 중첩 없음");
         await Wait(3f);
         Check(Mathf.Approximately(source.SilverAugments.GetAttackMultiplier(3, 3), 1f), "사냥의 열기 마지막 처치 5초 후 해제");
 
@@ -225,7 +225,7 @@ public static partial class SilverAugmentPlayModeVerification
         SetField(source.SilverAugments, "previousTarget", first.Id);
         before = second.CurrentHealth;
         Invoke(second, "RPC_PlayerHit", source.GetComponent<WaitRoomPlayerShooting>().Id, ++shotId,
-            false, true, false, false, 100, false, false, 100, previousWindow);
+            false, true, false, false, 100, false, false, 100, previousWindow, runner.LocalPlayer);
         Check(second.CurrentHealth == before, "이전 생명 명중 승인의 전환 추가 피해를 부활 대상에 적용하지 않는 경계");
         ClearPlayers();
     }

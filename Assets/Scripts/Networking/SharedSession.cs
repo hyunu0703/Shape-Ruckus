@@ -1339,7 +1339,9 @@ public sealed class SharedSession : MonoBehaviour, INetworkRunnerCallbacks
 
         if (HasConfiguredGameScene && SceneManager.GetSceneByPath(this.gameScenePath).isLoaded)
         {
-            // 로드된 게임 씬의 명시적 배치 참조 확보
+            // 이전 전투 공간의 맵 참조를 비운 뒤 로드된 맵 확보
+            CurrentMap = null;
+
             foreach (GameObject root in SceneManager.GetSceneByPath(this.gameScenePath).GetRootGameObjects())
             {
                 if (root.TryGetComponent(out GamePlayMap map))
@@ -1351,7 +1353,7 @@ public sealed class SharedSession : MonoBehaviour, INetworkRunnerCallbacks
 
             if (CurrentMap == null || !CurrentMap.enabled)
             {
-                Debug.LogError("GamePlay 씬의 유효한 GamePlayMap 누락", this);
+                RecoverGameInitialization(runner, "GamePlay 씬의 유효한 GamePlayMap 누락");
                 return;
             }
 
@@ -1369,17 +1371,18 @@ public sealed class SharedSession : MonoBehaviour, INetworkRunnerCallbacks
                 }
             }
 
-            if (runner.TryGetPlayerObject(runner.LocalPlayer, out NetworkObject local) &&
-                local.TryGetComponent(out WaitRoomPlayerMovement movement))
+            // 이동과 성장 초기화가 가능한 로컬 권한을 모두 확보한 뒤 경기 진입
+            if (!runner.TryGetPlayerObject(runner.LocalPlayer, out NetworkObject local) ||
+                local == null || !local.IsValid || !local.HasStateAuthority ||
+                !local.TryGetComponent(out WaitRoomPlayerMovement movement) ||
+                !local.TryGetComponent(out PlayerRoomState state))
             {
-                movement.TeleportForRespawn(CurrentMap.GetStartPosition(startIndex));
+                RecoverGameInitialization(runner, "GamePlay 로컬 플레이어 초기화 실패");
+                return;
             }
 
-            // 각 소유자의 성장 초기화 완료 복제 후 공통 타이머 시작
-            if (local != null && local.TryGetComponent(out PlayerRoomState state))
-            {
-                state.ResetProgress(true);
-            }
+            movement.TeleportForRespawn(CurrentMap.GetStartPosition(startIndex));
+            state.ResetProgress(true);
 
             SetSceneVisible(this.waitRoomScenePath, false);
             SetSceneVisible(this.gameScenePath, true);
@@ -1404,6 +1407,44 @@ public sealed class SharedSession : MonoBehaviour, INetworkRunnerCallbacks
 
         // 최종 화면과 버튼 상태를 UI에 전달
         NotifyChanged();
+    }
+
+
+    // 게임 초기화가 실패한 참가자의 연결을 정리하고 재접속 안내
+    private async void RecoverGameInitialization(NetworkRunner failedRunner, string reason)
+    {
+        // 이전 연결의 통지와 파괴 이후 호출 및 진행 중인 정리 작업의 재진입 차단
+        if (failedRunner != this.runner || this.isDestroyed || this.isBusy)
+        {
+            return;
+        }
+
+        Debug.LogError(reason, this);
+        this.isBusy = true;
+        NotifyChanged();
+
+        try
+        {
+            // 실패한 로컬 초기화로 나머지 참가자의 시작을 막지 않도록 기존 연결 종료 경로 재사용
+            await StopRunnerAsync();
+
+            if (!this.isDestroyed)
+            {
+                ReturnToStart("게임 초기화에 실패했습니다. 다시 연결해 주세요.");
+                CompleteGameFade();
+            }
+        }
+        catch (Exception exception)
+        {
+            Debug.LogException(exception, this);
+        }
+        finally
+        {
+            if (!this.isDestroyed)
+            {
+                EndOperation();
+            }
+        }
     }
 
 
