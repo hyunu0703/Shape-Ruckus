@@ -13,7 +13,7 @@ public sealed class RoomGameState : NetworkBehaviour, IStateAuthorityChanged
     public NetworkBool IsStarting { get; private set; }
 
     // 권한 승계 후에도 유지되는 경기 종료 시각과 확정 결과
-    private const float MatchDuration = 420f;
+    private const float MatchDuration = 300f;
     [Networked] private TickTimer MatchTimer { get; set; }
     [Networked] public NetworkBool HasEnded { get; private set; }
     [Networked] public int ResultCount { get; private set; }
@@ -21,7 +21,7 @@ public sealed class RoomGameState : NetworkBehaviour, IStateAuthorityChanged
     public NetworkArray<MatchResult> Results => default;
     private bool isUnloading;
     public bool IsMatchRunning => IsStarting && MatchTimer.IsRunning && !MatchTimer.Expired(Runner) && !HasEnded;
-    public int RemainingSeconds => MatchTimer.IsRunning ? Mathf.Clamp(Mathf.FloorToInt(MatchTimer.RemainingTime(Runner) ?? 0f), 0, (int)MatchDuration - 1) : 419;
+    public int RemainingSeconds => MatchTimer.IsRunning ? Mathf.Clamp(Mathf.FloorToInt(MatchTimer.RemainingTime(Runner) ?? 0f), 0, (int)MatchDuration - 1) : (int)MatchDuration - 1;
 
     // 로컬 세션 참조
     private SharedSession session;

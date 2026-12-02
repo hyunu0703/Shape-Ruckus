@@ -6,7 +6,7 @@ using Touch = UnityEngine.InputSystem.EnhancedTouch.Touch;
 using TouchPhase = UnityEngine.InputSystem.TouchPhase;
 
 /// <summary>
-/// 모바일 대기실 조이스틱과 공격 버튼의 표시 및 멀티터치 처리
+/// 대기실과 경기의 이동 및 공격 조이스틱 표시와 멀티터치 처리
 /// </summary>
 [DefaultExecutionOrder(-50)]
 public sealed class WaitRoomTouchControls : MonoBehaviour
@@ -33,7 +33,7 @@ public sealed class WaitRoomTouchControls : MonoBehaviour
     private const float StickDeadZone = 7.5f;
     private const float AimDragThreshold = 15f;
     private const float AttackHighlightSpeed = 16f;
-    private const float PressedAttackScale = 1.10f;
+    private const float PressedAttackScale = HandleSize / AttackVisualSize;
     private const int OverlaySortingOrder = 90;
     private const int CircleResolution = 64;
     private static readonly Vector2 CanvasResolution = new Vector2(1280f, 720f);
@@ -44,6 +44,7 @@ public sealed class WaitRoomTouchControls : MonoBehaviour
     private RectTransform stickArea;
     private RectTransform stickKnob;
     private RectTransform attackArea;
+    private RectTransform attackRing;
     private Image attackVisual;
     private Texture2D circleTexture;
     private Sprite circleSprite;
@@ -53,22 +54,32 @@ public sealed class WaitRoomTouchControls : MonoBehaviour
     private Finger attackFinger;
     private Vector2 attackStart;
     private bool hasDraggedAttack;
+    private bool isAttackAiming;
     private Vector2 moveDirection;
     private Vector2 lastAim = Vector2.right;
     private Vector2Int inputSize;
 
-    internal Vector2 AimPreviewDirection => isActiveAndEnabled && this.attackFinger != null
+    internal Vector2 AimPreviewDirection => isActiveAndEnabled && this.attackFinger != null && this.isAttackAiming
         ? this.lastAim
         : Vector2.zero;
 
-    internal static bool IsMobileWebGL
+#if UNITY_EDITOR
+    // 에디터에서 실제 터치 경로를 시험할 선택 설정과 시뮬레이션 소유권
+    private const string EditorTouchControlsKey = "ShapeRuckus.MobileControlsQA";
+    private const string EditorTouchControlsMenu = "Tools/Shape Ruckus/Mobile Controls QA";
+    private bool ownsTouchSimulation;
+#endif
+
+    internal static bool UsesTouchControls
     {
         get
         {
-#if UNITY_WEBGL && !UNITY_EDITOR
+#if UNITY_EDITOR
+            return UnityEditor.EditorPrefs.GetBool(EditorTouchControlsKey, false);
+#elif UNITY_WEBGL
             return SRUsesTouchControls() != 0;
 #else
-            return false;
+            return Application.isMobilePlatform;
 #endif
         }
     }
@@ -96,6 +107,16 @@ public sealed class WaitRoomTouchControls : MonoBehaviour
     {
         // 짧은 탭과 여러 손가락의 단계별 입력 보관
         EnhancedTouchSupport.Enable();
+#if UNITY_EDITOR
+        // QA에서만 마우스를 터치로 변환하고 기존 시뮬레이터의 수명 보존
+        this.ownsTouchSimulation = UsesTouchControls &&
+            (TouchSimulation.instance == null || !TouchSimulation.instance.isActiveAndEnabled);
+
+        if (this.ownsTouchSimulation)
+        {
+            TouchSimulation.Enable();
+        }
+#endif
     }
 
 
@@ -103,12 +124,19 @@ public sealed class WaitRoomTouchControls : MonoBehaviour
     private void OnDisable()
     {
         // 손가락을 놓지 않고 화면을 떠난 경우 조작 해제
+#if UNITY_EDITOR
+        if (this.ownsTouchSimulation)
+        {
+            TouchSimulation.Disable();
+            this.ownsTouchSimulation = false;
+        }
+#endif
+
         EnhancedTouchSupport.Disable();
         ResetGestures();
 
         if (this.overlay != null)
         {
-            ResetAttackFeedback();
             this.overlay.SetActive(false);
         }
     }
@@ -118,6 +146,11 @@ public sealed class WaitRoomTouchControls : MonoBehaviour
     private void Update()
     {
         // 세로 안내와 다른 화면에서는 조작 영역 및 예약 입력 제거
+        if (this.overlay == null)
+        {
+            return;
+        }
+
         bool canUseControls = this.shooting != null && this.shooting.CanAim;
 #if UNITY_WEBGL && !UNITY_EDITOR
         canUseControls = canUseControls && SRShowsLandscapeGame() != 0;
@@ -141,7 +174,6 @@ public sealed class WaitRoomTouchControls : MonoBehaviour
         {
             this.inputSize = size;
             ResetGestures();
-            ResetAttackFeedback();
         }
 
         // 기존 손가락의 이동을 반영한 뒤 새 터치의 버튼 점유 결정
@@ -176,13 +208,14 @@ public sealed class WaitRoomTouchControls : MonoBehaviour
 
         if (!attackSeen)
         {
-            this.attackFinger = null;
+            ResetAttackGesture();
         }
 
         this.movement.SetTouchMoveInput(this.moveDirection);
 
-        // 터치가 버튼에 닿으면 색과 크기가 바뀌는 하이라이트 연출
+        // 누르는 동안 공격 버튼을 작은 손잡이와 넓은 조준 받침으로 표시
         bool isPressed = this.attackFinger != null;
+        this.attackRing.gameObject.SetActive(isPressed);
         float blend = 1f - Mathf.Exp(-AttackHighlightSpeed * Time.unscaledDeltaTime);
         this.attackVisual.color = Color.Lerp(this.attackVisual.color, isPressed ? AttackActiveColor : AttackIdleColor, blend);
         RectTransform visual = this.attackVisual.rectTransform;
@@ -214,6 +247,7 @@ public sealed class WaitRoomTouchControls : MonoBehaviour
             // 드래그 변위를 캔버스 단위로 비교할 시작 위치 보관
             this.attackFinger = touch.finger;
             this.hasDraggedAttack = false;
+            this.isAttackAiming = false;
             RectTransformUtility.ScreenPointToLocalPointInRectangle(this.attackArea, position, null, out this.attackStart);
         }
     }
@@ -245,7 +279,7 @@ public sealed class WaitRoomTouchControls : MonoBehaviour
         // 취소된 터치는 공격으로 전달하지 않음
         if (touch.phase == TouchPhase.Canceled)
         {
-            this.attackFinger = null;
+            ResetAttackGesture();
             return;
         }
 
@@ -254,6 +288,10 @@ public sealed class WaitRoomTouchControls : MonoBehaviour
         Vector2 aimOffset = localPoint - this.attackStart;
 
         bool isOutsideStart = aimOffset.sqrMagnitude >= AimDragThreshold * AimDragThreshold;
+        this.isAttackAiming = isOutsideStart;
+
+        // 같은 드래그 변위를 손잡이와 월드 사거리 표시의 방향에 공통 사용
+        this.attackVisual.rectTransform.anchoredPosition = Vector2.ClampMagnitude(aimOffset, StickRadius);
 
         if (isOutsideStart)
         {
@@ -267,16 +305,17 @@ public sealed class WaitRoomTouchControls : MonoBehaviour
         }
 
         // 조준선을 닫고 시작 영역으로 돌아온 드래그의 발사 취소
-        this.attackFinger = null;
+        bool shouldCancel = this.hasDraggedAttack && !isOutsideStart;
+        Vector2 shotDirection = shouldCancel ? Vector2.zero : this.hasDraggedAttack
+            ? this.lastAim : this.shooting.FindTouchAutoAimDirection();
+        ResetAttackGesture();
 
-        if (this.hasDraggedAttack && !isOutsideStart)
+        if (shouldCancel)
         {
             return;
         }
 
         // 유효한 드래그 방향 또는 탭으로 찾은 적 방향만 발사에 전달
-        Vector2 shotDirection = this.hasDraggedAttack ? this.lastAim : this.shooting.FindTouchAutoAimDirection();
-
         if (shotDirection != Vector2.zero)
         {
             this.lastAim = shotDirection;
@@ -304,7 +343,7 @@ public sealed class WaitRoomTouchControls : MonoBehaviour
     {
         // 남은 조준 표시 및 이동 입력 제거
         ResetStick();
-        this.attackFinger = null;
+        ResetAttackGesture();
 
         if (this.movement != null)
         {
@@ -313,16 +352,39 @@ public sealed class WaitRoomTouchControls : MonoBehaviour
     }
 
 
-    // 버튼 표시를 기본 크기와 색으로 복구
-    private void ResetAttackFeedback()
+    // 공격 점유와 조준 표시 및 손잡이를 기본 상태로 복구
+    private void ResetAttackGesture()
     {
         // 터치 좌표 초기화와 함께 이전 하이라이트 제거
+        this.attackFinger = null;
+        this.hasDraggedAttack = false;
+        this.isAttackAiming = false;
+        this.attackStart = Vector2.zero;
+
+        if (this.attackVisual == null)
+        {
+            return;
+        }
+
         this.attackVisual.color = AttackIdleColor;
         this.attackVisual.rectTransform.localScale = Vector3.one;
+        this.attackVisual.rectTransform.anchoredPosition = Vector2.zero;
+        this.attackRing.gameObject.SetActive(false);
     }
 
 
-    // 화면 양쪽 하단에 조이스틱과 공격 버튼의 HUD 구성
+    // 앱 전환 중 손가락 종료 이벤트가 누락된 경우 입력 취소
+    private void OnApplicationFocus(bool hasFocus)
+    {
+        // 복귀 뒤 새 터치로만 이동과 공격을 시작하도록 이전 점유 제거
+        if (!hasFocus)
+        {
+            ResetGestures();
+        }
+    }
+
+
+    // 화면 양쪽 하단에 이동과 공격 조이스틱의 HUD 구성
     private void BuildOverlay()
     {
         // 플레이어의 수명에 UI를 맞추고 기존 대기실 메뉴보다 아래에 표시
@@ -346,6 +408,9 @@ public sealed class WaitRoomTouchControls : MonoBehaviour
         this.attackArea = AddImage(root, "Attack Button", new Color32(33, 25, 40, 198), new Vector2(1f, 0f),
             new Vector2(-1f, 1f) * (ScreenMargin + AttackSize * 0.5f), Vector2.one * AttackSize, this.circleSprite).rectTransform;
         var center = new Vector2(0.5f, 0.5f);
+        this.attackRing = AddImage(this.attackArea, "Aim Stick Base", new Color32(112, 50, 65, 150), center,
+            Vector2.zero, Vector2.one * StickSize, this.circleSprite).rectTransform;
+        this.attackRing.gameObject.SetActive(false);
         this.attackVisual = AddImage(this.attackArea, "Highlight", AttackIdleColor, center, Vector2.zero,
             Vector2.one * AttackVisualSize, this.circleSprite);
         AddImage(this.attackVisual.rectTransform, "Aim Horizontal", Color.white, center, Vector2.zero,
@@ -410,4 +475,25 @@ public sealed class WaitRoomTouchControls : MonoBehaviour
         Destroy(this.circleSprite);
         Destroy(this.circleTexture);
     }
+
+
+#if UNITY_EDITOR
+    // 플레이 시작 전에 모바일 조작 QA 모드 전환
+    [UnityEditor.MenuItem(EditorTouchControlsMenu)]
+    private static void ToggleEditorTouchControls()
+    {
+        // 에디터 전용 설정으로 저장해 모바일 빌드의 자동 판별과 분리
+        UnityEditor.EditorPrefs.SetBool(EditorTouchControlsKey, !UsesTouchControls);
+    }
+
+
+    // 실행 중 입력 장치가 바뀌지 않도록 QA 메뉴 사용 시점 제한
+    [UnityEditor.MenuItem(EditorTouchControlsMenu, true)]
+    private static bool ValidateEditorTouchControls()
+    {
+        // 현재 선택 표시와 플레이 시작 전 전환만 허용
+        UnityEditor.Menu.SetChecked(EditorTouchControlsMenu, UsesTouchControls);
+        return !UnityEditor.EditorApplication.isPlayingOrWillChangePlaymode;
+    }
+#endif
 }

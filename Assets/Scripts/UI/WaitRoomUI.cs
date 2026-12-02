@@ -39,8 +39,21 @@ public sealed class WaitRoomUI : MonoBehaviour
     [SerializeField] private TMP_Text roomTitle;
     [SerializeField] private TMP_Text playerCount;
     [SerializeField] private TMP_Text[] playerSlots;
+    private TMP_Text[] playerSlotStatuses;
     private Image[] playerSlotBackgrounds;
-    private Color[] playerSlotDefaultColors;
+    private const int PlayerGridColumns = 3;
+    private const int PlayerGridRows = 5;
+    private const float GridLeft = 0.05f;
+    private const float GridTop = 0.85f;
+    private const float GridWidth = 0.9f;
+    private const float GridHeight = 0.61f;
+    private const float GridColumnGap = 0.015f;
+    private const float GridRowGap = 0.014f;
+    private const float PlayerNameFontSize = 27f;
+    private const float PlayerStatusFontSize = 21f;
+    private static readonly Color EmptySlotColor = new Color32(24, 33, 51, 245);
+    private static readonly Color MutedSlotTextColor = new Color32(153, 167, 187, 255);
+    private static readonly Color LocalSlotColor = new Color32(28, 78, 101, 255);
     private static readonly Color ReadySlotColor = new Color32(32, 59, 92, 255);
     private static readonly Color NotReadySlotColor = new Color32(92, 44, 50, 255);
 
@@ -69,7 +82,7 @@ public sealed class WaitRoomUI : MonoBehaviour
             return;
         }
 
-        // 기존 슬롯 스타일을 재사용해 정원만큼 세로 배치
+        // 기존 슬롯 스타일을 재사용해 정원만큼 카드 확보
         if (this.playerSlots != null && this.playerSlots.Length > 0 && this.playerSlots[0] != null)
         {
             int previousCount = this.playerSlots.Length;
@@ -81,16 +94,6 @@ public sealed class WaitRoomUI : MonoBehaviour
                     this.playerSlots[0].transform.parent.parent);
                 copy.name = $"PlayerSlot{index + 1:00}";
                 this.playerSlots[index] = copy.GetComponentInChildren<TMP_Text>();
-            }
-
-            for (int index = 0; index < this.playerSlots.Length; index++)
-            {
-                RectTransform rect = (RectTransform)this.playerSlots[index].transform.parent;
-                float top = 0.85f - index * 0.043f;
-                rect.anchorMin = new Vector2(0.05f, top - 0.039f);
-                rect.anchorMax = new Vector2(0.95f, top);
-                rect.anchoredPosition = Vector2.zero;
-                rect.sizeDelta = Vector2.zero;
             }
         }
 
@@ -111,9 +114,9 @@ public sealed class WaitRoomUI : MonoBehaviour
             }
         }
 
-        // 기존 슬롯의 부모 패널과 색상을 한 번만 보관하여 방장과 빈 슬롯에 재사용
+        // 기존 슬롯 배경 참조를 보관하고 상태 라벨을 초기화 시 한 번만 생성
         this.playerSlotBackgrounds = new Image[this.playerSlots.Length];
-        this.playerSlotDefaultColors = new Color[this.playerSlots.Length];
+        this.playerSlotStatuses = new TMP_Text[this.playerSlots.Length];
         for (int i = 0; i < this.playerSlots.Length; i++)
         {
             Transform panel = this.playerSlots[i].transform.parent;
@@ -126,8 +129,9 @@ public sealed class WaitRoomUI : MonoBehaviour
             }
 
             this.playerSlotBackgrounds[i] = background;
-            this.playerSlotDefaultColors[i] = background.color;
         }
+
+        ConfigurePlayerCards();
 
         // 네트워크에서 받은 사용자 이름을 서식 없는 텍스트로 표시
         this.roomTitle.richText = false;
@@ -150,6 +154,73 @@ public sealed class WaitRoomUI : MonoBehaviour
         this.incomingPlayerStatus.text = SharedSession.JoiningRoomStatus;
         this.incomingPlayerStatus.gameObject.SetActive(false);
         CreateCombatOverlays();
+    }
+
+
+    // 기존 패널 안에 닉네임과 상태를 분리한 3열 5행 카드 배치
+    private void ConfigurePlayerCards()
+    {
+        // 패널을 화면 너비의 75퍼센트로 넓혀 닉네임 표시 공간 확보
+        RectTransform panelRect = (RectTransform)this.roomPanelGroup.transform;
+        panelRect.anchorMin = new Vector2(0.25f, 0f);
+        panelRect.anchorMax = Vector2.one;
+        panelRect.offsetMin = Vector2.zero;
+        panelRect.offsetMax = Vector2.zero;
+        float width = (GridWidth - GridColumnGap * (PlayerGridColumns - 1)) / PlayerGridColumns;
+        float height = (GridHeight - GridRowGap * (PlayerGridRows - 1)) / PlayerGridRows;
+
+        for (int index = 0; index < this.playerSlots.Length; index++)
+        {
+            // 왼쪽부터 오른쪽으로 번호를 부여하고 하단 버튼 영역 보존
+            TMP_Text name = this.playerSlots[index];
+            RectTransform card = (RectTransform)name.transform.parent;
+            float left = GridLeft + index % PlayerGridColumns * (width + GridColumnGap);
+            float top = GridTop - index / PlayerGridColumns * (height + GridRowGap);
+            card.anchorMin = new Vector2(left, top - height);
+            card.anchorMax = new Vector2(left + width, top);
+            card.offsetMin = Vector2.zero;
+            card.offsetMax = Vector2.zero;
+            name.rectTransform.anchorMin = new Vector2(0.06f, 0.45f);
+            name.rectTransform.anchorMax = new Vector2(0.94f, 0.99f);
+            name.rectTransform.offsetMin = Vector2.zero;
+            name.rectTransform.offsetMax = Vector2.zero;
+            name.fontSize = PlayerNameFontSize;
+            name.enableAutoSizing = false;
+            name.textWrappingMode = TextWrappingModes.NoWrap;
+            name.overflowMode = TextOverflowModes.Ellipsis;
+            name.alignment = TextAlignmentOptions.MidlineLeft;
+            name.margin = Vector4.zero;
+            name.raycastTarget = false;
+
+            // 닉네임 길이와 무관하게 번호와 준비 상태를 별도 줄에 고정
+            TMP_Text status = Instantiate(name, card);
+            status.name = "Player Status";
+            status.rectTransform.anchorMin = new Vector2(0.06f, 0.01f);
+            status.rectTransform.anchorMax = new Vector2(0.94f, 0.45f);
+            status.rectTransform.offsetMin = Vector2.zero;
+            status.rectTransform.offsetMax = Vector2.zero;
+            status.fontSize = PlayerStatusFontSize;
+            status.richText = false;
+            this.playerSlotStatuses[index] = status;
+        }
+
+        // 세션 연결 전에도 빈자리 15개를 같은 형식으로 표시
+        ResetPlayerCards();
+    }
+
+
+    // 이전 참가자 표시를 제거하고 빈자리 카드로 복원
+    private void ResetPlayerCards()
+    {
+        // 퇴장과 재입장 사이에 닉네임과 강조색이 남지 않도록 전체 초기화
+        for (int index = 0; index < this.playerSlots.Length; index++)
+        {
+            this.playerSlots[index].text = "빈 자리";
+            this.playerSlots[index].color = MutedSlotTextColor;
+            this.playerSlotStatuses[index].text = $"{index + 1:00} · 참가 대기";
+            this.playerSlotStatuses[index].color = MutedSlotTextColor;
+            this.playerSlotBackgrounds[index].color = EmptySlotColor;
+        }
     }
 
 
@@ -402,11 +473,7 @@ public sealed class WaitRoomUI : MonoBehaviour
     private void RenderPlayers()
     {
         // 퇴장한 플레이어 표시가 남지 않도록 고정 슬롯을 대기 상태로 초기화
-        for (int i = 0; i < this.playerSlots.Length; i++)
-        {
-            this.playerSlots[i].text = $"{i + 1:00}   참가 대기 중";
-            this.playerSlotBackgrounds[i].color = this.playerSlotDefaultColors[i];
-        }
+        ResetPlayerCards();
 
         NetworkRunner runner = this.session.Runner;
         this.roomTitle.text = this.session.RoomTitle;
@@ -431,8 +498,8 @@ public sealed class WaitRoomUI : MonoBehaviour
                 bool isLocalPlayer = id == runner.LocalPlayer;
                 bool hasSyncedNickname = false;
                 string displayName = isLocalPlayer ? this.session.Nickname : SharedSession.JoiningRoomStatus;
-                string hostBadge = id == master ? "   [방장]" : "";
-                string label = displayName + hostBadge;
+                string status = id == master ? "방장" : "접속 중";
+                Color statusColor = id == master ? BrawlerUITheme.Gold : MutedSlotTextColor;
 
                 if (this.session.Players.TryGetValue(id, out PlayerRoomState player) && player != null &&
                     player.Object != null && player.Object.IsValid)
@@ -445,11 +512,11 @@ public sealed class WaitRoomUI : MonoBehaviour
                         hasSyncedNickname = true;
                     }
 
-                    label = displayName + hostBadge;
-
-                    // 방장과 미수신 데이터는 원래 색상 유지, 유효한 참가자 준비 상태만 색상으로 표시
+                    // 색상과 문구를 함께 사용해 준비 여부 구분
                     if (id != master)
                     {
+                        status = player.IsReady ? "준비 완료" : "준비 전";
+                        statusColor = player.IsReady ? BrawlerUITheme.Mint : BrawlerUITheme.Coral;
                         this.playerSlotBackgrounds[count].color = player.IsReady ? ReadySlotColor : NotReadySlotColor;
                     }
 
@@ -466,7 +533,16 @@ public sealed class WaitRoomUI : MonoBehaviour
 
                 // 다른 참가자의 닉네임이 동기화되기 전까지만 접속 안내 유지
                 hasConnectingPlayer |= !isLocalPlayer && !hasSyncedNickname;
-                this.playerSlots[count].text = $"{count + 1:00}   {label}";
+                this.playerSlots[count].text = displayName;
+                this.playerSlots[count].color = Color.white;
+                this.playerSlotStatuses[count].text = $"{count + 1:00} · {status}{(isLocalPlayer ? " · 나" : "")}";
+                this.playerSlotStatuses[count].color = statusColor;
+
+                if (isLocalPlayer)
+                {
+                    this.playerSlotBackgrounds[count].color = LocalSlotColor;
+                }
+
                 count++;
             }
         }

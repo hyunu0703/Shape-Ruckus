@@ -143,11 +143,11 @@ public sealed class WaitRoomPlayerShooting : NetworkBehaviour
     }
 
 
-    // 모바일 브라우저에만 로컬 조작 UI 연결
+    // 모바일과 에디터 QA의 로컬 조작 UI 연결
     public override void Spawned()
     {
         // 로컬 캐릭터에 연결된 이동 입력 참조 사용
-        if (enabled && HasLocalControl && WaitRoomTouchControls.IsMobileWebGL)
+        if (enabled && HasLocalControl && WaitRoomTouchControls.UsesTouchControls)
         {
             if (this.touchControls == null)
             {

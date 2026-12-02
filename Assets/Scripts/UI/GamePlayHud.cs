@@ -48,7 +48,7 @@ public sealed class GamePlayHud : MonoBehaviour
         this.augmentSelection = new AugmentSelectionView(this.canvas.transform, this, this.font);
         this.timerLabel = CreateLabel(this.canvas.transform, "MatchTimer", new Vector2(0.5f, 1f),
             new Vector2(0f, -36f), new Vector2(200f, 60f), 40f);
-        this.timerLabel.text = "06:59";
+        this.timerLabel.text = "04:59";
         CreateLeaderboard();
     }
 

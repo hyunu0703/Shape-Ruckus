@@ -80,6 +80,15 @@ public static partial class SilverAugmentPlayModeVerification
         {
             SessionState.SetBool(PendingKey, false);
 
+            if (!string.IsNullOrEmpty(SessionState.GetString(MobilePreviousSceneKey, "")))
+            {
+                // 에디터 메뉴로 시작한 모바일 검증 뒤 원본 씬 복귀
+                string previousScene = SessionState.GetString(MobilePreviousSceneKey, "");
+                SessionState.SetString(MobilePreviousSceneKey, "");
+                EditorSceneManager.OpenScene(previousScene);
+                return;
+            }
+
             // 열린 에디터에서 시작한 검증은 기존 장면으로 복귀
             if (SessionState.GetBool(NetworkFixesKey, false))
             {
@@ -106,6 +115,15 @@ public static partial class SilverAugmentPlayModeVerification
         try
         {
             await StartRunner();
+
+            if (SessionState.GetBool(MobilePendingKey, false))
+            {
+                await VerifyMobileControls();
+                Check(errorCount == 0, "모바일 조작 플레이 중 오류 로그 없음");
+                exitCode = 0;
+                return;
+            }
+
             await VerifyBugFixes();
 
             if (SessionState.GetBool(NetworkFixesKey, false))
@@ -205,7 +223,8 @@ public static partial class SilverAugmentPlayModeVerification
             }
 
             Directory.CreateDirectory(Path.GetDirectoryName(ResultPath));
-            string resultPath = SessionState.GetBool(NetworkFixesKey, false) ? "Logs/NetworkCombatVerification.txt" :
+            string resultPath = SessionState.GetBool(MobilePendingKey, false) ? "Logs/MobileControlsVerification.txt" :
+                SessionState.GetBool(NetworkFixesKey, false) ? "Logs/NetworkCombatVerification.txt" :
                 SessionState.GetBool(BugFixesOnlyKey, false) ? "Logs/BugFixVerification.txt" :
                 SessionState.GetBool(ClassMatrixKey, false) ? "Logs/SilverClassMatrixVerification.txt" :
                 SessionState.GetBool(OffenseKey, false) ? "Logs/SilverOffenseVerification.txt" :
@@ -214,6 +233,13 @@ public static partial class SilverAugmentPlayModeVerification
                 SessionState.GetBool(DiamondKey, false) ? "Logs/DiamondAugmentVerification.txt" :
                 SessionState.GetBool(GoldKey, false) ? "Logs/GoldAugmentVerification.txt" : ResultPath;
             File.WriteAllLines(resultPath, Results, new System.Text.UTF8Encoding(false));
+
+            if (SessionState.GetBool(MobilePendingKey, false))
+            {
+                EditorPrefs.SetBool("ShapeRuckus.MobileControlsQA", SessionState.GetBool(MobilePreviousSettingKey, false));
+                SessionState.SetBool(MobilePendingKey, false);
+            }
+
             SessionState.SetBool(BugFixesOnlyKey, false);
             SessionState.SetBool(GoldKey, false);
             SessionState.SetBool(DiamondKey, false);
