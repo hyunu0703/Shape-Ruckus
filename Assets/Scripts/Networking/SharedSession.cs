@@ -53,13 +53,14 @@ public sealed class SharedSession : MonoBehaviour, INetworkRunnerCallbacks
     private RoomGameState roomState;
     private SceneFade gameSceneFade;
 
-    // 방 이동과 뒤로 가기에도 유지하는 앱 단위 닉네임 점유
-    private NicknameReservation nicknameReservation;
+    // 현재 Firebase 계정과 서버 확정 닉네임
+    private StartAuthSession auth;
+    public StartAuthSession Auth => this.auth;
     private bool isRoomAccepted;
     private bool isWaitRoomSceneReady;
     public string Nickname { get; private set; } = "";
     public string NicknameError { get; private set; } = "";
-    public bool HasNickname => this.nicknameReservation != null && this.nicknameReservation.IsHeld;
+    public bool HasNickname => this.auth != null && this.auth.HasNickname;
 
     // 비동기 작업과 연결 수명 및 목록 수신 상태
     private bool isBusy;
@@ -72,7 +73,7 @@ public sealed class SharedSession : MonoBehaviour, INetworkRunnerCallbacks
     public static SharedSession Instance { get; private set; }
     public NetworkRunner Runner => this.runner;
     public Screen CurrentScreen { get; private set; }
-    public string Status { get; private set; } = "온라인 플레이를 눌러 시작하세요.";
+    public string Status { get; private set; } = "아이디와 비밀번호를 입력해 주세요.";
     public string RoomError { get; private set; } = "";
 
     // 작업 가능 여부와 새로고침 제한 시간 조회
@@ -119,6 +120,10 @@ public sealed class SharedSession : MonoBehaviour, INetworkRunnerCallbacks
             Status = "온라인 플레이를 시작하려면 닉네임을 등록해 주세요.";
         }
 
+        // 씬 전환에 유지할 Firebase 요청 수신 대상 생성
+        var authObject = new GameObject("StartAuth_" + Guid.NewGuid().ToString("N"));
+        authObject.transform.SetParent(transform, false);
+        this.auth = authObject.AddComponent<StartAuthSession>();
         DontDestroyOnLoad(gameObject);
 
         for (int i = 0; i <= MaxPlayers; i++)
@@ -140,8 +145,11 @@ public sealed class SharedSession : MonoBehaviour, INetworkRunnerCallbacks
     {
         // 늦게 완료되는 비동기 작업의 UI 접근 차단과 Runner 콜백 해제
         this.isDestroyed = true;
-        this.nicknameReservation?.Dispose();
-        this.nicknameReservation = null;
+
+        if (this.auth != null)
+        {
+            this.auth.SignOut();
+        }
 
         if (this.runner != null)
         {
@@ -184,6 +192,7 @@ public sealed class SharedSession : MonoBehaviour, INetworkRunnerCallbacks
         // 로비 접속 실패는 복구 처리로 전달하고 완료 여부와 관계없이 입력 잠금 해제
         try
         {
+            Nickname = this.auth.Nickname;
             await OpenLobbyAsync(sceneFade);
         }
         catch (Exception exception)
@@ -197,18 +206,17 @@ public sealed class SharedSession : MonoBehaviour, INetworkRunnerCallbacks
     }
 
 
-    // 입력한 닉네임의 서버 선점 후 최초 로비 연결
+    // 서버에 영구 닉네임 저장 후 기존 로비 연결
     public async Task RegisterNicknameAsync(string input, SceneFade sceneFade)
     {
-        // 앱에서 이미 선택한 이름은 재접속 시에도 동일하게 유지
+        // 저장 성공 후 이동만 실패한 요청의 재등록 방지
         if (HasNickname)
         {
             await ConnectAsync(sceneFade);
             return;
         }
 
-        if (!OnlineNameRules.TryValidate(string.IsNullOrEmpty(Nickname) ? input : Nickname,
-            true, out string nickname, out string error))
+        if (!OnlineNameRules.TryValidate(input, true, out string nickname, out string error))
         {
             NicknameError = error;
             NotifyChanged();
@@ -220,50 +228,28 @@ public sealed class SharedSession : MonoBehaviour, INetworkRunnerCallbacks
             return;
         }
 
-        NicknameReservation reservation = null;
         try
         {
-            // 기존 점유 연결 정리 후 서버 생성 결과로 중복 여부 결정
+            // Firestore 확정 결과만 기존 참가자 이름에 전달
             NicknameError = "";
-            Status = "닉네임을 확인하는 중...";
+            Status = "닉네임을 등록하는 중…";
             NotifyChanged();
-            this.nicknameReservation?.Dispose();
-            reservation = new NicknameReservation();
-            this.nicknameReservation = reservation;
+            await this.auth.SetNicknameAsync(nickname);
 
-            if (!await reservation.AcquireAsync(nickname))
+            if (this.isDestroyed)
             {
-                NicknameError = "이미 사용 중인 닉네임입니다.";
-                Status = NicknameError;
-                reservation.Dispose();
-                this.nicknameReservation = null;
                 return;
             }
 
-            if (this.isDestroyed || this.nicknameReservation != reservation)
-            {
-                reservation.Dispose();
-                return;
-            }
-
-            // 확정 닉네임을 방 이동과 Scene 전환에 유지
-            Nickname = nickname;
-            reservation.Lost += OnNicknameLost;
+            Nickname = this.auth.Nickname;
             await OpenLobbyAsync(sceneFade);
         }
         catch (Exception exception)
         {
-            Debug.LogException(exception, this);
-
-            if (reservation == null || !reservation.IsHeld)
-            {
-                reservation?.Dispose();
-                this.nicknameReservation = null;
-                NicknameError = "닉네임을 확인할 수 없습니다. 다시 시도해 주세요.";
-            }
-
+            // 중복 등록 오류와 연결 오류를 구분하고 같은 화면에서 재시도 허용
+            NicknameError = AuthErrorMessage(exception.Message);
+            Status = NicknameError;
             await StopRunnerAsync();
-            Status = "서버 연결에 실패했습니다. 다시 시도해 주세요.";
         }
         finally
         {
@@ -272,36 +258,35 @@ public sealed class SharedSession : MonoBehaviour, INetworkRunnerCallbacks
     }
 
 
-    // 닉네임 점유 상실 시 게임 연결을 종료하여 중복 이름 플레이 차단
-    private async void OnNicknameLost()
+    // 계정 및 닉네임 API 오류를 사용자 문구로 변환
+    public static string AuthErrorMessage(string code)
     {
-        // 종료 중이거나 이미 정리된 점유 연결의 통지 무시
-        if (this.isDestroyed || this.nicknameReservation == null)
+        // 토큰과 서버 예외 원문을 UI나 로그에 노출하지 않음
+        switch (code)
         {
-            return;
+            case "ID_TAKEN": return "이미 사용 중인 아이디입니다.";
+            case "INVALID_CREDENTIALS": return "아이디 또는 비밀번호가 올바르지 않습니다.";
+            case "NICKNAME_TAKEN": return "이미 있는 닉네임입니다.";
+            case "NICKNAME_ALREADY_SET": return "이미 등록된 닉네임이 있습니다. 다시 로그인해 주세요.";
+            case "RATE_LIMITED": return "요청이 너무 많습니다. 잠시 후 다시 시도해 주세요.";
+            case "INVALID_INPUT": return "입력 형식을 확인해 주세요.";
+            case "WEBGL_REQUIRED": return "WebGL 브라우저에서 인증을 진행해 주세요.";
+            case "CONFIG_ERROR": return "인증 환경이 설정되지 않았습니다.";
+            case "PROFILE_ERROR": return "계정 정보를 불러오지 못했습니다. 다시 로그인해 주세요.";
+            case "UNAUTHORIZED": return "인증이 만료되었습니다. 다시 로그인해 주세요.";
+            default: return "연결에 실패했습니다. 다시 시도해 주세요.";
         }
+    }
 
-        this.nicknameReservation.Dispose();
-        this.nicknameReservation = null;
-        // 점유를 잃은 닉네임을 비워 시작 화면에서 새 이름 입력 허용
+
+    // Start 복귀 시 이전 계정과 표시 닉네임 제거
+    public void SignOutAccount()
+    {
+        // 방 나가기에서는 호출하지 않는 전체 계정 정리
+        this.auth.SignOut();
         Nickname = "";
-        this.isBusy = true;
+        NicknameError = "";
         NotifyChanged();
-        try
-        {
-            await StopRunnerAsync();
-            NicknameError = "닉네임 연결이 끊겼습니다. 다시 연결해 주세요.";
-            ReturnToStart(NicknameError);
-            CompleteGameFade();
-        }
-        catch (Exception exception)
-        {
-            Debug.LogException(exception, this);
-        }
-        finally
-        {
-            EndOperation();
-        }
     }
 
 
@@ -403,8 +388,9 @@ public sealed class SharedSession : MonoBehaviour, INetworkRunnerCallbacks
         try
         {
             await StopRunnerAsync();
+            SignOutAccount();
             await TransitionMenuAsync(sceneFade, this.startScenePath, Screen.Lobby, Screen.Start,
-                "온라인 플레이를 눌러 시작하세요.", StartReturning);
+                "아이디와 비밀번호를 입력해 주세요.", StartReturning);
         }
         catch (Exception exception)
         {
@@ -467,11 +453,7 @@ public sealed class SharedSession : MonoBehaviour, INetworkRunnerCallbacks
         try
         {
             await StopRunnerAsync();
-            if (this.nicknameReservation != null)
-            {
-                await this.nicknameReservation.ReleaseAsync();
-                this.nicknameReservation = null;
-            }
+            SignOutAccount();
         }
         catch (Exception exception)
         {
@@ -737,6 +719,9 @@ public sealed class SharedSession : MonoBehaviour, INetworkRunnerCallbacks
     // 네트워크 정리 후 Start 씬과 연결 안내 복원
     private void ReturnToStart(string status)
     {
+        // Start 복귀 시 Firebase 계정과 이전 닉네임 무효화
+        SignOutAccount();
+
         // 초기 닉네임 입력 중 오류가 발생한 경우 현재 씬 유지
         if (CurrentScreen != Screen.Start)
         {
@@ -800,6 +785,14 @@ public sealed class SharedSession : MonoBehaviour, INetworkRunnerCallbacks
             throw new InvalidOperationException("Photon Fusion App ID 미설정");
         }
 
+        // 최초 접속 전 현재 계정의 최신 ID 토큰 확보
+        var authentication = await CreateAuthenticationAsync();
+
+        if (this.isDestroyed || !HasNickname)
+        {
+            return;
+        }
+
         // KR 리전의 별도 영속 Runner를 생성하고 Scene 관리자와 콜백 연결
         settings.FixedRegion = "kr";
         var runnerObject = new GameObject("Shared NetworkRunner");
@@ -810,7 +803,7 @@ public sealed class SharedSession : MonoBehaviour, INetworkRunnerCallbacks
         NetworkRunner joining = this.runner;
 
         // 생성한 Runner의 Shared 로비 접속 결과 대기
-        StartGameResult result = await joining.JoinSessionLobby(SessionLobby.Shared, customAppSettings: settings);
+        StartGameResult result = await joining.JoinSessionLobby(SessionLobby.Shared, authentication: authentication, customAppSettings: settings);
 
         if (this.isDestroyed)
         {
@@ -822,7 +815,7 @@ public sealed class SharedSession : MonoBehaviour, INetworkRunnerCallbacks
         {
             Debug.LogError($"Photon 로비 접속 실패: {result.ShutdownReason}", this);
             await StopRunnerAsync();
-            Status = "서버 연결에 실패했습니다. 다시 시도해 주세요.";
+            Status = $"로비 인증 또는 연결 실패 ({result.ShutdownReason}) · 새로고침으로 재시도해 주세요.";
             return;
         }
 
@@ -830,6 +823,20 @@ public sealed class SharedSession : MonoBehaviour, INetworkRunnerCallbacks
         CurrentScreen = Screen.Lobby;
         Status = this.hasSessionList ? "KR 로비에 연결되었습니다." : "방 목록을 불러오는 중...";
         SessionListChanged?.Invoke();
+    }
+
+
+    // Firebase ID 토큰을 Photon POST Custom 인증으로 전달
+    private async Task<Photon.Realtime.AuthenticationValues> CreateAuthenticationAsync()
+    {
+        // 익명 폴백 없이 SDK에서 갱신한 토큰만 사용
+        string token = await this.auth.GetIdTokenAsync();
+        var values = new Photon.Realtime.AuthenticationValues
+        {
+            AuthType = Photon.Realtime.CustomAuthenticationType.Custom
+        };
+        values.SetAuthPostData(new Dictionary<string, object> { { "idToken", token } });
+        return values;
     }
 
 
@@ -882,6 +889,7 @@ public sealed class SharedSession : MonoBehaviour, INetworkRunnerCallbacks
             sceneInfo.AddSceneRef(SceneRef.FromIndex(waitRoomIndex), LoadSceneMode.Single);
             var args = new StartGameArgs
             {
+                AuthValues = await CreateAuthenticationAsync(),
                 GameMode = GameMode.Shared,
                 SessionName = sessionName,
                 PlayerCount = MaxPlayers,
@@ -1076,10 +1084,18 @@ public sealed class SharedSession : MonoBehaviour, INetworkRunnerCallbacks
     // 예외 원인 기록 후 현재 화면에서 재시도 제공
     private async Task HandleConnectionErrorAsync(Exception exception)
     {
-        // 실제 예외를 기록하고 연결을 정리한 뒤 사용자에게 재시도 안내 전달
-        Debug.LogException(exception, this);
+        // 민감한 SDK 예외 원문 없이 연결 정리와 재시도 안내 전달
         await StopRunnerAsync();
-        Status = "서버 연결에 실패했습니다. 다시 시도해 주세요.";
+
+        if (exception.Message == "UNAUTHORIZED")
+        {
+            // 만료된 계정 상태를 제거하고 Start 로그인 경로 복원
+            ReturnToStart(AuthErrorMessage("UNAUTHORIZED"));
+            return;
+        }
+
+        Status = CurrentScreen == Screen.Start ? "연결에 실패했습니다. 다시 시도해 주세요." :
+            "로비 인증 또는 연결에 실패했습니다. 새로고침으로 다시 시도해 주세요.";
     }
 
 

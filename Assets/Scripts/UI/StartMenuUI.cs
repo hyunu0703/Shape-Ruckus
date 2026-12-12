@@ -5,64 +5,94 @@ using UnityEngine;
 using UnityEngine.UI;
 
 /// <summary>
-/// 시작 화면과 닉네임 팝업 표시 및 세션 요청 전달
+/// Start 로그인 회원가입 닉네임 패널 표시 및 인증 요청 전달
 /// </summary>
 public sealed class StartMenuUI : MonoBehaviour
 {
-    // 시작 화면 표시와 입력
+    // 기존 Start 배경과 종료 및 페이드 참조
     [SerializeField] private GameObject startPanel;
     [SerializeField] private TMP_Text status;
     [SerializeField] private Button online;
     [SerializeField] private Button quit;
+    [SerializeField] private CanvasGroup startPanelGroup;
+    [SerializeField] private SceneFade sceneFade;
+    [SerializeField] private float startFadeOutDuration = 0.15f;
+    [SerializeField] private float cardEnterDuration = 0.18f;
 
-    // 닉네임 모달 표시와 입력
+    // 기존 닉네임 입력과 표시 참조
     [SerializeField] private GameObject nicknamePopup;
     [SerializeField] private TMP_InputField nickname;
     [SerializeField] private TMP_Text nicknameError;
     [SerializeField] private Button confirmNickname;
     [SerializeField] private Button cancelNickname;
-
-    // 패널 등장 효과와 로비 씬 전환
-    [SerializeField] private CanvasGroup startPanelGroup;
     [SerializeField] private CanvasGroup nicknameCard;
-    [SerializeField] private SceneFade sceneFade;
-    [Min(0f)]
-    [SerializeField] private float startFadeOutDuration = 0.15f;
-    [Min(0f)]
-    [SerializeField] private float cardEnterDuration = 0.18f;
-    private const float CardEnterScale = 0.96f;
-    private Coroutine openingNickname;
-    private bool isOpeningNickname;
 
-    // 씬 전환에서 재사용하는 세션과 구독 상태
+    // 계정 패널과 개별 입력 참조
+    [SerializeField] private GameObject loginPanel;
+    [SerializeField] private TMP_InputField loginId;
+    [SerializeField] private TMP_InputField loginPassword;
+    [SerializeField] private TMP_Text loginError;
+    [SerializeField] private Button play;
+    [SerializeField] private Button openSignup;
+    [SerializeField] private GameObject signupPanel;
+    [SerializeField] private TMP_InputField signupId;
+    [SerializeField] private TMP_InputField signupPassword;
+    [SerializeField] private TMP_Text signupError;
+    [SerializeField] private Button createAccount;
+    [SerializeField] private Button back;
+
+    // 화면 및 요청 세대와 이벤트 수명
     private SharedSession session;
+    private bool isBusy;
     private bool isSubscribed;
+    private int generation;
+    private Coroutine cardAnimation;
+    private const float CardEnterScale = 0.96f;
 
 
-    // 필수 참조 검증 및 닉네임 입력 설정
+    // 필수 참조 확인 및 계정 입력 정책 적용
     private void Awake()
     {
-        // 연결되지 않은 Inspector 참조가 있으면 시작 화면 동작 중단
+        // 누락된 Scene 연결로 불완전한 인증 시작 차단
         if (this.startPanel == null || this.status == null || this.online == null || this.quit == null ||
-            this.nicknamePopup == null || this.nickname == null || this.nicknameError == null ||
-            this.confirmNickname == null || this.cancelNickname == null ||
-            this.startPanelGroup == null || this.nicknameCard == null || this.sceneFade == null)
+            this.startPanelGroup == null || this.sceneFade == null || this.nicknamePopup == null ||
+            this.nickname == null || this.nicknameError == null || this.confirmNickname == null ||
+            this.cancelNickname == null || this.nicknameCard == null || this.loginPanel == null ||
+            this.loginId == null || this.loginPassword == null || this.loginError == null ||
+            this.play == null || this.openSignup == null || this.signupPanel == null || this.signupId == null ||
+            this.signupPassword == null || this.signupError == null || this.createAccount == null || this.back == null)
         {
             Debug.LogError("StartMenuUI의 필수 Scene 참조 누락", this);
             enabled = false;
             return;
         }
 
-        // 기존 온라인 이름 길이 정책과 WebGL 입력 연동 적용
+        // 비밀번호 원문을 임의로 자르지 않고 마스킹만 적용
+        ConfigureAccountField(this.loginId, false);
+        ConfigureAccountField(this.signupId, false);
+        ConfigureAccountField(this.loginPassword, true);
+        ConfigureAccountField(this.signupPassword, true);
         this.nickname.characterLimit = OnlineNameRules.MaxNicknameLength;
         WebGLNameInput.Attach(this.nickname);
+        this.online.gameObject.SetActive(false);
     }
 
 
-    // 세션 초기화가 끝난 뒤 화면과 이벤트 연결
+    // 계정 입력과 닉네임 입력 정책 분리
+    private void ConfigureAccountField(TMP_InputField field, bool password)
+    {
+        // 브라우저에서 비밀번호의 공백 대소문자와 유니코드 보존
+        field.characterLimit = 0;
+        field.contentType = password ? TMP_InputField.ContentType.Password : TMP_InputField.ContentType.Standard;
+        field.richText = false;
+        field.gameObject.AddComponent<WebGLAccountInput>();
+    }
+
+
+    // 영속 세션 준비 후 첫 로그인 화면 표시
     private void Start()
     {
-        // 복귀 시에도 해당 씬의 중복 객체 대신 기존 세션 사용
+        // Start 복귀 시 이전 계정 제거
         this.session = SharedSession.Instance;
 
         if (this.session == null || !this.session.enabled)
@@ -72,22 +102,24 @@ public sealed class StartMenuUI : MonoBehaviour
             return;
         }
 
+        this.session.SignOutAccount();
         Subscribe();
+        ShowPanel(this.loginPanel);
     }
 
 
-    // 초기화된 UI가 다시 활성화될 때 이벤트 복원
+    // 재활성화 시 화면 구독 복원
     private void OnEnable()
     {
-        // 첫 활성화에서는 Start의 세션 초기화 이후 구독
+        // 최초 활성화는 Start에서 세션 확보 후 처리
         Subscribe();
     }
 
 
-    // 화면의 입력과 세션 갱신 이벤트 구독
+    // 입력과 세션 변경 구독
     private void Subscribe()
     {
-        // 초기화 전 활성화와 중복 연결 차단
+        // 초기화 전 및 중복 구독 차단
         if (this.session == null || this.isSubscribed)
         {
             return;
@@ -95,211 +127,345 @@ public sealed class StartMenuUI : MonoBehaviour
 
         this.isSubscribed = true;
         this.session.Changed += Render;
-        this.online.onClick.AddListener(OnOnline);
-        this.quit.onClick.AddListener(OnQuit);
+        this.play.onClick.AddListener(OnPlay);
+        this.openSignup.onClick.AddListener(OnOpenSignup);
+        this.createAccount.onClick.AddListener(OnCreateAccount);
+        this.back.onClick.AddListener(OnBack);
         this.confirmNickname.onClick.AddListener(OnConfirmNickname);
-        this.cancelNickname.onClick.AddListener(CloseNickname);
+        this.cancelNickname.onClick.AddListener(OnBack);
+        this.quit.onClick.AddListener(OnQuit);
+        this.loginId.onSubmit.AddListener(OnSubmitLogin);
+        this.loginPassword.onSubmit.AddListener(OnSubmitLogin);
+        this.signupId.onSubmit.AddListener(OnSubmitSignup);
+        this.signupPassword.onSubmit.AddListener(OnSubmitSignup);
         this.nickname.onSubmit.AddListener(OnSubmitNickname);
         this.nickname.onValidateInput += ValidateNicknameCharacter;
-        Render();
     }
 
 
-    // 화면을 떠날 때 입력과 세션 이벤트 해제
+    // 화면 이탈 시 입력과 비동기 결과 정리
     private void OnDisable()
     {
-        // 초기화 전에 비활성화된 경우 연결 해제 생략
+        // 다른 화면으로 늦은 UI 결과 전달 차단
+        this.generation++;
+        ClearPasswords();
+
+        if (this.cardAnimation != null)
+        {
+            StopCoroutine(this.cardAnimation);
+            this.cardAnimation = null;
+        }
+
         if (!this.isSubscribed)
         {
             return;
         }
 
         this.isSubscribed = false;
-
-        if (this.session != null)
-        {
-            this.session.Changed -= Render;
-        }
-
-        // 씬 재진입 시 이전 화면에 전달되는 입력 차단
-        this.online.onClick.RemoveListener(OnOnline);
-        this.quit.onClick.RemoveListener(OnQuit);
+        this.session.Changed -= Render;
+        this.play.onClick.RemoveListener(OnPlay);
+        this.openSignup.onClick.RemoveListener(OnOpenSignup);
+        this.createAccount.onClick.RemoveListener(OnCreateAccount);
+        this.back.onClick.RemoveListener(OnBack);
         this.confirmNickname.onClick.RemoveListener(OnConfirmNickname);
-        this.cancelNickname.onClick.RemoveListener(CloseNickname);
+        this.cancelNickname.onClick.RemoveListener(OnBack);
+        this.quit.onClick.RemoveListener(OnQuit);
+        this.loginId.onSubmit.RemoveListener(OnSubmitLogin);
+        this.loginPassword.onSubmit.RemoveListener(OnSubmitLogin);
+        this.signupId.onSubmit.RemoveListener(OnSubmitSignup);
+        this.signupPassword.onSubmit.RemoveListener(OnSubmitSignup);
         this.nickname.onSubmit.RemoveListener(OnSubmitNickname);
         this.nickname.onValidateInput -= ValidateNicknameCharacter;
 
-        // 패널 전환 도중 비활성화되면 다음 활성화에 사용할 초기 상태 복원
-        if (this.openingNickname != null)
+        if (this.session.CurrentScreen == SharedSession.Screen.Start)
         {
-            StopCoroutine(this.openingNickname);
-            this.openingNickname = null;
-            this.isOpeningNickname = false;
-            this.nicknamePopup.SetActive(false);
-            this.startPanelGroup.alpha = 1f;
-            this.startPanel.SetActive(true);
+            this.session.SignOutAccount();
         }
     }
 
 
-    // 연결 상태와 모달 입력 가능 여부 표시
-    private void Render()
+    // 한 패널만 표시하고 이전 입력과 오류 제거
+    private void ShowPanel(GameObject panel)
     {
-        // 닉네임 등록 또는 재연결 진행 중에는 중복 입력 차단
-        bool idle = !this.isOpeningNickname && !this.session.IsBusy &&
-            this.session.CurrentScreen == SharedSession.Screen.Start;
-        bool isPopupOpen = this.nicknamePopup.activeSelf;
-        this.startPanelGroup.interactable = idle && !isPopupOpen;
-        this.startPanelGroup.blocksRaycasts = idle && !isPopupOpen;
-        this.nicknameCard.interactable = idle && isPopupOpen;
-        this.nicknameCard.blocksRaycasts = idle && isPopupOpen;
-        this.status.text = this.session.Status;
-        this.nicknameError.text = this.session.NicknameError;
-        this.online.interactable = idle && !isPopupOpen;
-        this.quit.interactable = idle && !isPopupOpen;
-        this.nickname.interactable = idle && string.IsNullOrEmpty(this.session.Nickname);
-        this.confirmNickname.interactable = idle;
-        this.cancelNickname.interactable = idle;
-    }
+        // 화면 변경 시 비밀번호와 오류 상태 초기화
+        ClearPasswords();
+        this.loginError.text = "";
+        this.signupError.text = "";
+        this.nicknameError.text = "";
+        this.loginPanel.SetActive(panel == this.loginPanel);
+        this.signupPanel.SetActive(panel == this.signupPanel);
+        this.nicknamePopup.SetActive(panel == this.nicknamePopup);
+        this.startPanel.SetActive(true);
+        this.startPanelGroup.alpha = 1f;
 
-
-    // 최초 진입 시 닉네임 모달 표시 또는 기존 닉네임으로 재접속
-    private async void OnOnline()
-    {
-        // 게임을 종료하기 전까지 서버가 점유 중인 닉네임 재사용
-        if (this.session.HasNickname)
+        if (panel == this.nicknamePopup)
         {
-            try
-            {
-                await this.session.ConnectAsync(this.sceneFade);
-            }
-            catch (Exception exception)
-            {
-                Debug.LogException(exception);
-            }
-
-            return;
+            this.nickname.text = this.session.Nickname;
+            this.cardAnimation = StartCoroutine(OpenNickname());
         }
 
-        // 버튼 효과 종료 후 패널 전환을 시작하고 재입력 차단
-        if (this.isOpeningNickname)
-        {
-            return;
-        }
-
-        this.isOpeningNickname = true;
         Render();
-        this.openingNickname = StartCoroutine(OpenNickname());
     }
 
 
-    // 시작 패널이 사라진 뒤 닉네임 카드를 표시
+    // 기존 닉네임 카드 등장 연출 유지
     private IEnumerator OpenNickname()
     {
-        // 시작 패널의 투명도만 낮춘 뒤 오브젝트 비활성화
-        yield return AnimatePanel(this.startPanelGroup, 1f, 0f, 1f, this.startFadeOutDuration);
-        this.startPanel.SetActive(false);
-
-        // 카드가 보이기 전에 첫 프레임의 투명도와 배율 적용
+        // 카드 등장 중 중복 요청 잠금
+        this.isBusy = true;
         this.nicknameCard.alpha = 0f;
-        this.nicknameCard.transform.localScale = Vector3.one * CardEnterScale;
-        this.nicknamePopup.SetActive(true);
-        this.nickname.text = this.session.Nickname;
-        yield return AnimatePanel(this.nicknameCard, 0f, 1f, CardEnterScale, this.cardEnterDuration);
-
-        // 카드 등장 완료 후 입력 잠금 해제 및 이름 입력에 포커스 전달
-        this.openingNickname = null;
-        this.isOpeningNickname = false;
         Render();
+        yield return new WaitForSecondsRealtime(this.startFadeOutDuration);
 
-        if (this.nickname.interactable)
+        for (float elapsed = 0f; elapsed < this.cardEnterDuration; elapsed += Time.unscaledDeltaTime)
         {
-            this.nickname.Select();
-            this.nickname.ActivateInputField();
-        }
-    }
-
-
-    // 시간 배율과 무관한 패널 투명도 및 크기 전환
-    private IEnumerator AnimatePanel(CanvasGroup panel, float fromAlpha, float toAlpha, float fromScale, float duration)
-    {
-        // 시작 직후 빠르게 움직이고 끝에서 감속하는 이징 적용
-        for (float elapsed = 0f; elapsed < duration; elapsed += Time.unscaledDeltaTime)
-        {
-            float remaining = 1f - elapsed / duration;
+            float remaining = 1f - elapsed / this.cardEnterDuration;
             float progress = 1f - remaining * remaining;
-            panel.alpha = Mathf.Lerp(fromAlpha, toAlpha, progress);
-            panel.transform.localScale = Vector3.one * Mathf.Lerp(fromScale, 1f, progress);
+            this.nicknameCard.alpha = progress;
+            this.nicknameCard.transform.localScale = Vector3.one * Mathf.Lerp(CardEnterScale, 1f, progress);
             yield return null;
         }
 
-        // 프레임 경계와 무관하게 정확한 최종 표시값 적용
-        panel.alpha = toAlpha;
-        panel.transform.localScale = Vector3.one;
+        this.nicknameCard.alpha = 1f;
+        this.nicknameCard.transform.localScale = Vector3.one;
+        this.cardAnimation = null;
+        this.isBusy = false;
+        Render();
     }
 
 
-    // 닉네임 등록 후 씬 이동 요청
-    private async void OnConfirmNickname()
+    // 비밀번호 입력의 패널 간 잔류 제거
+    private void ClearPasswords()
     {
-        // 닉네임 원문을 세션의 검증과 서버 선점 작업에 전달
+        // 요청 완료와 패널 이동마다 TMP 원문 제거
+        if (this.loginPassword != null)
+        {
+            this.loginPassword.text = "";
+        }
+
+        if (this.signupPassword != null)
+        {
+            this.signupPassword.text = "";
+        }
+    }
+
+
+    // 요청 및 세션 상태에 따른 입력 잠금
+    private void Render()
+    {
+        // Enter와 버튼 및 화면 전환에 같은 잠금 적용
+        bool idle = !this.isBusy && !this.session.IsBusy;
+        this.play.interactable = idle;
+        this.openSignup.interactable = idle;
+        this.createAccount.interactable = idle;
+        this.back.interactable = idle;
+        this.confirmNickname.interactable = idle;
+        this.cancelNickname.interactable = idle;
+        this.quit.interactable = idle;
+        this.loginId.interactable = idle && !this.session.HasNickname;
+        this.loginPassword.interactable = idle && !this.session.HasNickname;
+        this.signupId.interactable = idle;
+        this.signupPassword.interactable = idle;
+        this.nickname.interactable = idle && !this.session.HasNickname;
+        this.nicknameCard.interactable = idle;
+        this.nicknameCard.blocksRaycasts = idle;
+        this.status.text = this.isBusy ? "요청을 처리하는 중…" : this.session.Status;
+
+        if (this.nicknamePopup.activeSelf)
+        {
+            this.nicknameError.text = this.session.NicknameError;
+        }
+    }
+
+
+    // 로그인 후 서버 프로필에 맞는 화면 선택
+    private async void OnPlay()
+    {
+        // 동일 요청과 Enter 중복 제출 차단
+        if (this.isBusy || this.session.IsBusy || !this.loginPanel.activeSelf)
+        {
+            return;
+        }
+
+        this.isBusy = true;
+        int request = this.generation;
+        this.loginError.text = "";
+        Render();
+
         try
         {
-            await this.session.RegisterNicknameAsync(this.nickname.text, this.sceneFade);
+            // 확정 프로필이 있으면 씬 이동만 재시도
+            if (!this.session.HasNickname)
+            {
+                var login = this.session.Auth.LoginAsync(this.loginId.text, this.loginPassword.text);
+                ClearPasswords();
+                await login;
+            }
+
+            if (this == null || request != this.generation || !isActiveAndEnabled)
+            {
+                return;
+            }
+
+            ClearPasswords();
+
+            if (this.session.Auth.HasNickname)
+            {
+                await this.session.ConnectAsync(this.sceneFade);
+            }
+            else
+            {
+                ShowPanel(this.nicknamePopup);
+            }
         }
         catch (Exception exception)
         {
-            Debug.LogException(exception);
+            // 서버 오류 코드를 고정된 사용자 문구로만 표시
+            if (this != null && request == this.generation)
+            {
+                this.loginError.text = SharedSession.AuthErrorMessage(exception.Message);
+            }
         }
-    }
-
-
-    // 닉네임 입력의 Enter 제출 처리
-    private void OnSubmitNickname(string input)
-    {
-        // 모달이 열려 있고 확인 버튼이 사용 가능한 동안만 제출
-        if (this.nicknamePopup.activeSelf && this.confirmNickname.interactable)
+        finally
         {
-            this.confirmNickname.OnSubmit(null);
+            if (this != null && request == this.generation)
+            {
+                ClearPasswords();
+                this.isBusy = this.cardAnimation != null;
+                Render();
+            }
         }
     }
 
 
-    // 닉네임 입력에 허용된 문자만 전달
+    // 계정 생성 후 아이디만 채운 로그인 화면 표시
+    private async void OnCreateAccount()
+    {
+        // 화면 이동과 동시 생성 요청 차단
+        if (this.isBusy || this.session.IsBusy || !this.signupPanel.activeSelf)
+        {
+            return;
+        }
+
+        this.isBusy = true;
+        int request = this.generation;
+        string id = this.signupId.text;
+        this.signupError.text = "";
+        Render();
+
+        try
+        {
+            // Firebase 활성 확정 성공 이후에만 로그인 안내
+            var registration = this.session.Auth.RegisterAsync(id, this.signupPassword.text);
+            ClearPasswords();
+            await registration;
+
+            if (this == null || request != this.generation || !isActiveAndEnabled)
+            {
+                return;
+            }
+
+            ShowPanel(this.loginPanel);
+            this.loginId.text = id.Trim();
+            this.loginError.text = "계정이 생성되었습니다. 로그인해 주세요.";
+        }
+        catch (Exception exception)
+        {
+            if (this != null && request == this.generation)
+            {
+                this.signupError.text = SharedSession.AuthErrorMessage(exception.Message);
+            }
+        }
+        finally
+        {
+            if (this != null && request == this.generation)
+            {
+                ClearPasswords();
+                this.isBusy = false;
+                Render();
+            }
+        }
+    }
+
+
+    // 닉네임 저장과 기존 페이드 로비 진입 요청
+    private async void OnConfirmNickname()
+    {
+        // 중복 등록 및 다른 화면에서의 제출 차단
+        if (this.isBusy || this.session.IsBusy || !this.nicknamePopup.activeSelf)
+        {
+            return;
+        }
+
+        await this.session.RegisterNicknameAsync(this.nickname.text, this.sceneFade);
+    }
+
+
+    // 회원가입 화면 열기
+    private void OnOpenSignup()
+    {
+        // 요청 중 화면 변경 차단
+        if (!this.isBusy && !this.session.IsBusy)
+        {
+            this.session.SignOutAccount();
+            this.signupId.text = "";
+            ShowPanel(this.signupPanel);
+        }
+    }
+
+
+    // Firebase와 Unity 계정 정리 후 로그인 복귀
+    private void OnBack()
+    {
+        // 요청 중 계정 교체 차단
+        if (!this.isBusy && !this.session.IsBusy)
+        {
+            this.session.SignOutAccount();
+            this.loginId.text = "";
+            ShowPanel(this.loginPanel);
+        }
+    }
+
+
+    // 로그인 Enter와 버튼의 공통 진입
+    private void OnSubmitLogin(string unused)
+    {
+        // OnPlay 내부의 동일 잠금 사용
+        OnPlay();
+    }
+
+
+    // 가입 Enter와 버튼의 공통 진입
+    private void OnSubmitSignup(string unused)
+    {
+        // OnCreateAccount 내부의 동일 잠금 사용
+        OnCreateAccount();
+    }
+
+
+    // 닉네임 Enter와 버튼의 공통 진입
+    private void OnSubmitNickname(string unused)
+    {
+        // OnConfirmNickname 내부의 동일 잠금 사용
+        OnConfirmNickname();
+    }
+
+
+    // 기존 한글 IME 닉네임 문자 정책 유지
     private char ValidateNicknameCharacter(string text, int index, char character)
     {
-        // 붙여넣기와 키보드 입력에 동일한 이름 정책 적용
+        // 계정 입력에는 적용하지 않는 이름 전용 필터
         return OnlineNameRules.IsNicknameCharacter(character) ? character : '\0';
     }
 
 
-    // 닉네임 입력 취소
-    private void CloseNickname()
-    {
-        // 등록 요청 중에는 모달을 유지해 진행 상태 보존
-        if (this.session.IsBusy)
-        {
-            return;
-        }
-
-        this.nicknamePopup.SetActive(false);
-        this.startPanelGroup.alpha = 1f;
-        this.startPanel.SetActive(true);
-        Render();
-    }
-
-
-    // 네트워크 연결 정리와 게임 종료 요청
+    // 기존 종료 버튼 요청 전달
     private async void OnQuit()
     {
-        // 버튼 입력을 세션 종료 작업에 전달
-        try
+        // 인증 요청 중 종료 중복 차단
+        if (!this.isBusy)
         {
             await this.session.QuitAsync();
-        }
-        catch (Exception exception)
-        {
-            Debug.LogException(exception);
         }
     }
 }

@@ -1,0 +1,9 @@
+functions/node_modules/
+*-debug.log
+.firebase/
+.env*
+!.env.example
+.secret.local
+functions/.secret.local
+service-account*.json
+*-adminsdk-*.json
