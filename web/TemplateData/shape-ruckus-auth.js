@@ -52,6 +52,31 @@ window.ShapeRuckusAuthConfig = window.ShapeRuckusAuthConfig || null;
         return { uid, nickname: account.displayName ?? '', hasProfile: true };
     }
 
+    async function readWallet(projectId, uid, idToken, signal) {
+        if (typeof projectId !== 'string' || !projectId.trim()) throw { code: 'CONFIG_ERROR' };
+        const collection = 'https://firestore.googleapis.com/v1/projects/' +
+            encodeURIComponent(projectId.trim()) + '/databases/(default)/documents/wallets';
+        const document = collection + '/' + encodeURIComponent(uid);
+        const options = {
+            cache: 'no-store', credentials: 'omit', redirect: 'error',
+            headers: { Authorization: 'Bearer ' + idToken }, signal
+        };
+        let response = await fetch(document, options);
+        if (response.status === 404) {
+            // createDocument fails when the UID already exists, so another login's balance cannot be overwritten
+            response = await fetch(collection + '?documentId=' + encodeURIComponent(uid), {
+                ...options, method: 'POST',
+                headers: { ...options.headers, 'Content-Type': 'application/json' },
+                body: JSON.stringify({ fields: { coins: { integerValue: '0' }, gems: { integerValue: '0' } } })
+            });
+            if (response.status === 409) response = await fetch(document, options);
+        }
+        if (!response.ok) throw { code: 'WALLET_UNAVAILABLE' };
+        const { fields } = await response.json();
+        if (!fields || signal.aborted) throw { code: 'WALLET_UNAVAILABLE' };
+        return { uid, coins: fields.coins?.integerValue ?? null, gems: fields.gems?.integerValue ?? null };
+    }
+
     window.ShapeRuckusAuth = {
         cancel() {
             session = null;
@@ -71,7 +96,8 @@ window.ShapeRuckusAuthConfig = window.ShapeRuckusAuthConfig || null;
             };
 
             try {
-                const apiKey = window.ShapeRuckusAuthConfig?.firebase?.apiKey;
+                const config = window.ShapeRuckusAuthConfig?.firebase;
+                const apiKey = config?.apiKey;
                 if (typeof apiKey !== 'string' || !apiKey.trim()) throw { code: 'CONFIG_ERROR' };
 
                 if (action === 'register' || action === 'login') {
@@ -96,7 +122,7 @@ window.ShapeRuckusAuthConfig = window.ShapeRuckusAuthConfig || null;
                     return accountProfile;
                 }
 
-                if (action !== 'nickname') throw { code: 'INVALID_INPUT' };
+                if (action !== 'nickname' && action !== 'balance') throw { code: 'INVALID_INPUT' };
                 if (!session) throw { code: 'UNAUTHORIZED' };
                 const uid = session.uid;
                 const refreshed = await postForRequest(tokenUrl, apiKey, new URLSearchParams({
@@ -108,6 +134,10 @@ window.ShapeRuckusAuthConfig = window.ShapeRuckusAuthConfig || null;
                 }
                 if (request.signal.aborted) throw { code: 'NETWORK_ERROR' };
                 session.refreshToken = refreshed.refresh_token;
+
+                if (action === 'balance') {
+                    return await readWallet(config.projectId, uid, refreshed.id_token, request.signal);
+                }
 
                 if (typeof data.nickname !== 'string' || !data.nickname) throw { code: 'INVALID_INPUT' };
                 const updated = await postForRequest(accountsUrl + 'update', apiKey, {
