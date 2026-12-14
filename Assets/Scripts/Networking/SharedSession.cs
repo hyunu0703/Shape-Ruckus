@@ -265,7 +265,7 @@ public sealed class SharedSession : MonoBehaviour, INetworkRunnerCallbacks
         switch (code)
         {
             case "ID_TAKEN": return "이미 사용 중인 아이디입니다.";
-            case "EMAIL_TAKEN": return "이미 사용 중인 이메일입니다.";
+            case "EMAIL_TAKEN": return "이미 가입한 계정입니다.";
             case "INVALID_EMAIL": return "이메일 주소를 확인해 주세요.";
             case "INVALID_CREDENTIALS": return "이메일 또는 비밀번호가 올바르지 않습니다.";
             case "WEAK_PASSWORD": return "Firebase 비밀번호 정책에 맞는 비밀번호를 입력해 주세요.";
