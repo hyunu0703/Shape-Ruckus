@@ -5,7 +5,8 @@
 - Firebase Authentication의 **이메일/비밀번호** 로그인 제공업체를 활성화한다. WebGL은 Firebase REST의 `accounts:signUp`과 `accounts:signInWithPassword`를 사용한다.
 - 개발용 WebGL의 `index.html`에서는 `shape-ruckus-auth.js`보다 앞에서 `window.ShapeRuckusAuthConfig = { firebase: { apiKey: 'Firebase Web App 공개 API 키' } }`를 설정한다.
 - 닉네임은 별도 화면에서 받고 Firebase Authentication의 `displayName`에 저장한다. 닉네임 중복 예약은 적용하지 않는다.
-- Photon은 Firebase ID 토큰을 기존 Custom Authentication으로 전달한다. 기존 콜백은 Firestore의 프로필과 닉네임 인덱스를 검사하므로, 이메일 가입 계정으로 로비에 들어가려면 별도의 Photon 연동 변경이 필요하다.
+- 이메일 로그인과 닉네임 등록 후 기본 Fusion 인증으로 기존 Shared 로비에 접속한다. 방 생성과 참가는 로비의 Runner를 재사용한다. Photon App에서 익명 접속을 허용해야 하며, Firebase 토큰은 Photon에 전달하지 않는다.
+- 계정 이메일은 권한이 있는 관리자가 Firebase Authentication의 사용자 목록에서 확인할 수 있다. 앱은 비밀번호를 Firebase 인증 요청에만 사용하며 Firestore, Photon, 로그에 저장하지 않는다. 사용자 목록에는 비밀번호 원문이 표시되지 않는다.
 
 ## 이전 Custom Token 구성 참고
 

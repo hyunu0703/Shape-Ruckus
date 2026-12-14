@@ -789,14 +789,6 @@ public sealed class SharedSession : MonoBehaviour, INetworkRunnerCallbacks
             throw new InvalidOperationException("Photon Fusion App ID 미설정");
         }
 
-        // 최초 접속 전 현재 계정의 최신 ID 토큰 확보
-        var authentication = await CreateAuthenticationAsync();
-
-        if (this.isDestroyed || !HasNickname)
-        {
-            return;
-        }
-
         // KR 리전의 별도 영속 Runner를 생성하고 Scene 관리자와 콜백 연결
         settings.FixedRegion = "kr";
         var runnerObject = new GameObject("Shared NetworkRunner");
@@ -806,8 +798,8 @@ public sealed class SharedSession : MonoBehaviour, INetworkRunnerCallbacks
         this.runner.AddCallbacks(this);
         NetworkRunner joining = this.runner;
 
-        // 생성한 Runner의 Shared 로비 접속 결과 대기
-        StartGameResult result = await joining.JoinSessionLobby(SessionLobby.Shared, authentication: authentication, customAppSettings: settings);
+        // Firebase 프로필 확인 후 Fusion 기본 인증으로 Shared 로비 접속
+        StartGameResult result = await joining.JoinSessionLobby(SessionLobby.Shared, customAppSettings: settings);
 
         if (this.isDestroyed)
         {
@@ -827,20 +819,6 @@ public sealed class SharedSession : MonoBehaviour, INetworkRunnerCallbacks
         CurrentScreen = Screen.Lobby;
         Status = this.hasSessionList ? "KR 로비에 연결되었습니다." : "방 목록을 불러오는 중...";
         SessionListChanged?.Invoke();
-    }
-
-
-    // Firebase ID 토큰을 Photon POST Custom 인증으로 전달
-    private async Task<Photon.Realtime.AuthenticationValues> CreateAuthenticationAsync()
-    {
-        // 익명 폴백 없이 Firebase에서 갱신한 토큰만 사용
-        string token = await this.auth.GetIdTokenAsync();
-        var values = new Photon.Realtime.AuthenticationValues
-        {
-            AuthType = Photon.Realtime.CustomAuthenticationType.Custom
-        };
-        values.SetAuthPostData(new Dictionary<string, object> { { "idToken", token } });
-        return values;
     }
 
 
@@ -893,7 +871,6 @@ public sealed class SharedSession : MonoBehaviour, INetworkRunnerCallbacks
             sceneInfo.AddSceneRef(SceneRef.FromIndex(waitRoomIndex), LoadSceneMode.Single);
             var args = new StartGameArgs
             {
-                AuthValues = await CreateAuthenticationAsync(),
                 GameMode = GameMode.Shared,
                 SessionName = sessionName,
                 PlayerCount = MaxPlayers,

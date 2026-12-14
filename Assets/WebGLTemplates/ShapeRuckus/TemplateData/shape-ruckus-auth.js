@@ -79,10 +79,11 @@ window.ShapeRuckusAuthConfig = window.ShapeRuckusAuthConfig || null;
                     if (!email || typeof data.password !== 'string' || !data.password) throw { code: 'INVALID_INPUT' };
 
                     const operation = action === 'register' ? 'signUp' : 'signInWithPassword';
-                    const account = await postForRequest(accountsUrl + operation, apiKey, {
+                    const accountRequest = postForRequest(accountsUrl + operation, apiKey, {
                         email, password: data.password, returnSecureToken: true
                     });
                     data.password = null;
+                    const account = await accountRequest;
                     const accountProfile = profile(account, account.localId);
                     if (action === 'register') return { uid: accountProfile.uid };
 
@@ -95,7 +96,7 @@ window.ShapeRuckusAuthConfig = window.ShapeRuckusAuthConfig || null;
                     return accountProfile;
                 }
 
-                if (action !== 'nickname' && action !== 'token') throw { code: 'INVALID_INPUT' };
+                if (action !== 'nickname') throw { code: 'INVALID_INPUT' };
                 if (!session) throw { code: 'UNAUTHORIZED' };
                 const uid = session.uid;
                 const refreshed = await postForRequest(tokenUrl, apiKey, new URLSearchParams({
@@ -107,7 +108,6 @@ window.ShapeRuckusAuthConfig = window.ShapeRuckusAuthConfig || null;
                 }
                 if (request.signal.aborted) throw { code: 'NETWORK_ERROR' };
                 session.refreshToken = refreshed.refresh_token;
-                if (action === 'token') return { uid, idToken: refreshed.id_token };
 
                 if (typeof data.nickname !== 'string' || !data.nickname) throw { code: 'INVALID_INPUT' };
                 const updated = await postForRequest(accountsUrl + 'update', apiKey, {

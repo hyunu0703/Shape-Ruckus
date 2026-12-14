@@ -35,12 +35,11 @@ public sealed class StartAuthSession : MonoBehaviour
     [Serializable]
     public sealed class Reply
     {
-        // 결과 코드 및 서버 확정 프로필과 일회성 토큰
+        // 결과 코드 및 서버 확정 프로필
         public int request;
         public string code;
         public string uid;
         public string nickname;
-        public string idToken;
         public bool hasProfile;
     }
 
@@ -80,30 +79,6 @@ public sealed class StartAuthSession : MonoBehaviour
         }
 
         ApplyProfile(reply);
-    }
-
-
-    // Photon 연결 직전 최신 Firebase ID 토큰 요청
-    public async Task<string> GetIdTokenAsync()
-    {
-        // 닉네임 미확정 계정의 Photon 인증 차단
-        if (!HasNickname)
-        {
-            throw new InvalidOperationException("UNAUTHORIZED");
-        }
-
-        string uid = Uid;
-        Reply reply = await RequestAsync("token", new Payload());
-
-        if (uid != Uid || reply.uid != uid || string.IsNullOrEmpty(reply.idToken))
-        {
-            throw new InvalidOperationException("UNAUTHORIZED");
-        }
-
-        // 토큰을 세션 필드에 보관하지 않고 접속 요청에만 전달
-        string token = reply.idToken;
-        reply.idToken = null;
-        return token;
     }
 
 
