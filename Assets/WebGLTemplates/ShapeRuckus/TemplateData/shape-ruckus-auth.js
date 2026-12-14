@@ -1,127 +1,128 @@
-/* Public environment config only. Set separately in each build; never add server secrets. */
+/* Public Firebase Web configuration is loaded separately for each build. */
 window.ShapeRuckusAuthConfig = window.ShapeRuckusAuthConfig || null;
 (() => {
-    let epoch = 0, active = null, sdkPromise, authChain = Promise.resolve();
-    const config = () => {
-        const c = window.ShapeRuckusAuthConfig;
-        if (!c?.firebase?.projectId || !c.apiBase || !c.environment) throw {code:'CONFIG_ERROR'};
-        const base = new URL(c.apiBase, location.href);
-        const local = ['localhost','127.0.0.1'].includes(base.hostname);
-        if (base.protocol !== 'https:' && !(local && c.environment === 'emulator')) throw {code:'CONFIG_ERROR'};
-        if (c.environment === 'emulator' && (!local || !c.firebase.projectId.startsWith('demo-') ||
-            !/^http:\/\/(127\.0\.0\.1|localhost):9099$/.test(c.authEmulator))) throw {code:'CONFIG_ERROR'};
-        if (c.environment !== 'emulator' && c.authEmulator) throw {code:'CONFIG_ERROR'};
-        return c;
-    };
-    const sdk = () => sdkPromise ||= (async () => {
-        const c = config();
-        const appSdk = await import('https://www.gstatic.com/firebasejs/12.0.0/firebase-app.js');
-        const authSdk = await import('https://www.gstatic.com/firebasejs/12.0.0/firebase-auth.js');
-        const auth = authSdk.initializeAuth(appSdk.initializeApp(c.firebase, 'shape-ruckus-start'),
-            {persistence:authSdk.inMemoryPersistence});
-        if (c.environment === 'emulator') authSdk.connectAuthEmulator(auth, c.authEmulator, {disableWarnings:true});
-        return {auth, ...authSdk};
-    })().catch(error => { sdkPromise = null; throw error; });
-    const serializeAuth = work => {
-        const task = authChain.then(work);
-        authChain = task.catch(() => {});
-        return task;
-    };
-    const check = version => { if (version !== epoch) throw {code:'CANCELLED'}; };
-    async function waitForServer(c, signal) {
-        const url = c.apiBase.replace(/\/$/,'') + '/ready';
-        while (!signal.aborted) {
-            try {
-                const response = await fetch(url, {cache:'no-store', credentials:'omit', signal});
-                if (response.ok && (await response.json())?.ready === true) return;
-            } catch {
-                // A sleeping service can refuse the request or return an HTML loading page.
-            }
-            if (!signal.aborted) await new Promise(resolve => setTimeout(resolve, 2500));
-        }
-        throw {code:'NETWORK_ERROR'};
-    }
-    async function api(path, body, token, signal) {
-        const c = config();
-        const response = await fetch(c.apiBase.replace(/\/$/,'') + path, {
-            method:body === undefined ? 'GET' : 'POST', cache:'no-store', credentials:'omit', signal,
-            headers:{'Content-Type':'application/json', ...(token ? {Authorization:'Bearer '+token} : {})},
-            body:body === undefined ? undefined : JSON.stringify(body)
+    const accountsUrl = 'https://identitytoolkit.googleapis.com/v1/accounts:';
+    const tokenUrl = 'https://securetoken.googleapis.com/v1/token';
+    const errorCodes = new Map([
+        ['EMAIL_EXISTS', 'EMAIL_TAKEN'],
+        ['INVALID_EMAIL', 'INVALID_EMAIL'],
+        ['WEAK_PASSWORD', 'WEAK_PASSWORD'],
+        ['PASSWORD_DOES_NOT_MEET_REQUIREMENTS', 'WEAK_PASSWORD'],
+        ['EMAIL_NOT_FOUND', 'INVALID_CREDENTIALS'],
+        ['INVALID_PASSWORD', 'INVALID_CREDENTIALS'],
+        ['INVALID_LOGIN_CREDENTIALS', 'INVALID_CREDENTIALS'],
+        ['USER_DISABLED', 'UNAUTHORIZED'],
+        ['USER_NOT_FOUND', 'UNAUTHORIZED'],
+        ['INVALID_ID_TOKEN', 'UNAUTHORIZED'],
+        ['INVALID_REFRESH_TOKEN', 'UNAUTHORIZED'],
+        ['TOKEN_EXPIRED', 'UNAUTHORIZED'],
+        ['PROJECT_NUMBER_MISMATCH', 'CONFIG_ERROR'],
+        ['API_KEY_INVALID', 'CONFIG_ERROR'],
+        ['OPERATION_NOT_ALLOWED', 'AUTH_PROVIDER_DISABLED'],
+        ['TOO_MANY_ATTEMPTS_TRY_LATER', 'RATE_LIMITED']
+    ]);
+    let session = null;
+    let activeRequest = null;
+
+    async function post(url, apiKey, body, signal) {
+        const isForm = body instanceof URLSearchParams;
+        const response = await fetch(url + '?key=' + encodeURIComponent(apiKey), {
+            method: 'POST',
+            cache: 'no-store',
+            credentials: 'omit',
+            headers: { 'Content-Type': isForm ? 'application/x-www-form-urlencoded' : 'application/json' },
+            body: isForm ? body : JSON.stringify(body),
+            signal
         });
-        const data = await response.json();
-        if (!response.ok) throw {code:typeof data.code === 'string' ? data.code : 'NETWORK_ERROR'};
-        return data;
+        const result = await response.json();
+        if (!response.ok) {
+            const message = result?.error?.message;
+            const firebaseCode = typeof message === 'string' ? message.split(':')[0].trim() : '';
+            const fallback = response.status === 429 ? 'RATE_LIMITED' : 'NETWORK_ERROR';
+            throw { code: errorCodes.get(firebaseCode) ?? fallback };
+        }
+        return result;
     }
-    function profile(data) {
-        if (typeof data.uid !== 'string' || !data.uid ||
-            !(data.nickname === null || typeof data.nickname === 'string' && data.nickname.length > 0)) throw {code:'PROFILE_ERROR'};
-        return {uid:data.uid,nickname:data.nickname,hasProfile:true};
+
+    function profile(account, uid) {
+        if (typeof uid !== 'string' || !uid || account.localId !== uid ||
+            (account.displayName != null && typeof account.displayName !== 'string')) {
+            throw { code: 'PROFILE_ERROR' };
+        }
+        return { uid, nickname: account.displayName ?? '', hasProfile: true };
     }
+
     window.ShapeRuckusAuth = {
         cancel() {
-            epoch++;
-            active?.abort();
-            active = null;
-            if (sdkPromise) serializeAuth(async () => { const s = await sdk(); await s.signOut(s.auth); });
+            session = null;
+            activeRequest?.abort();
+            activeRequest = null;
         },
         async request(action, data) {
-            if (active) return {code:'BUSY'};
-            const controller = new AbortController(), version = epoch;
-            active = controller;
-            const valid = () => { check(version); if (controller.signal.aborted) throw {code:"NETWORK_ERROR"}; };
-            const timer = setTimeout(() => controller.abort(), action === 'ready' ? 90000 : 30000);
+            if (activeRequest) return { code: 'BUSY' };
+
+            const request = new AbortController();
+            activeRequest = request;
+            const timer = setTimeout(() => request.abort(), 30000);
+            const postForRequest = async (url, apiKey, body) => {
+                const result = await post(url, apiKey, body, request.signal);
+                if (request.signal.aborted) throw { code: 'NETWORK_ERROR' };
+                return result;
+            };
+
             try {
-                const c = config();
-                if (action === 'ready') {
-                    await waitForServer(c, controller.signal);
-                    valid();
-                    return {};
-                }
-                if (action === 'register') {
-                    const result = await api('/register', data, null, controller.signal);
-                    valid();
-                    if (typeof result.uid !== 'string' || !result.uid) throw {code:'PROFILE_ERROR'};
-                    return {uid:result.uid};
-                }
-                const s = await sdk();
-                valid();
-                if (action === 'login') {
-                    let result = await api('/login', data, null, controller.signal);
-                    data.password = null;
-                    await serializeAuth(async () => {
-                        valid();
-                        await s.signInWithCustomToken(s.auth, result.customToken);
-                        result.customToken = null;
-                        if (version !== epoch || controller.signal.aborted) {
-                            await s.signOut(s.auth); throw {code:'CANCELLED'};
-                        }
+                const apiKey = window.ShapeRuckusAuthConfig?.firebase?.apiKey;
+                if (typeof apiKey !== 'string' || !apiKey.trim()) throw { code: 'CONFIG_ERROR' };
+
+                if (action === 'register' || action === 'login') {
+                    const email = typeof data.email === 'string' ? data.email.trim() : '';
+                    if (!email || typeof data.password !== 'string' || !data.password) throw { code: 'INVALID_INPUT' };
+
+                    const operation = action === 'register' ? 'signUp' : 'signInWithPassword';
+                    const account = await postForRequest(accountsUrl + operation, apiKey, {
+                        email, password: data.password, returnSecureToken: true
                     });
+                    data.password = null;
+                    const accountProfile = profile(account, account.localId);
+                    if (action === 'register') return { uid: accountProfile.uid };
+
+                    if (typeof account.idToken !== 'string' || !account.idToken ||
+                        typeof account.refreshToken !== 'string' || !account.refreshToken) {
+                        throw { code: 'PROFILE_ERROR' };
+                    }
+                    if (request.signal.aborted) throw { code: 'NETWORK_ERROR' };
+                    session = { uid: accountProfile.uid, refreshToken: account.refreshToken };
+                    return accountProfile;
                 }
-                valid();
-                const user = s.auth.currentUser;
-                if (!user) throw {code:'UNAUTHORIZED'};
-                const token = await user.getIdToken(action === 'token');
-                valid();
-                if (action === 'token') return {uid:user.uid,idToken:token};
-                const result = await api(action === 'nickname' ? '/nickname' : '/me',
-                    action === 'nickname' ? {nickname:data.nickname} : undefined, token, controller.signal);
-                valid();
-                const resultProfile = profile(result);
-                if (user.uid !== resultProfile.uid) throw {code:'UNAUTHORIZED'};
-                return resultProfile;
+
+                if (action !== 'nickname' && action !== 'token') throw { code: 'INVALID_INPUT' };
+                if (!session) throw { code: 'UNAUTHORIZED' };
+                const uid = session.uid;
+                const refreshed = await postForRequest(tokenUrl, apiKey, new URLSearchParams({
+                    grant_type: 'refresh_token', refresh_token: session.refreshToken
+                }));
+                if (refreshed.user_id !== uid || typeof refreshed.id_token !== 'string' || !refreshed.id_token ||
+                    typeof refreshed.refresh_token !== 'string' || !refreshed.refresh_token) {
+                    throw { code: 'UNAUTHORIZED' };
+                }
+                if (request.signal.aborted) throw { code: 'NETWORK_ERROR' };
+                session.refreshToken = refreshed.refresh_token;
+                if (action === 'token') return { uid, idToken: refreshed.id_token };
+
+                if (typeof data.nickname !== 'string' || !data.nickname) throw { code: 'INVALID_INPUT' };
+                const updated = await postForRequest(accountsUrl + 'update', apiKey, {
+                    idToken: refreshed.id_token, displayName: data.nickname, returnSecureToken: false
+                });
+                if (updated.displayName !== data.nickname) throw { code: 'PROFILE_ERROR' };
+                return profile(updated, uid);
             } catch (error) {
-                if (version !== epoch) return null;
-                const expired = ['auth/user-disabled','auth/user-token-expired','auth/invalid-user-token',
-                    'auth/user-not-found','auth/id-token-revoked'].includes(error?.code);
-                const code = expired ? 'UNAUTHORIZED' : error?.code;
-                if ((action === 'login' || code === 'UNAUTHORIZED') && sdkPromise) {
-                    await serializeAuth(async () => { const s = await sdk(); await s.signOut(s.auth); }).catch(() => {});
-                }
-                return {code:typeof code === 'string' && /^[A-Z_]+$/.test(code) ? code : 'NETWORK_ERROR'};
+                if (activeRequest !== request) return null;
+                if (action === 'login' || error?.code === 'UNAUTHORIZED') session = null;
+                return { code: error?.code ?? 'NETWORK_ERROR' };
             } finally {
                 data.password = null;
                 clearTimeout(timer);
-                if (active === controller) active = null;
+                if (activeRequest === request) activeRequest = null;
             }
         }
     };

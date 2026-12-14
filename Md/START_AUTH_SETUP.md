@@ -1,5 +1,14 @@
 # Start 계정 인증 설정 및 검증
 
+## 현재 WebGL 이메일·비밀번호 인증
+
+- Firebase Authentication의 **이메일/비밀번호** 로그인 제공업체를 활성화한다. WebGL은 Firebase REST의 `accounts:signUp`과 `accounts:signInWithPassword`를 사용한다.
+- 개발용 WebGL의 `index.html`에서는 `shape-ruckus-auth.js`보다 앞에서 `window.ShapeRuckusAuthConfig = { firebase: { apiKey: 'Firebase Web App 공개 API 키' } }`를 설정한다.
+- 닉네임은 별도 화면에서 받고 Firebase Authentication의 `displayName`에 저장한다. 닉네임 중복 예약은 적용하지 않는다.
+- Photon은 Firebase ID 토큰을 기존 Custom Authentication으로 전달한다. 기존 콜백은 Firestore의 프로필과 닉네임 인덱스를 검사하므로, 이메일 가입 계정으로 로비에 들어가려면 별도의 Photon 연동 변경이 필요하다.
+
+## 이전 Custom Token 구성 참고
+
 이 변경은 Start 로그인·회원가입·닉네임 등록과 기존 Photon 접속 인증만 추가한다. 자동 매칭·봇·계정 복구·닉네임 변경·기존 닉네임 이관은 포함하지 않는다. 운영 콘솔 변경, 과금 활성화, 배포, 커밋, 푸시는 수행하지 않는다.
 
 ## 구성과 상태 소유권

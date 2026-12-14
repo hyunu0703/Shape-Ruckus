@@ -73,7 +73,7 @@ public sealed class SharedSession : MonoBehaviour, INetworkRunnerCallbacks
     public static SharedSession Instance { get; private set; }
     public NetworkRunner Runner => this.runner;
     public Screen CurrentScreen { get; private set; }
-    public string Status { get; private set; } = "아이디와 비밀번호를 입력해 주세요.";
+    public string Status { get; private set; } = "이메일과 비밀번호를 입력해 주세요.";
     public string RoomError { get; private set; } = "";
 
     // 작업 가능 여부와 새로고침 제한 시간 조회
@@ -206,7 +206,7 @@ public sealed class SharedSession : MonoBehaviour, INetworkRunnerCallbacks
     }
 
 
-    // 서버에 영구 닉네임 저장 후 기존 로비 연결
+    // Firebase에 닉네임 저장 후 기존 로비 연결
     public async Task RegisterNicknameAsync(string input, SceneFade sceneFade)
     {
         // 저장 성공 후 이동만 실패한 요청의 재등록 방지
@@ -230,7 +230,7 @@ public sealed class SharedSession : MonoBehaviour, INetworkRunnerCallbacks
 
         try
         {
-            // Firestore 확정 결과만 기존 참가자 이름에 전달
+            // Firebase 표시 이름 갱신 결과를 기존 참가자 이름에 전달
             NicknameError = "";
             Status = "닉네임을 등록하는 중…";
             NotifyChanged();
@@ -246,7 +246,7 @@ public sealed class SharedSession : MonoBehaviour, INetworkRunnerCallbacks
         }
         catch (Exception exception)
         {
-            // 중복 등록 오류와 연결 오류를 구분하고 같은 화면에서 재시도 허용
+            // 저장 또는 연결 오류 표시와 같은 화면에서 재시도 허용
             NicknameError = AuthErrorMessage(exception.Message);
             Status = NicknameError;
             await StopRunnerAsync();
@@ -265,7 +265,11 @@ public sealed class SharedSession : MonoBehaviour, INetworkRunnerCallbacks
         switch (code)
         {
             case "ID_TAKEN": return "이미 사용 중인 아이디입니다.";
-            case "INVALID_CREDENTIALS": return "아이디 또는 비밀번호가 올바르지 않습니다.";
+            case "EMAIL_TAKEN": return "이미 사용 중인 이메일입니다.";
+            case "INVALID_EMAIL": return "이메일 주소를 확인해 주세요.";
+            case "INVALID_CREDENTIALS": return "이메일 또는 비밀번호가 올바르지 않습니다.";
+            case "WEAK_PASSWORD": return "Firebase 비밀번호 정책에 맞는 비밀번호를 입력해 주세요.";
+            case "AUTH_PROVIDER_DISABLED": return "Firebase 이메일·비밀번호 로그인이 활성화되지 않았습니다.";
             case "NICKNAME_TAKEN": return "이미 있는 닉네임입니다.";
             case "NICKNAME_ALREADY_SET": return "이미 등록된 닉네임이 있습니다. 다시 로그인해 주세요.";
             case "RATE_LIMITED": return "요청이 너무 많습니다. 잠시 후 다시 시도해 주세요.";
@@ -390,7 +394,7 @@ public sealed class SharedSession : MonoBehaviour, INetworkRunnerCallbacks
             await StopRunnerAsync();
             SignOutAccount();
             await TransitionMenuAsync(sceneFade, this.startScenePath, Screen.Lobby, Screen.Start,
-                "아이디와 비밀번호를 입력해 주세요.", StartReturning);
+                "이메일과 비밀번호를 입력해 주세요.", StartReturning);
         }
         catch (Exception exception)
         {
@@ -829,7 +833,7 @@ public sealed class SharedSession : MonoBehaviour, INetworkRunnerCallbacks
     // Firebase ID 토큰을 Photon POST Custom 인증으로 전달
     private async Task<Photon.Realtime.AuthenticationValues> CreateAuthenticationAsync()
     {
-        // 익명 폴백 없이 SDK에서 갱신한 토큰만 사용
+        // 익명 폴백 없이 Firebase에서 갱신한 토큰만 사용
         string token = await this.auth.GetIdTokenAsync();
         var values = new Photon.Realtime.AuthenticationValues
         {

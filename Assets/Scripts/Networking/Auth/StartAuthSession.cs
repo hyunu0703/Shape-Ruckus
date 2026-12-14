@@ -11,7 +11,6 @@ public sealed class StartAuthSession : MonoBehaviour
 {
     // 브리지 요청 수명과 타임아웃
     private const float RequestTimeout = 35f;
-    private const float ServerReadinessTimeout = 95f;
     private int generation;
     private TaskCompletionSource<Reply> pending;
     private Coroutine timeout;
@@ -27,7 +26,7 @@ public sealed class StartAuthSession : MonoBehaviour
     private sealed class Payload
     {
         // 요청 경로별 입력 원문
-        public string loginId;
+        public string email;
         public string password;
         public string nickname;
     }
@@ -51,32 +50,24 @@ public sealed class StartAuthSession : MonoBehaviour
 #endif
 
 
-    // 비밀번호 없이 인증 서버 준비 응답 요청
-    public async Task WaitForServerAsync()
-    {
-        // 무료 서버 시작에 필요한 별도 대기 시간 적용
-        await RequestAsync("ready", new Payload(), ServerReadinessTimeout);
-    }
-
-
     // Firebase 계정 생성 요청 전달
-    public async Task RegisterAsync(string loginId, string password)
+    public async Task RegisterAsync(string email, string password)
     {
         // 등록 결과만 사용하고 Firebase 로그인 상태는 생성하지 않음
-        await RequestAsync("register", new Payload { loginId = loginId, password = password });
+        await RequestAsync("register", new Payload { email = email, password = password });
     }
 
 
-    // Custom Token 교환 및 서버 프로필 조회
-    public async Task LoginAsync(string loginId, string password)
+    // Firebase 이메일 로그인 및 계정 프로필 수신
+    public async Task LoginAsync(string email, string password)
     {
         // 프로필 조회 실패를 닉네임 미설정과 구분
-        Reply reply = await RequestAsync("login", new Payload { loginId = loginId, password = password });
+        Reply reply = await RequestAsync("login", new Payload { email = email, password = password });
         ApplyProfile(reply);
     }
 
 
-    // 현재 UID의 영구 닉네임 등록
+    // 현재 계정의 Firebase 표시 이름 갱신
     public async Task SetNicknameAsync(string value)
     {
         // 서버 응답의 UID를 현재 로그인 계정과 대조
@@ -147,13 +138,14 @@ public sealed class StartAuthSession : MonoBehaviour
             throw new InvalidOperationException("PROFILE_ERROR");
         }
 
+        // 다른 클라이언트가 수정한 표시 이름에도 게임 닉네임 정책 적용
         Uid = reply.uid;
-        Nickname = reply.nickname ?? "";
+        Nickname = OnlineNameRules.TryValidate(reply.nickname, true, out string nickname, out _) ? nickname : "";
     }
 
 
     // 단일 요청 시작 및 타임아웃 예약
-    private Task<Reply> RequestAsync(string action, Payload payload, float timeoutSeconds = RequestTimeout)
+    private Task<Reply> RequestAsync(string action, Payload payload)
     {
         // 중복 요청과 비활성 객체의 외부 호출 차단
         if (this.pending != null || !isActiveAndEnabled)
@@ -165,7 +157,7 @@ public sealed class StartAuthSession : MonoBehaviour
         int request = ++this.generation;
         this.pending = new TaskCompletionSource<Reply>();
         Task<Reply> task = this.pending.Task;
-        this.timeout = StartCoroutine(ExpireRequest(request, timeoutSeconds));
+        this.timeout = StartCoroutine(ExpireRequest(request));
         SRAuthRequest(gameObject.name, request, action, JsonUtility.ToJson(payload));
         payload.password = null;
         return task;
@@ -178,10 +170,10 @@ public sealed class StartAuthSession : MonoBehaviour
 
 
     // 응답 누락 시 브리지 취소 및 재시도 상태 복원
-    private IEnumerator ExpireRequest(int request, float timeoutSeconds)
+    private IEnumerator ExpireRequest(int request)
     {
         // Unity 시간 배율과 무관한 요청 제한
-        yield return new WaitForSecondsRealtime(timeoutSeconds);
+        yield return new WaitForSecondsRealtime(RequestTimeout);
 
         if (request == this.generation && this.pending != null)
         {

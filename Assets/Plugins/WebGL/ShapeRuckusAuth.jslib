@@ -25,7 +25,8 @@ mergeInto(LibraryManager.library, {
         input.autocomplete = 'off';
         input.spellcheck = false;
         input.autocapitalize = 'none';
-        input.setAttribute('aria-label', password ? '비밀번호' : '아이디');
+        input.inputMode = password ? 'text' : 'email';
+        input.setAttribute('aria-label', password ? '비밀번호' : '이메일');
         Object.assign(input.style, {position:'fixed',zIndex:'2147483647',boxSizing:'border-box',
             border:'0',outline:'none',margin:'0',padding:'0',color:'#ffffff',background:'#0f1626',fontSize:'18px'});
         input.addEventListener('input', function() { SendMessage(target, 'OnAccountValue', input.value); });
