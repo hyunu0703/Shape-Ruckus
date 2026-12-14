@@ -11,6 +11,7 @@ public sealed class StartAuthSession : MonoBehaviour
 {
     // 브리지 요청 수명과 타임아웃
     private const float RequestTimeout = 35f;
+    private const float ServerReadinessTimeout = 95f;
     private int generation;
     private TaskCompletionSource<Reply> pending;
     private Coroutine timeout;
@@ -48,6 +49,14 @@ public sealed class StartAuthSession : MonoBehaviour
     [DllImport("__Internal")] private static extern void SRAuthRequest(string receiver, int request, string action, string payload);
     [DllImport("__Internal")] private static extern void SRAuthCancel();
 #endif
+
+
+    // 비밀번호 없이 인증 서버 준비 응답 요청
+    public async Task WaitForServerAsync()
+    {
+        // 무료 서버 시작에 필요한 별도 대기 시간 적용
+        await RequestAsync("ready", new Payload(), ServerReadinessTimeout);
+    }
 
 
     // Firebase 계정 생성 요청 전달
@@ -144,7 +153,7 @@ public sealed class StartAuthSession : MonoBehaviour
 
 
     // 단일 요청 시작 및 타임아웃 예약
-    private Task<Reply> RequestAsync(string action, Payload payload)
+    private Task<Reply> RequestAsync(string action, Payload payload, float timeoutSeconds = RequestTimeout)
     {
         // 중복 요청과 비활성 객체의 외부 호출 차단
         if (this.pending != null || !isActiveAndEnabled)
@@ -156,7 +165,7 @@ public sealed class StartAuthSession : MonoBehaviour
         int request = ++this.generation;
         this.pending = new TaskCompletionSource<Reply>();
         Task<Reply> task = this.pending.Task;
-        this.timeout = StartCoroutine(ExpireRequest(request));
+        this.timeout = StartCoroutine(ExpireRequest(request, timeoutSeconds));
         SRAuthRequest(gameObject.name, request, action, JsonUtility.ToJson(payload));
         payload.password = null;
         return task;
@@ -169,10 +178,10 @@ public sealed class StartAuthSession : MonoBehaviour
 
 
     // 응답 누락 시 브리지 취소 및 재시도 상태 복원
-    private IEnumerator ExpireRequest(int request)
+    private IEnumerator ExpireRequest(int request, float timeoutSeconds)
     {
         // Unity 시간 배율과 무관한 요청 제한
-        yield return new WaitForSecondsRealtime(RequestTimeout);
+        yield return new WaitForSecondsRealtime(timeoutSeconds);
 
         if (request == this.generation && this.pending != null)
         {

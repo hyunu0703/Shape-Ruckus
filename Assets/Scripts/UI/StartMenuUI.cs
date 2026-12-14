@@ -49,6 +49,10 @@ public sealed class StartMenuUI : MonoBehaviour
     private Coroutine cardAnimation;
     private const float CardEnterScale = 0.96f;
 
+    // 현재 화면의 인증 서버 준비 상태
+    private bool isServerReady;
+    private string readinessMessage = "인증 서버를 준비하는 중…";
+
 
     // 필수 참조 확인 및 계정 입력 정책 적용
     private void Awake()
@@ -105,6 +109,7 @@ public sealed class StartMenuUI : MonoBehaviour
         this.session.SignOutAccount();
         Subscribe();
         ShowPanel(this.loginPanel);
+        PrepareAuthServer();
     }
 
 
@@ -112,7 +117,52 @@ public sealed class StartMenuUI : MonoBehaviour
     private void OnEnable()
     {
         // 최초 활성화는 Start에서 세션 확보 후 처리
+        if (this.session == null)
+        {
+            return;
+        }
+
         Subscribe();
+        ShowPanel(this.loginPanel);
+        PrepareAuthServer();
+    }
+
+
+    // 서버 준비 결과를 현재 인증 화면에 반영
+    private async void PrepareAuthServer()
+    {
+        // 계정 제출 버튼을 잠그고 이번 화면의 요청만 수신
+        this.isServerReady = false;
+        this.readinessMessage = "인증 서버를 준비하는 중…";
+        int request = this.generation;
+        Render();
+
+        try
+        {
+            // 브라우저에서 인증 정보 없이 서버 준비 응답 수신
+            await this.session.Auth.WaitForServerAsync();
+
+            if (this == null || request != this.generation || !isActiveAndEnabled)
+            {
+                return;
+            }
+
+            this.isServerReady = true;
+            Render();
+        }
+        catch (Exception exception)
+        {
+            // 화면 이탈로 취소된 요청의 결과 무시
+            if (this == null || request != this.generation || !isActiveAndEnabled)
+            {
+                return;
+            }
+
+            this.readinessMessage = exception.Message == "NETWORK_ERROR"
+                ? "인증 서버에 연결하지 못했습니다. 페이지를 새로고침해 주세요."
+                : SharedSession.AuthErrorMessage(exception.Message);
+            Render();
+        }
     }
 
 
@@ -148,6 +198,8 @@ public sealed class StartMenuUI : MonoBehaviour
     {
         // 다른 화면으로 늦은 UI 결과 전달 차단
         this.generation++;
+        this.isServerReady = false;
+        this.isBusy = false;
         ClearPasswords();
 
         if (this.cardAnimation != null)
@@ -255,9 +307,10 @@ public sealed class StartMenuUI : MonoBehaviour
     {
         // Enter와 버튼 및 화면 전환에 같은 잠금 적용
         bool idle = !this.isBusy && !this.session.IsBusy;
-        this.play.interactable = idle;
-        this.openSignup.interactable = idle;
-        this.createAccount.interactable = idle;
+        bool canSubmitAccount = idle && this.isServerReady;
+        this.play.interactable = canSubmitAccount;
+        this.openSignup.interactable = canSubmitAccount;
+        this.createAccount.interactable = canSubmitAccount;
         this.back.interactable = idle;
         this.confirmNickname.interactable = idle;
         this.cancelNickname.interactable = idle;
@@ -269,7 +322,8 @@ public sealed class StartMenuUI : MonoBehaviour
         this.nickname.interactable = idle && !this.session.HasNickname;
         this.nicknameCard.interactable = idle;
         this.nicknameCard.blocksRaycasts = idle;
-        this.status.text = this.isBusy ? "요청을 처리하는 중…" : this.session.Status;
+        this.status.text = !this.isServerReady ? this.readinessMessage :
+            this.isBusy ? "요청을 처리하는 중…" : this.session.Status;
 
         if (this.nicknamePopup.activeSelf)
         {
@@ -282,7 +336,7 @@ public sealed class StartMenuUI : MonoBehaviour
     private async void OnPlay()
     {
         // 동일 요청과 Enter 중복 제출 차단
-        if (this.isBusy || this.session.IsBusy || !this.loginPanel.activeSelf)
+        if (!this.isServerReady || this.isBusy || this.session.IsBusy || !this.loginPanel.activeSelf)
         {
             return;
         }
@@ -324,6 +378,12 @@ public sealed class StartMenuUI : MonoBehaviour
             if (this != null && request == this.generation)
             {
                 this.loginError.text = SharedSession.AuthErrorMessage(exception.Message);
+
+                // 연결 실패 후 비밀번호를 재전송하지 않고 서버만 다시 준비
+                if (!this.session.HasNickname && (exception.Message is "NETWORK_ERROR" or "SERVICE_UNAVAILABLE"))
+                {
+                    PrepareAuthServer();
+                }
             }
         }
         finally
@@ -342,7 +402,7 @@ public sealed class StartMenuUI : MonoBehaviour
     private async void OnCreateAccount()
     {
         // 화면 이동과 동시 생성 요청 차단
-        if (this.isBusy || this.session.IsBusy || !this.signupPanel.activeSelf)
+        if (!this.isServerReady || this.isBusy || this.session.IsBusy || !this.signupPanel.activeSelf)
         {
             return;
         }
@@ -374,6 +434,12 @@ public sealed class StartMenuUI : MonoBehaviour
             if (this != null && request == this.generation)
             {
                 this.signupError.text = SharedSession.AuthErrorMessage(exception.Message);
+
+                // 서버 준비가 끝난 뒤 사용자가 다시 가입 요청 가능
+                if (exception.Message is "NETWORK_ERROR" or "SERVICE_UNAVAILABLE")
+                {
+                    PrepareAuthServer();
+                }
             }
         }
         finally
@@ -405,7 +471,7 @@ public sealed class StartMenuUI : MonoBehaviour
     private void OnOpenSignup()
     {
         // 요청 중 화면 변경 차단
-        if (!this.isBusy && !this.session.IsBusy)
+        if (this.isServerReady && !this.isBusy && !this.session.IsBusy)
         {
             this.session.SignOutAccount();
             this.signupId.text = "";
@@ -420,9 +486,16 @@ public sealed class StartMenuUI : MonoBehaviour
         // 요청 중 계정 교체 차단
         if (!this.isBusy && !this.session.IsBusy)
         {
+            // 이전 패널에서 시작한 서버 준비 응답 폐기
+            this.generation++;
             this.session.SignOutAccount();
             this.loginId.text = "";
             ShowPanel(this.loginPanel);
+
+            if (!this.isServerReady)
+            {
+                PrepareAuthServer();
+            }
         }
     }
 

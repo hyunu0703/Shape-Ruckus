@@ -28,6 +28,19 @@ window.ShapeRuckusAuthConfig = window.ShapeRuckusAuthConfig || null;
         return task;
     };
     const check = version => { if (version !== epoch) throw {code:'CANCELLED'}; };
+    async function waitForServer(c, signal) {
+        const url = c.apiBase.replace(/\/$/,'') + '/ready';
+        while (!signal.aborted) {
+            try {
+                const response = await fetch(url, {cache:'no-store', credentials:'omit', signal});
+                if (response.ok && (await response.json())?.ready === true) return;
+            } catch {
+                // A sleeping service can refuse the request or return an HTML loading page.
+            }
+            if (!signal.aborted) await new Promise(resolve => setTimeout(resolve, 2500));
+        }
+        throw {code:'NETWORK_ERROR'};
+    }
     async function api(path, body, token, signal) {
         const c = config();
         const response = await fetch(c.apiBase.replace(/\/$/,'') + path, {
@@ -56,9 +69,14 @@ window.ShapeRuckusAuthConfig = window.ShapeRuckusAuthConfig || null;
             const controller = new AbortController(), version = epoch;
             active = controller;
             const valid = () => { check(version); if (controller.signal.aborted) throw {code:"NETWORK_ERROR"}; };
-            const timer = setTimeout(() => controller.abort(), 30000);
+            const timer = setTimeout(() => controller.abort(), action === 'ready' ? 90000 : 30000);
             try {
-                config();
+                const c = config();
+                if (action === 'ready') {
+                    await waitForServer(c, controller.signal);
+                    valid();
+                    return {};
+                }
                 if (action === 'register') {
                     const result = await api('/register', data, null, controller.signal);
                     valid();
