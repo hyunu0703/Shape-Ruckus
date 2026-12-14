@@ -1,5 +1,12 @@
 # Start 계정 인증 설정 및 검증
 
+## PC 실행판 이메일·비밀번호 인증
+
+- Firebase Authentication에서 이메일/비밀번호 로그인을 활성화한다.
+- `Assets/Scenes/Start.unity`를 열고 `MenuCanvas → Start Menu UI → Desktop Firebase Api Key`에 사용할 Firebase 프로젝트의 공개 API 키를 입력한다. WebGL과 계정을 공유하려면 같은 Firebase 프로젝트의 키를 사용한다.
+- 키에 API 제한을 두는 경우 Identity Toolkit API와 Secure Token API에 대한 PC 앱의 HTTPS 요청을 허용한다. PC 요청에는 웹사이트 리퍼러가 없으므로 웹사이트 전용으로 제한된 키와는 별도로 구성한다.
+- Unity Editor와 Windows 실행판에서 회원가입 후 로그인, 신규 닉네임 등록, 로비 진입을 확인한다. 인증 토큰은 메모리에만 보관하며 Photon에는 기존 Shared 로비 연결을 사용한다.
+
 ## 현재 WebGL 이메일·비밀번호 인증
 
 - Firebase Authentication의 **이메일/비밀번호** 로그인 제공업체를 활성화한다. WebGL은 Firebase REST의 `accounts:signUp`과 `accounts:signInWithPassword`를 사용한다.
@@ -71,7 +78,7 @@ window.ShapeRuckusAuthConfig = {
 
 Emulator 모드는 `demo-` 프로젝트와 localhost API만 허용한다. 실제 개발 Firebase에서는 관리자가 승인한 별도 프로젝트의 Web App 공개 config와 HTTPS `api` URL을 넣는다. CDN 접근이 필요하며 CSP를 운영에서 사용한다면 gstatic SDK와 해당 Firebase Auth·Functions 도메인을 허용해야 한다. 서비스 계정 JSON, Photon 공유 비밀, 실제 비밀번호·토큰은 이 설정·Unity·Git에 넣지 않는다.
 
-Start Inspector 참조는 씬에 연결되어 있어 수동 재연결이 필요 없다. 계정 필드는 이름 필터를 사용하지 않고 브라우저 password 입력을 별도로 사용한다. 닉네임은 기존 `WebGLNameInput`과 한글 IME 정책을 그대로 사용한다. Editor에서는 실제 로그인을 시뮬레이션하지 않고 WebGL 필요 안내를 표시한다.
+Start Inspector 참조는 씬에 연결되어 있어 수동 재연결이 필요 없다. WebGL의 계정 필드는 이름 필터 없이 브라우저 password 입력을 별도로 사용한다. 닉네임은 기존 `WebGLNameInput`과 한글 IME 정책을 사용한다. Editor의 로그인 설정은 위 PC 실행판과 같다.
 
 ## 관리자가 설정할 Firebase 항목
 

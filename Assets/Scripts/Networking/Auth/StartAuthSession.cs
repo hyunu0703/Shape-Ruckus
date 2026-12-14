@@ -5,9 +5,9 @@ using System.Threading.Tasks;
 using UnityEngine;
 
 /// <summary>
-/// 브라우저 Firebase 메모리 세션 요청과 현재 계정 프로필 보관
+/// Firebase 인증 요청과 현재 계정 프로필 보관
 /// </summary>
-public sealed class StartAuthSession : MonoBehaviour
+public sealed partial class StartAuthSession : MonoBehaviour
 {
     // 브리지 요청 수명과 타임아웃
     private const float RequestTimeout = 35f;
@@ -100,11 +100,17 @@ public sealed class StartAuthSession : MonoBehaviour
 
 #if UNITY_WEBGL && !UNITY_EDITOR
         SRAuthCancel();
+#else
+        this.desktopRefreshToken = null;
+        this.isDesktopRequestPending = false;
+        UnityEngine.Networking.UnityWebRequest request = this.desktopRequest;
+        this.desktopRequest = null;
+        request?.Abort();
 #endif
     }
 
 
-    // 브리지 결과의 필수 프로필 계약 확인
+    // 인증 결과의 필수 프로필 계약 확인
     private void ApplyProfile(Reply reply)
     {
         // 누락된 프로필을 신규 닉네임 상태로 처리하지 않음
@@ -137,9 +143,7 @@ public sealed class StartAuthSession : MonoBehaviour
         payload.password = null;
         return task;
 #else
-        // Editor에서 가짜 인증이나 운영 접속을 생성하지 않음
-        payload.password = null;
-        return Task.FromException<Reply>(new InvalidOperationException("WEBGL_REQUIRED"));
+        return RequestDesktopAsync(action, payload);
 #endif
     }
 

@@ -2,6 +2,8 @@ using System;
 using System.Collections;
 using TMPro;
 using UnityEngine;
+using UnityEngine.EventSystems;
+using UnityEngine.InputSystem;
 using UnityEngine.UI;
 
 /// <summary>
@@ -14,6 +16,9 @@ public sealed class StartMenuUI : MonoBehaviour
     [SerializeField] private TMP_Text status;
     [SerializeField] private Button online;
     [SerializeField] private Button quit;
+    [SerializeField] private GameObject quitPanel;
+    [SerializeField] private Button confirmQuit;
+    [SerializeField] private Button cancelQuit;
     [SerializeField] private CanvasGroup startPanelGroup;
     [SerializeField] private SceneFade sceneFade;
     [SerializeField] private float startFadeOutDuration = 0.15f;
@@ -40,6 +45,16 @@ public sealed class StartMenuUI : MonoBehaviour
     [SerializeField] private TMP_Text signupError;
     [SerializeField] private Button createAccount;
     [SerializeField] private Button back;
+    [Tooltip("PC용 Firebase 프로젝트의 공개 API 키")]
+    [SerializeField] private string desktopFirebaseApiKey;
+
+    // 현재 패널의 PC 키보드 포커스 순서
+    private Selectable[] loginControls;
+    private Selectable[] signupControls;
+    private Selectable[] nicknameControls;
+    private Selectable[] quitControls;
+    private GameObject quitReturnSelection;
+    private readonly TMP_Text[] actionLabels = new TMP_Text[3];
 
     // 화면 및 요청 세대와 이벤트 수명
     private SharedSession session;
@@ -55,6 +70,7 @@ public sealed class StartMenuUI : MonoBehaviour
     {
         // 누락된 Scene 연결로 불완전한 인증 시작 차단
         if (this.startPanel == null || this.status == null || this.online == null || this.quit == null ||
+            this.quitPanel == null || this.confirmQuit == null || this.cancelQuit == null ||
             this.startPanelGroup == null || this.sceneFade == null || this.nicknamePopup == null ||
             this.nickname == null || this.nicknameError == null || this.confirmNickname == null ||
             this.cancelNickname == null || this.nicknameCard == null || this.loginPanel == null ||
@@ -75,6 +91,22 @@ public sealed class StartMenuUI : MonoBehaviour
         this.nickname.characterLimit = OnlineNameRules.MaxNicknameLength;
         WebGLNameInput.Attach(this.nickname);
         this.online.gameObject.SetActive(false);
+        this.quitPanel.SetActive(false);
+
+        // 각 화면의 입력 순서와 요청 상태를 표시할 버튼 문구 확보
+        this.loginControls = new Selectable[] { this.loginId, this.loginPassword, this.play, this.openSignup, this.quit };
+        this.signupControls = new Selectable[] { this.signupId, this.signupPassword, this.createAccount, this.back, this.quit };
+        this.nicknameControls = new Selectable[] { this.nickname, this.confirmNickname, this.cancelNickname, this.quit };
+        this.quitControls = new Selectable[] { this.cancelQuit, this.confirmQuit };
+        this.actionLabels[0] = this.play.GetComponentInChildren<TMP_Text>();
+        this.actionLabels[1] = this.createAccount.GetComponentInChildren<TMP_Text>();
+        this.actionLabels[2] = this.confirmNickname.GetComponentInChildren<TMP_Text>();
+
+        if (this.actionLabels[0] == null || this.actionLabels[1] == null || this.actionLabels[2] == null)
+        {
+            Debug.LogError("StartMenuUI의 주요 버튼 텍스트 누락", this);
+            enabled = false;
+        }
     }
 
 
@@ -88,7 +120,7 @@ public sealed class StartMenuUI : MonoBehaviour
 
         if (!password && field.placeholder is TMP_Text placeholder)
         {
-            placeholder.text = "이메일";
+            placeholder.text = "name@example.com";
         }
 
         field.gameObject.AddComponent<WebGLAccountInput>();
@@ -109,6 +141,9 @@ public sealed class StartMenuUI : MonoBehaviour
         }
 
         this.session.SignOutAccount();
+#if !UNITY_WEBGL || UNITY_EDITOR
+        this.session.Auth.ConfigureDesktop(this.desktopFirebaseApiKey);
+#endif
         Subscribe();
         ShowPanel(this.loginPanel);
     }
@@ -139,7 +174,9 @@ public sealed class StartMenuUI : MonoBehaviour
         this.back.onClick.AddListener(OnBack);
         this.confirmNickname.onClick.AddListener(OnConfirmNickname);
         this.cancelNickname.onClick.AddListener(OnBack);
-        this.quit.onClick.AddListener(OnQuit);
+        this.quit.onClick.AddListener(OpenQuit);
+        this.confirmQuit.onClick.AddListener(OnQuit);
+        this.cancelQuit.onClick.AddListener(CloseQuit);
         this.loginId.onSubmit.AddListener(OnSubmitLogin);
         this.loginPassword.onSubmit.AddListener(OnSubmitLogin);
         this.signupId.onSubmit.AddListener(OnSubmitSignup);
@@ -175,7 +212,9 @@ public sealed class StartMenuUI : MonoBehaviour
         this.back.onClick.RemoveListener(OnBack);
         this.confirmNickname.onClick.RemoveListener(OnConfirmNickname);
         this.cancelNickname.onClick.RemoveListener(OnBack);
-        this.quit.onClick.RemoveListener(OnQuit);
+        this.quit.onClick.RemoveListener(OpenQuit);
+        this.confirmQuit.onClick.RemoveListener(OnQuit);
+        this.cancelQuit.onClick.RemoveListener(CloseQuit);
         this.loginId.onSubmit.RemoveListener(OnSubmitLogin);
         this.loginPassword.onSubmit.RemoveListener(OnSubmitLogin);
         this.signupId.onSubmit.RemoveListener(OnSubmitSignup);
@@ -203,6 +242,10 @@ public sealed class StartMenuUI : MonoBehaviour
         this.nicknamePopup.SetActive(panel == this.nicknamePopup);
         this.startPanel.SetActive(true);
         this.startPanelGroup.alpha = 1f;
+        if (EventSystem.current != null)
+        {
+            EventSystem.current.SetSelectedGameObject(null);
+        }
 
         if (panel == this.nicknamePopup)
         {
@@ -211,6 +254,84 @@ public sealed class StartMenuUI : MonoBehaviour
         }
 
         Render();
+    }
+
+
+    // 현재 화면의 Tab 순환과 Esc 복귀 처리
+    private void Update()
+    {
+        // 네이티브 키보드 입력과 활성 인증 요청 확인
+        Keyboard keyboard = Keyboard.current;
+
+        if (keyboard == null || this.session == null || this.isBusy || this.session.IsBusy)
+        {
+            return;
+        }
+
+        if (keyboard.escapeKey.wasPressedThisFrame)
+        {
+            if (this.quitPanel.activeSelf)
+            {
+                CloseQuit();
+            }
+            else if (!this.loginPanel.activeSelf)
+            {
+                OnBack();
+            }
+
+            return;
+        }
+
+        if (keyboard.tabKey.wasPressedThisFrame)
+        {
+            SelectNextControl(keyboard.shiftKey.isPressed);
+        }
+    }
+
+
+    // 현재 선택 위치를 기준으로 다음 또는 이전 조작 대상 선택
+    private void SelectNextControl(bool isBackward)
+    {
+        // 숨겨진 패널과 비활성화된 컨트롤 제외
+        EventSystem events = EventSystem.current;
+
+        if (events == null)
+        {
+            return;
+        }
+
+        Selectable[] controls = this.quitPanel.activeSelf ? this.quitControls :
+            this.signupPanel.activeSelf ? this.signupControls :
+            this.nicknamePopup.activeSelf ? this.nicknameControls : this.loginControls;
+        int direction = isBackward ? -1 : 1;
+        int index = isBackward ? 0 : controls.Length - 1;
+
+        for (int i = 0; i < controls.Length; i++)
+        {
+            if (controls[i].gameObject == events.currentSelectedGameObject)
+            {
+                index = i;
+                break;
+            }
+        }
+
+        for (int i = 0; i < controls.Length; i++)
+        {
+            index = (index + direction + controls.Length) % controls.Length;
+            Selectable target = controls[index];
+
+            if (target.IsInteractable())
+            {
+                target.Select();
+
+                if (target is TMP_InputField field)
+                {
+                    field.ActivateInputField();
+                }
+
+                return;
+            }
+        }
     }
 
 
@@ -260,7 +381,9 @@ public sealed class StartMenuUI : MonoBehaviour
     private void Render()
     {
         // Enter와 버튼 및 화면 전환에 같은 잠금 적용
-        bool idle = !this.isBusy && !this.session.IsBusy;
+        bool busy = this.isBusy || this.session.IsBusy;
+        bool showQuit = this.quitPanel.activeSelf;
+        bool idle = !busy && !showQuit;
         this.play.interactable = idle;
         this.openSignup.interactable = idle;
         this.createAccount.interactable = idle;
@@ -276,6 +399,11 @@ public sealed class StartMenuUI : MonoBehaviour
         this.nicknameCard.interactable = idle;
         this.nicknameCard.blocksRaycasts = idle;
         this.status.text = this.isBusy ? "요청을 처리하는 중…" : this.session.Status;
+        this.confirmQuit.interactable = showQuit && !busy;
+        this.cancelQuit.interactable = showQuit && !busy;
+        this.actionLabels[0].text = busy ? "처리 중…" : "로그인하고 플레이";
+        this.actionLabels[1].text = busy ? "처리 중…" : "계정 만들기";
+        this.actionLabels[2].text = busy ? "처리 중…" : "닉네임 등록하고 플레이";
 
         if (this.nicknamePopup.activeSelf)
         {
@@ -318,6 +446,12 @@ public sealed class StartMenuUI : MonoBehaviour
             if (this.session.Auth.HasNickname)
             {
                 await this.session.ConnectAsync(this.sceneFade);
+
+                // 로비 전환에 실패했을 때 로그인 카드 안에 재시도 안내 표시
+                if (this != null && request == this.generation && this.session.CurrentScreen == SharedSession.Screen.Start)
+                {
+                    this.loginError.text = this.session.Status;
+                }
             }
             else
             {
@@ -403,7 +537,15 @@ public sealed class StartMenuUI : MonoBehaviour
             return;
         }
 
+        int request = this.generation;
         await this.session.RegisterNicknameAsync(this.nickname.text, this.sceneFade);
+
+        // 저장 후 로비 재진입이 실패한 경우 카드에서 같은 동작 재시도 제공
+        if (this != null && request == this.generation && this.session.CurrentScreen == SharedSession.Screen.Start &&
+            this.session.HasNickname && string.IsNullOrEmpty(this.session.NicknameError))
+        {
+            this.nicknameError.text = this.session.Status;
+        }
     }
 
 
@@ -465,7 +607,34 @@ public sealed class StartMenuUI : MonoBehaviour
     }
 
 
-    // 기존 종료 버튼 요청 전달
+    // 종료 확인을 띄우고 이전 키보드 선택 저장
+    private void OpenQuit()
+    {
+        // 확인 화면이 열린 동안 배경 조작 잠금
+        this.quitReturnSelection = EventSystem.current == null ? null : EventSystem.current.currentSelectedGameObject;
+        this.quitPanel.SetActive(true);
+        Render();
+        this.cancelQuit.Select();
+    }
+
+
+    // 종료 확인을 닫고 이전 포커스 복구
+    private void CloseQuit()
+    {
+        // 컨트롤 잠금 해제 후 종료 버튼이나 기존 선택으로 복귀
+        this.quitPanel.SetActive(false);
+        Render();
+        if (EventSystem.current != null)
+        {
+            EventSystem.current.SetSelectedGameObject(this.quitReturnSelection != null ?
+                this.quitReturnSelection : this.quit.gameObject);
+        }
+
+        this.quitReturnSelection = null;
+    }
+
+
+    // 확인된 종료 요청을 기존 네트워크 정리 경로로 전달
     private async void OnQuit()
     {
         // 인증 요청 중 종료 중복 차단
