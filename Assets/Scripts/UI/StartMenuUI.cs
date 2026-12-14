@@ -47,6 +47,8 @@ public sealed class StartMenuUI : MonoBehaviour
     [SerializeField] private Button back;
     [Tooltip("PC용 Firebase 프로젝트의 공개 API 키")]
     [SerializeField] private string desktopFirebaseApiKey;
+    [Tooltip("재화 문서가 저장되는 Firebase 프로젝트 ID")]
+    [SerializeField] private string desktopFirebaseProjectId;
 
     // 현재 패널의 PC 키보드 포커스 순서
     private Selectable[] loginControls;
@@ -142,7 +144,7 @@ public sealed class StartMenuUI : MonoBehaviour
 
         this.session.SignOutAccount();
 #if !UNITY_WEBGL || UNITY_EDITOR
-        this.session.Auth.ConfigureDesktop(this.desktopFirebaseApiKey);
+        this.session.Auth.ConfigureDesktop(this.desktopFirebaseApiKey, this.desktopFirebaseProjectId);
 #endif
         Subscribe();
         ShowPanel(this.loginPanel);

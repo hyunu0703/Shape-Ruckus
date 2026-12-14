@@ -1,5 +1,6 @@
 using System;
 using System.Collections;
+using System.Globalization;
 using System.Runtime.InteropServices;
 using System.Threading.Tasks;
 using UnityEngine;
@@ -11,6 +12,7 @@ public sealed partial class StartAuthSession : MonoBehaviour
 {
     // 브리지 요청 수명과 타임아웃
     private const float RequestTimeout = 35f;
+    private const string BalanceAction = "balance";
     private int generation;
     private TaskCompletionSource<Reply> pending;
     private Coroutine timeout;
@@ -19,6 +21,10 @@ public sealed partial class StartAuthSession : MonoBehaviour
     public string Uid { get; private set; } = "";
     public string Nickname { get; private set; } = "";
     public bool HasNickname => !string.IsNullOrEmpty(Uid) && !string.IsNullOrEmpty(Nickname);
+
+    // 현재 계정의 마지막 재화 조회 결과
+    public long? Coins { get; private set; }
+    public long? Gems { get; private set; }
 
     // JSON 브리지 계약
     /// <summary>브라우저로 전달할 일회성 요청 데이터</summary>
@@ -41,6 +47,8 @@ public sealed partial class StartAuthSession : MonoBehaviour
         public string uid;
         public string nickname;
         public bool hasProfile;
+        public string coins;
+        public string gems;
     }
 
 #if UNITY_WEBGL && !UNITY_EDITOR
@@ -63,6 +71,8 @@ public sealed partial class StartAuthSession : MonoBehaviour
         // 프로필 조회 실패를 닉네임 미설정과 구분
         Reply reply = await RequestAsync("login", new Payload { email = email, password = password });
         ApplyProfile(reply);
+        Coins = null;
+        Gems = null;
     }
 
 
@@ -82,6 +92,32 @@ public sealed partial class StartAuthSession : MonoBehaviour
     }
 
 
+    // 현재 Firebase 계정의 재화 조회 결과 반영
+    internal async Task RefreshBalancesAsync()
+    {
+        // 요청을 보낸 계정과 응답이 속한 계정 확인
+        string uid = Uid;
+        Reply reply = await RequestAsync(BalanceAction, new Payload());
+
+        if (uid != Uid || reply.uid != uid)
+        {
+            throw new InvalidOperationException("CANCELLED");
+        }
+
+        // Firestore의 정수 문자열을 손실 없이 게임 표시값으로 변환
+        Coins = ReadBalance(reply.coins);
+        Gems = ReadBalance(reply.gems);
+    }
+
+
+    // Firestore 정수 문자열을 유효한 재화 수량으로 변환
+    private static long? ReadBalance(string value)
+    {
+        // 음수와 범위를 벗어난 응답 및 누락 필드는 조회 불가로 표시
+        return long.TryParse(value, NumberStyles.None, CultureInfo.InvariantCulture, out long amount) ? amount : null;
+    }
+
+
     // 화면 복귀와 계정 변경 시 이전 요청 및 세션 무효화
     public void SignOut()
     {
@@ -89,6 +125,8 @@ public sealed partial class StartAuthSession : MonoBehaviour
         this.generation++;
         Uid = "";
         Nickname = "";
+        Coins = null;
+        Gems = null;
         this.pending?.TrySetException(new InvalidOperationException("CANCELLED"));
         this.pending = null;
 
@@ -138,7 +176,7 @@ public sealed partial class StartAuthSession : MonoBehaviour
         int request = ++this.generation;
         this.pending = new TaskCompletionSource<Reply>();
         Task<Reply> task = this.pending.Task;
-        this.timeout = StartCoroutine(ExpireRequest(request));
+        this.timeout = StartCoroutine(ExpireRequest(request, action == BalanceAction));
         SRAuthRequest(gameObject.name, request, action, JsonUtility.ToJson(payload));
         payload.password = null;
         return task;
@@ -149,7 +187,7 @@ public sealed partial class StartAuthSession : MonoBehaviour
 
 
     // 응답 누락 시 브리지 취소 및 재시도 상태 복원
-    private IEnumerator ExpireRequest(int request)
+    private IEnumerator ExpireRequest(int request, bool isBalanceRequest)
     {
         // Unity 시간 배율과 무관한 요청 제한
         yield return new WaitForSecondsRealtime(RequestTimeout);
@@ -160,11 +198,19 @@ public sealed partial class StartAuthSession : MonoBehaviour
             this.pending = null;
             this.timeout = null;
             this.generation++;
-            Uid = "";
-            Nickname = "";
+
+            // 보유량 조회 지연에 따른 기존 인증 세션 만료 방지
+            if (!isBalanceRequest)
+            {
+                Uid = "";
+                Nickname = "";
+                Coins = null;
+                Gems = null;
 #if UNITY_WEBGL && !UNITY_EDITOR
-            SRAuthCancel();
+                SRAuthCancel();
 #endif
+            }
+
             expired.TrySetException(new InvalidOperationException("NETWORK_ERROR"));
         }
     }
@@ -198,6 +244,8 @@ public sealed partial class StartAuthSession : MonoBehaviour
             {
                 Uid = "";
                 Nickname = "";
+                Coins = null;
+                Gems = null;
             }
 
             completion.TrySetException(new InvalidOperationException(reply.code));

@@ -15,6 +15,7 @@ public sealed partial class StartAuthSession
     private const string TokenUrl = "https://securetoken.googleapis.com/v1/token";
     private const int DesktopTimeoutSeconds = 15;
     private string desktopApiKey;
+    private string desktopProjectId;
     private string desktopRefreshToken;
     private UnityWebRequest desktopRequest;
     private bool isDesktopRequestPending;
@@ -76,12 +77,42 @@ public sealed partial class StartAuthSession
         public bool returnSecureToken = false;
     }
 
+    // Firestore 문서 계약과 최초 보유량
+    private const string FirestoreProjectsUrl = "https://firestore.googleapis.com/v1/projects/";
+    private const string InitialWallet = "{\"fields\":{\"coins\":{\"integerValue\":\"0\"},\"gems\":{\"integerValue\":\"0\"}}}";
+
+    /// <summary>Firestore에서 반환한 재화 문서</summary>
+    [Serializable]
+    private sealed class FirebaseWallet
+    {
+        // 문서에 보관된 재화 필드
+        public FirebaseWalletFields fields;
+    }
+
+    /// <summary>Firestore 문서에 저장된 두 재화의 정수 값</summary>
+    [Serializable]
+    private sealed class FirebaseWalletFields
+    {
+        // 계정별 코인 및 보석 보유량
+        public FirebaseWalletValue coins;
+        public FirebaseWalletValue gems;
+    }
+
+    /// <summary>Firestore REST에서 문자열로 전달하는 정수</summary>
+    [Serializable]
+    private sealed class FirebaseWalletValue
+    {
+        // JSON 숫자 정밀도 손실 방지용 문자열
+        public string integerValue;
+    }
+
 
     // Start 화면에 설정한 Firebase 공개 키 적용
-    internal void ConfigureDesktop(string apiKey)
+    internal void ConfigureDesktop(string apiKey, string projectId)
     {
         // URL에 사용하기 전 Inspector 입력 공백 정리
         this.desktopApiKey = apiKey?.Trim();
+        this.desktopProjectId = projectId?.Trim();
     }
 
 
@@ -110,6 +141,7 @@ public sealed partial class StartAuthSession
                 "register" => await RequestDesktopAccountAsync(payload, true, requestId),
                 "login" => await RequestDesktopAccountAsync(payload, false, requestId),
                 "nickname" => await UpdateDesktopNicknameAsync(payload.nickname, requestId),
+                BalanceAction => await ReadDesktopWalletAsync(requestId),
                 _ => throw new InvalidOperationException("INVALID_INPUT")
             };
         }
@@ -121,6 +153,8 @@ public sealed partial class StartAuthSession
                 this.desktopRefreshToken = null;
                 Uid = "";
                 Nickname = "";
+                Coins = null;
+                Gems = null;
             }
 
             throw;
@@ -173,8 +207,26 @@ public sealed partial class StartAuthSession
     // 갱신한 토큰으로 현재 계정의 닉네임 저장
     private async Task<Reply> UpdateDesktopNicknameAsync(string nickname, int requestId)
     {
-        // Firebase UID와 갱신 토큰을 가진 세션으로만 변경 허용
+        // 닉네임 갱신과 응답 검증에 같은 계정 UID 사용
         string uid = Uid;
+        string idToken = await RefreshDesktopTokenAsync(uid, requestId);
+        var update = new FirebaseProfileUpdate { idToken = idToken, displayName = nickname };
+        FirebaseAccount account = await PostDesktopAsync<FirebaseAccount>(
+            AccountsUrl + "update", JsonUtility.ToJson(update), "application/json", requestId);
+
+        if (account.localId != uid || account.displayName != nickname)
+        {
+            throw new InvalidOperationException("PROFILE_ERROR");
+        }
+
+        return new Reply { uid = account.localId, nickname = account.displayName, hasProfile = true };
+    }
+
+
+    // 현재 Firebase 계정의 ID 토큰 갱신
+    private async Task<string> RefreshDesktopTokenAsync(string uid, int requestId)
+    {
+        // Firebase UID와 갱신 토큰을 가진 세션으로만 요청 허용
 
         if (string.IsNullOrEmpty(uid) || string.IsNullOrEmpty(this.desktopRefreshToken))
         {
@@ -191,16 +243,68 @@ public sealed partial class StartAuthSession
         }
 
         this.desktopRefreshToken = token.refresh_token;
-        var update = new FirebaseProfileUpdate { idToken = token.id_token, displayName = nickname };
-        FirebaseAccount account = await PostDesktopAsync<FirebaseAccount>(
-            AccountsUrl + "update", JsonUtility.ToJson(update), "application/json", requestId);
+        return token.id_token;
+    }
 
-        if (account.localId != uid || account.displayName != nickname)
+
+    // 내 Firestore 재화 문서 조회 및 최초 접근 시 0으로 초기화
+    private async Task<Reply> ReadDesktopWalletAsync(int requestId)
+    {
+        // 공개 프로젝트 ID로 지정한 Firebase의 현재 계정 문서만 조회
+        if (string.IsNullOrEmpty(this.desktopProjectId))
         {
-            throw new InvalidOperationException("PROFILE_ERROR");
+            throw new InvalidOperationException("CONFIG_ERROR");
         }
 
-        return new Reply { uid = account.localId, nickname = account.displayName, hasProfile = true };
+        string uid = Uid;
+        string idToken = await RefreshDesktopTokenAsync(uid, requestId);
+        string collection = FirestoreProjectsUrl + Uri.EscapeDataString(this.desktopProjectId) +
+            "/databases/(default)/documents/wallets";
+        string document = collection + "/" + Uri.EscapeDataString(uid);
+        var (status, data) = await RequestDesktopWalletAsync(document, idToken, requestId);
+
+        // 기존 계정에도 최초 조회에서 재화 문서를 생성하고 동시 생성 충돌 시 다시 조회
+        if (status == 404)
+        {
+            (status, data) = await RequestDesktopWalletAsync(
+                collection + "?documentId=" + Uri.EscapeDataString(uid), idToken, requestId, InitialWallet);
+
+            if (status == 409)
+            {
+                (status, data) = await RequestDesktopWalletAsync(document, idToken, requestId);
+            }
+        }
+
+        if (data?.fields == null)
+        {
+            throw new InvalidOperationException("WALLET_UNAVAILABLE");
+        }
+
+        return new Reply { uid = uid, coins = data.fields.coins?.integerValue, gems = data.fields.gems?.integerValue };
+    }
+
+
+    // Firebase ID 토큰을 헤더로 전달하여 재화 문서 읽기 또는 생성
+    private async Task<(long Status, FirebaseWallet Data)> RequestDesktopWalletAsync(
+        string url, string idToken, int requestId, string initialWallet = null)
+    {
+        // 문서 생성에만 고정된 최초 보유량을 전송
+        using var request = new UnityWebRequest(url, initialWallet == null ? "GET" : "POST");
+
+        if (initialWallet != null)
+        {
+            request.uploadHandler = new UploadHandlerRaw(Encoding.UTF8.GetBytes(initialWallet));
+            request.SetRequestHeader("Content-Type", "application/json");
+        }
+
+        request.SetRequestHeader("Authorization", "Bearer " + idToken);
+        await SendDesktopAsync(request, requestId);
+
+        // 다른 기기와 동시 초기화 가능한 상태 코드를 호출부에 전달
+        FirebaseWallet data = request.result == UnityWebRequest.Result.Success
+            ? ReadDesktopJson<FirebaseWallet>(request.downloadHandler.text)
+            : null;
+        return (request.responseCode, data);
     }
 
 
@@ -210,10 +314,25 @@ public sealed partial class StartAuthSession
         // 요청 원문과 응답을 로컬 저장소나 로그에 전달하지 않음
         using var request = new UnityWebRequest(url + "?key=" + UnityWebRequest.EscapeURL(this.desktopApiKey), "POST");
         request.uploadHandler = new UploadHandlerRaw(Encoding.UTF8.GetBytes(body));
+        request.SetRequestHeader("Content-Type", contentType);
+        await SendDesktopAsync(request, requestId);
+
+        if (request.result != UnityWebRequest.Result.Success)
+        {
+            throw new InvalidOperationException(GetDesktopError(request));
+        }
+
+        return ReadDesktopJson<T>(request.downloadHandler.text) ?? throw new InvalidOperationException("PROFILE_ERROR");
+    }
+
+
+    // PC 요청의 취소와 타임아웃 정책 적용
+    private async Task SendDesktopAsync(UnityWebRequest request, int requestId)
+    {
+        // 인증과 재화 요청 모두 로그아웃 시 취소 가능하도록 현재 요청 보관
         request.downloadHandler = new DownloadHandlerBuffer();
         request.timeout = DesktopTimeoutSeconds;
         request.redirectLimit = 0;
-        request.SetRequestHeader("Content-Type", contentType);
         this.desktopRequest = request;
 
         try
@@ -225,13 +344,6 @@ public sealed partial class StartAuthSession
             {
                 throw new InvalidOperationException("CANCELLED");
             }
-
-            if (request.result != UnityWebRequest.Result.Success)
-            {
-                throw new InvalidOperationException(GetDesktopError(request));
-            }
-
-            return ReadDesktopJson<T>(request.downloadHandler.text) ?? throw new InvalidOperationException("PROFILE_ERROR");
         }
         finally
         {

@@ -1672,6 +1672,7 @@ MonoBehaviour:
   createAccount: {fileID: 5000000049}
   back: {fileID: 5000000040}
   desktopFirebaseApiKey: AIzaSyCPZWgkLKXXWUJIqmwGzYfRDdHYYDbiy5I
+  desktopFirebaseProjectId: shaperuckus
 --- !u!1 &938122627
 GameObject:
   m_ObjectHideFlags: 0
