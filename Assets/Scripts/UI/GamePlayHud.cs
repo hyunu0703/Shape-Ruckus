@@ -222,6 +222,13 @@ public sealed class GamePlayHud : MonoBehaviour
             CreateLabel(rect, "Score", new Vector2(0.5f, 0.5f), new Vector2(265, y), new Vector2(100, 26), 20).text = result.Score.ToString();
         }
 
+        // 직접 매칭 결과는 MainMenu 복귀만 제공
+        if (this.session.IsQuickMatchRoom)
+        {
+            CreateButton(rect, "메인 메뉴로 돌아가기", new Vector2(0, -250), LeaveRoom);
+            return;
+        }
+
         CreateButton(rect, "방으로 되돌아가기", new Vector2(-150, -250), ReturnToRoom);
         CreateButton(rect, "방 나가기", new Vector2(150, -250), LeaveRoom);
     }

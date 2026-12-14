@@ -1,10 +1,10 @@
-using System;
 using System.Globalization;
 using TMPro;
 using UnityEngine;
+using UnityEngine.UI;
 
 /// <summary>
-/// 현재 Firebase 계정의 닉네임과 재화 보유량을 메인 메뉴에 표시
+/// 메인 메뉴의 계정 정보와 실시간 매칭 상태 표시
 /// </summary>
 public sealed class MainMenuUI : MonoBehaviour
 {
@@ -15,21 +15,44 @@ public sealed class MainMenuUI : MonoBehaviour
     [SerializeField] private TMP_Text gemLabel;
     private SharedSession session;
 
+    // 매칭 입력과 상태 표시 참조
+    private const int SecondsPerMinute = 60;
+    [SerializeField] private Button matchingButton;
+    [SerializeField] private TMP_Text matchingButtonLabel;
+    [SerializeField] private GameObject matchingPanel;
+    [SerializeField] private GameObject matchingDetails;
+    [SerializeField] private TMP_Text matchingStatusLabel;
+    [SerializeField] private TMP_Text matchingCountLabel;
+    [SerializeField] private TMP_Text matchingElapsedLabel;
+    private int? renderedCount;
+    private int renderedSeconds = -1;
+    private string renderedStatus;
+
 
     // 계정 정보 라벨의 필수 참조 확인
     private void Awake()
     {
-        // 씬 구성 누락 시 계정 정보 표시 중단
-        if (this.nicknameLabel == null || this.coinLabel == null || this.gemLabel == null)
+        // 필수 라벨과 매칭 버튼 연결 검사
+        if (this.nicknameLabel == null || this.coinLabel == null || this.gemLabel == null ||
+            this.matchingButton == null || this.matchingButtonLabel == null || this.matchingPanel == null ||
+            this.matchingDetails == null || this.matchingStatusLabel == null ||
+            this.matchingCountLabel == null || this.matchingElapsedLabel == null)
         {
-            Debug.LogError("MainMenuUI의 계정 정보 라벨 참조 누락", this);
+            Debug.LogError("MainMenuUI의 계정 정보 또는 매칭 UI 참조 누락", this);
             enabled = false;
+            return;
+        }
+
+        // 시작과 취소 입력을 버튼 연출 완료 전 전달
+        if (this.matchingButton is PressFeedbackButton feedbackButton)
+        {
+            feedbackButton.InvokeImmediately = true;
         }
     }
 
 
-    // 세션 초기화 이후 계정 정보 표시 연결과 재화 조회
-    private async void Start()
+    // 세션 초기화 이후 현재 계정과 매칭 상태 표시 연결
+    private void Start()
     {
         // Start에서 넘어온 세션과 씬 직접 실행 시 생성된 세션을 같은 경로로 조회
         this.session = SharedSession.Instance;
@@ -41,35 +64,8 @@ public sealed class MainMenuUI : MonoBehaviour
             return;
         }
 
+        // 씬 전환 중 도착한 잔액도 첫 표시에서 사용
         Subscribe();
-
-        // 미인증 상태로 씬을 직접 실행한 경우 재화 요청 생략
-        SharedSession currentSession = this.session;
-        StartAuthSession auth = currentSession.Auth;
-
-        if (string.IsNullOrEmpty(auth.Uid))
-        {
-            return;
-        }
-
-        // 재화 조회 실패 시 기존 닉네임과 나머지 메뉴 입력 유지
-        try
-        {
-            await auth.RefreshBalancesAsync();
-        }
-        catch (InvalidOperationException exception)
-        {
-            if (exception.Message != "CANCELLED")
-            {
-                Debug.LogWarning("Firebase 재화 조회 실패 · " + exception.Message);
-            }
-        }
-
-        // 조회 중 메뉴가 재생성된 경우에도 현재 세션 구독자에게 값 전달
-        if (currentSession != null)
-        {
-            currentSession.NotifyChanged();
-        }
     }
 
 
@@ -91,6 +87,8 @@ public sealed class MainMenuUI : MonoBehaviour
         if (this.session != null)
         {
             this.session.Changed -= RenderProfile;
+            this.session.Changed -= RenderMatching;
+            this.matchingButton.onClick.RemoveListener(OnMatchingClicked);
         }
     }
 
@@ -100,7 +98,87 @@ public sealed class MainMenuUI : MonoBehaviour
     {
         // 씬 진입 전에 확정된 계정 정보도 첫 화면에 반영
         this.session.Changed += RenderProfile;
+        this.session.Changed += RenderMatching;
+        this.matchingButton.onClick.AddListener(OnMatchingClicked);
         RenderProfile();
+        RenderMatching();
+    }
+
+
+    // 버튼에서 매칭 참가 또는 취소 요청 전달
+    private async void OnMatchingClicked()
+    {
+        // 매칭 진행 중인 버튼은 취소 요청으로 처리
+        if (this.session.IsQuickMatching)
+        {
+            this.session.CancelQuickMatch();
+            return;
+        }
+
+        await this.session.StartQuickMatchAsync();
+    }
+
+
+    // 매칭 중에만 실시간 경과 초 갱신
+    private void Update()
+    {
+        // 프레임 사이에 바뀐 초 또는 Fusion 참가자 명단 반영
+        if (this.session != null && this.session.IsQuickMatching)
+        {
+            RenderMatching();
+        }
+    }
+
+
+    // 세션 상태와 실제 참가자를 상단 문구 및 버튼에 반영
+    private void RenderMatching()
+    {
+        bool isMatching = this.session.IsQuickMatching;
+        int? count = this.session.QuickMatchCount;
+        bool canCancel = this.session.CanCancelQuickMatch;
+        string status = this.session.QuickMatchError;
+
+        if (isMatching)
+        {
+            status = this.session.IsQuickMatchPreparing ? "게임 준비 중" :
+                !canCancel ? "매칭 취소 중" : count.HasValue ? "매칭 중" : "매칭 연결 중";
+        }
+
+        // 연결 상태와 패널 표시 변경 반영
+        if (status != this.renderedStatus)
+        {
+            this.renderedStatus = status;
+            this.matchingPanel.SetActive(status.Length > 0);
+            this.matchingDetails.SetActive(isMatching);
+            this.matchingStatusLabel.text = status;
+        }
+
+        // 방 참가 확인 전에는 인원 자리만 표시하고 초와 인원을 각각 갱신
+        int seconds = isMatching ? this.session.QuickMatchSeconds : -1;
+
+        if (isMatching && (count != this.renderedCount || this.renderedSeconds == -1))
+        {
+            this.matchingCountLabel.text = count.HasValue ? $"{count}/{SharedSession.MaxPlayers}명" :
+                $"{MissingValue}/{SharedSession.MaxPlayers}명";
+        }
+
+        if (isMatching && seconds != this.renderedSeconds)
+        {
+            this.matchingElapsedLabel.text =
+                $"<mspace=0.62em>{seconds / SecondsPerMinute:D2}:{seconds % SecondsPerMinute:D2}</mspace>";
+        }
+
+        this.renderedCount = count;
+        this.renderedSeconds = seconds;
+
+        // 화면 전환 또는 취소 처리 중에는 추가 입력 차단
+        this.matchingButton.interactable = isMatching ? canCancel : this.session.CanStartQuickMatch;
+        string buttonText = isMatching ? "매칭 취소" : "매칭 시작";
+
+        if (this.matchingButtonLabel.text != buttonText)
+        {
+            this.matchingButtonLabel.text = buttonText;
+        }
     }
 
 

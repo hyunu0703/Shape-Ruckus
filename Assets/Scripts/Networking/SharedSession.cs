@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Threading;
 using System.Threading.Tasks;
 using Fusion;
 using Fusion.Photon.Realtime;
@@ -13,8 +14,8 @@ using UnityEngine.SceneManagement;
 public sealed class SharedSession : MonoBehaviour, INetworkRunnerCallbacks
 {
     // 방 정원과 목록 필터 및 새로고침 제한
-    public const int MaxPlayers = 15;
-    public const string RoomKind = "shape-15-v19";
+    public const int MaxPlayers = 10;
+    public const string RoomKind = "shape-10-v21";
     public const float RefreshInterval = 5f;
     internal const string JoiningRoomStatus = "방에 접속하는 중…";
     private const ulong RoomNumberRange = 1_000_000_000_000UL;
@@ -24,6 +25,45 @@ public sealed class SharedSession : MonoBehaviour, INetworkRunnerCallbacks
     private const string LobbyReturning = "로비로 돌아오는 중…";
     private const string StartReturning = "시작 화면으로 돌아오는 중…";
     private const string GameLoading = "게임을 준비하는 중…";
+
+    // 자동 매칭 요청과 MainMenu 표시 상태
+    private const string QuickMatchKind = "shape-quick-10-v2";
+    private CancellationTokenSource quickMatchCancellation;
+    private double quickMatchStartedAt;
+    private bool hasJoinedQuickMatch;
+    private bool isQuickGameSceneReady;
+    public string QuickMatchError { get; private set; } = "";
+    public bool IsQuickMatching => this.quickMatchCancellation != null;
+    internal bool CanStartQuickMatch => !this.isDestroyed && enabled && HasNickname &&
+        CurrentScreen == Screen.Lobby && !IsSceneLoading && (!this.isBusy || this.isOpeningLobby);
+    public bool IsQuickMatchPreparing => IsQuickMatching && (IsSceneLoading || QuickMatchCount == MaxPlayers);
+    public bool CanCancelQuickMatch => IsQuickMatching && !IsQuickMatchPreparing &&
+        !this.quickMatchCancellation.IsCancellationRequested;
+    public int QuickMatchSeconds => (int)(Time.realtimeSinceStartupAsDouble - this.quickMatchStartedAt);
+    internal int? QuickMatchCount
+    {
+        get
+        {
+            if (!this.hasJoinedQuickMatch || this.runner == null || !this.runner.IsRunning)
+            {
+                return null;
+            }
+
+            // Fusion의 실제 세션 참가자 기준 집계
+            int count = 0;
+
+            foreach (PlayerRef player in this.runner.CommittedPlayers)
+            {
+                count++;
+            }
+
+            return count;
+        }
+    }
+
+    internal bool IsQuickMatchRoom => this.runner != null && this.runner.IsRunning &&
+        this.runner.SessionInfo.Properties.TryGetValue("kind", out SessionProperty kind) &&
+        kind.IsString && (string)kind == QuickMatchKind;
 
     // 화면 전환 단계
     public enum Screen
@@ -64,6 +104,7 @@ public sealed class SharedSession : MonoBehaviour, INetworkRunnerCallbacks
 
     // 비동기 작업과 연결 수명 및 목록 수신 상태
     private bool isBusy;
+    private bool isOpeningLobby;
     private bool acceptsLobbyUpdates;
     private bool hasSessionList;
     private bool isDestroyed;
@@ -145,6 +186,7 @@ public sealed class SharedSession : MonoBehaviour, INetworkRunnerCallbacks
     {
         // 늦게 완료되는 비동기 작업의 UI 접근 차단과 Runner 콜백 해제
         this.isDestroyed = true;
+        this.quickMatchCancellation?.Cancel();
 
         if (this.auth != null)
         {
@@ -201,7 +243,7 @@ public sealed class SharedSession : MonoBehaviour, INetworkRunnerCallbacks
         }
         finally
         {
-            EndOperation();
+            EndLobbyOpening();
         }
     }
 
@@ -253,7 +295,7 @@ public sealed class SharedSession : MonoBehaviour, INetworkRunnerCallbacks
         }
         finally
         {
-            EndOperation();
+            EndLobbyOpening();
         }
     }
 
@@ -317,6 +359,183 @@ public sealed class SharedSession : MonoBehaviour, INetworkRunnerCallbacks
         finally
         {
             EndOperation();
+        }
+    }
+
+
+    // 자동 매칭 참가 후 정원이 찰 때까지 MainMenu 유지
+    public async Task StartQuickMatchAsync()
+    {
+        // 첫 로비 연결 중에도 매칭 요청 한 건과 취소 입력 허용
+        if (!CanStartQuickMatch || IsQuickMatching)
+        {
+            return;
+        }
+
+        var cancellation = new CancellationTokenSource();
+        this.isBusy = true;
+        this.quickMatchCancellation = cancellation;
+        this.quickMatchStartedAt = Time.realtimeSinceStartupAsDouble;
+        QuickMatchError = "";
+        NotifyChanged();
+        NetworkRunner matching = null;
+        bool enteredGame = false;
+
+        try
+        {
+            int gameIndex = SceneUtility.GetBuildIndexByScenePath(this.gameScenePath);
+
+            if (gameIndex < 0)
+            {
+                throw new InvalidOperationException("자동 매칭에 필요한 씬 미등록");
+            }
+
+            // 메뉴 전환에서 시작한 연결과 정리가 끝난 뒤 매칭 실행
+            while (this.isOpeningLobby)
+            {
+                cancellation.Token.ThrowIfCancellationRequested();
+                await Awaitable.NextFrameAsync();
+            }
+
+            cancellation.Token.ThrowIfCancellationRequested();
+
+            if (!HasNickname)
+            {
+                throw new InvalidOperationException("닉네임 점유 연결 종료");
+            }
+
+            // 정상 로비 연결 재사용 또는 검색 필터를 적용할 새 연결 준비
+            this.acceptsLobbyUpdates = false;
+            FusionAppSettings settings = null;
+
+            if (this.runner == null || this.runner.IsShutdown || !this.runner.LobbyInfo.IsValid)
+            {
+                await StopRunnerAsync();
+                cancellation.Token.ThrowIfCancellationRequested();
+                matching = CreateRunner(out settings);
+            }
+            else
+            {
+                matching = this.runner;
+            }
+
+            var args = new StartGameArgs
+            {
+                GameMode = GameMode.Shared,
+                PlayerCount = MaxPlayers,
+                EnableClientSessionCreation = true,
+                SessionProperties = new Dictionary<string, SessionProperty> { { "kind", QuickMatchKind } },
+                Scene = new NetworkSceneInfo(),
+                SceneManager = matching.GetComponent<NetworkSceneManagerDefault>(),
+                CustomPhotonAppSettings = settings,
+                StartGameCancellationToken = cancellation.Token
+            };
+
+            StartGameResult result = await matching.StartGame(args);
+            cancellation.Token.ThrowIfCancellationRequested();
+
+            if (!result.Ok || matching == null || matching != this.runner || !IsQuickMatchRoom ||
+                matching.SessionInfo.MaxPlayers != MaxPlayers)
+            {
+                throw new InvalidOperationException($"Photon 자동 매칭 참가 실패: {result.ShutdownReason}");
+            }
+
+            // 참가가 확인된 첫 프레임부터 기존 방 인원과 이후 입퇴장 표시
+            this.hasJoinedQuickMatch = true;
+            NotifyChanged();
+
+            // GamePlay 씬 등록 완료 이후에만 로컬 플레이어 생성
+            double deadline = double.PositiveInfinity;
+
+            while (!this.isQuickGameSceneReady)
+            {
+                cancellation.Token.ThrowIfCancellationRequested();
+
+                if (matching == null || matching != this.runner || !matching.IsRunning || !HasNickname)
+                {
+                    throw new InvalidOperationException("자동 매칭 연결 종료");
+                }
+
+                // Photon 마스터만 정원을 확정하고 GamePlay 씬으로 직접 전환
+                if (double.IsPositiveInfinity(deadline) && !IsSceneLoading &&
+                    matching.IsSharedModeMasterClient && QuickMatchCount == MaxPlayers)
+                {
+                    matching.SessionInfo.IsOpen = false;
+                    matching.SessionInfo.IsVisible = false;
+                    deadline = Time.realtimeSinceStartupAsDouble + WaitRoomLoadTimeout;
+                    await matching.LoadScene(SceneRef.FromIndex(gameIndex), LoadSceneMode.Single);
+                }
+
+                if (IsSceneLoading && double.IsPositiveInfinity(deadline))
+                {
+                    deadline = Time.realtimeSinceStartupAsDouble + WaitRoomLoadTimeout;
+                }
+
+                if (Time.realtimeSinceStartupAsDouble >= deadline)
+                {
+                    throw new TimeoutException("자동 매칭 GamePlay 씬 동기화 시간 초과");
+                }
+
+                await Awaitable.NextFrameAsync();
+            }
+
+            if (matching == null || matching != this.runner || !matching.IsRunning || !HasNickname)
+            {
+                throw new InvalidOperationException("자동 매칭 입장 중 연결 종료");
+            }
+
+            // 메뉴 연결과 씬 로드가 모두 확정된 참가자 초기화
+            cancellation.Token.ThrowIfCancellationRequested();
+            InitializeGame(matching, true);
+            enteredGame = true;
+        }
+        catch (Exception exception)
+        {
+            // 사용자가 취소한 경우를 제외하고 다시 매칭할 수 있도록 안내
+            if (!cancellation.IsCancellationRequested && !this.isDestroyed)
+            {
+                Debug.LogException(exception, this);
+                QuickMatchError = "매칭에 실패했어요. 다시 시도해 주세요.";
+            }
+        }
+        finally
+        {
+            this.hasJoinedQuickMatch = false;
+            this.quickMatchCancellation = null;
+            cancellation.Dispose();
+            NotifyChanged();
+
+            // 방 요청 이후 취소 또는 실패 시 참가 슬롯 반환과 로비 복원
+            if (!enteredGame && !ReferenceEquals(matching, null) && !this.isDestroyed)
+            {
+                try
+                {
+                    await StopRunnerAsync();
+                    await RestoreLobbyAsync(null);
+                }
+                catch (Exception exception)
+                {
+                    await HandleConnectionErrorAsync(exception);
+                }
+            }
+
+            // 초기 접속 대기 중 취소한 경우 메뉴 전환 쪽에서 잠금 해제
+            if (!this.isOpeningLobby)
+            {
+                EndOperation();
+            }
+        }
+    }
+
+
+    // 게임 준비 전 매칭 참가 취소
+    public void CancelQuickMatch()
+    {
+        // 이미 게임 준비 또는 취소 중인 요청 보호
+        if (CanCancelQuickMatch)
+        {
+            this.quickMatchCancellation.Cancel();
+            NotifyChanged();
         }
     }
 
@@ -661,18 +880,51 @@ public sealed class SharedSession : MonoBehaviour, INetworkRunnerCallbacks
     }
 
 
-    // 등록을 마친 닉네임으로 MainMenu 씬 열기 및 로비 접속 시작
+    // 첫 메뉴 전환의 입력 잠금을 해제하거나 대기 중인 매칭으로 인계
+    private void EndLobbyOpening()
+    {
+        // 대기 중인 매칭이 세션 사용권을 받도록 초기 연결 완료 표시
+        this.isOpeningLobby = false;
+
+        if (!IsQuickMatching)
+        {
+            EndOperation();
+        }
+    }
+
+
+    // 등록을 마친 계정의 MainMenu 열기와 초기 데이터 요청 병행
     private async Task OpenLobbyAsync(SceneFade sceneFade)
     {
-        // 닉네임 등록 완료 시 페이드 전환으로 로비를 표시
-        await TransitionMenuAsync(sceneFade, this.menuScenePath, Screen.Start, Screen.Lobby,
+        // 첫 화면을 준비하는 동안 재화 및 Photon 로비 요청 시작
+        this.isOpeningLobby = true;
+        _ = RefreshMenuBalancesAsync();
+        Task transition = TransitionMenuAsync(sceneFade, this.menuScenePath, Screen.Start, Screen.Lobby,
             "방 목록을 불러오는 중...", LobbyLoading);
+        await Task.WhenAll(transition, JoinLobbyAsync());
+    }
 
-        // 전환 도중 닉네임 점유가 끊겼다면 기존 복귀 흐름 유지
-        if (!this.isDestroyed && HasNickname && CurrentScreen == Screen.Lobby)
+
+    // 현재 계정의 재화 수신 결과를 활성 메뉴에 전달
+    private async Task RefreshMenuBalancesAsync()
+    {
+        // 씬 전환과 별도로 지갑을 조회하고 기존 인증 수명 검증 재사용
+        try
         {
-            await JoinLobbyAsync();
+            await this.auth.RefreshBalancesAsync();
         }
+        catch (InvalidOperationException exception) when (exception.Message == "CANCELLED")
+        {
+            // 계정 변경 또는 종료로 취소된 결과 무시
+            return;
+        }
+        catch (Exception exception)
+        {
+            Debug.LogWarning("Firebase 재화 조회 실패 · " + exception.Message);
+        }
+
+        // 조회 성공 및 인증 상태 변경을 현재 화면에 전달
+        NotifyChanged();
     }
 
 
@@ -691,6 +943,7 @@ public sealed class SharedSession : MonoBehaviour, INetworkRunnerCallbacks
         // 페이드 완료 후 대상 씬을 로드하고 전환 중 변경된 세션 상태 검사
         try
         {
+            Status = status;
             await sceneFade.CoverAsync(loadingStatus);
 
             // 닉네임 점유 상실 복구가 이미 시작된 경우 중복 씬 로드 차단
@@ -700,7 +953,6 @@ public sealed class SharedSession : MonoBehaviour, INetworkRunnerCallbacks
             }
 
             CurrentScreen = destination;
-            Status = status;
             await SceneManager.LoadSceneAsync(sceneIndex);
         }
         catch
@@ -751,6 +1003,8 @@ public sealed class SharedSession : MonoBehaviour, INetworkRunnerCallbacks
 
         if (!SceneManager.GetSceneByPath(this.menuScenePath).isLoaded)
         {
+            // 복귀 메뉴가 열리기 전에 기존 잔액의 최신값 조회 시작
+            _ = RefreshMenuBalancesAsync();
             await SceneManager.LoadSceneAsync(this.menuScenePath);
         }
 
@@ -781,22 +1035,7 @@ public sealed class SharedSession : MonoBehaviour, INetworkRunnerCallbacks
         Status = "방 목록을 불러오는 중...";
         NotifyChanged();
 
-        // 기존 App ID를 가진 설정 복사본을 확보하고 필수 설정 검사
-        var settings = PhotonAppSettings.Global.AppSettings.GetCopy();
-
-        if (string.IsNullOrWhiteSpace(settings.AppIdFusion))
-        {
-            throw new InvalidOperationException("Photon Fusion App ID 미설정");
-        }
-
-        // KR 리전의 별도 영속 Runner를 생성하고 Scene 관리자와 콜백 연결
-        settings.FixedRegion = "kr";
-        var runnerObject = new GameObject("Shared NetworkRunner");
-        DontDestroyOnLoad(runnerObject);
-        this.runner = runnerObject.AddComponent<NetworkRunner>();
-        runnerObject.AddComponent<NetworkSceneManagerDefault>();
-        this.runner.AddCallbacks(this);
-        NetworkRunner joining = this.runner;
+        NetworkRunner joining = CreateRunner(out var settings);
 
         // Firebase 프로필 확인 후 Fusion 기본 인증으로 Shared 로비 접속
         StartGameResult result = await joining.JoinSessionLobby(SessionLobby.Shared, customAppSettings: settings);
@@ -816,9 +1055,30 @@ public sealed class SharedSession : MonoBehaviour, INetworkRunnerCallbacks
         }
 
         // 유효한 접속 완료 후에만 로비 화면과 수신 목록 갱신 통지
-        CurrentScreen = Screen.Lobby;
         Status = this.hasSessionList ? "KR 로비에 연결되었습니다." : "방 목록을 불러오는 중...";
         SessionListChanged?.Invoke();
+    }
+
+
+    // 동일한 앱과 리전 설정으로 영속 Runner 생성
+    private NetworkRunner CreateRunner(out FusionAppSettings settings)
+    {
+        // 기존 App ID를 가진 설정 복사본을 확보하고 필수 설정 검사
+        settings = PhotonAppSettings.Global.AppSettings.GetCopy();
+
+        if (string.IsNullOrWhiteSpace(settings.AppIdFusion))
+        {
+            throw new InvalidOperationException("Photon Fusion App ID 미설정");
+        }
+
+        // KR 리전의 별도 영속 Runner를 생성하고 Scene 관리자와 콜백 연결
+        settings.FixedRegion = "kr";
+        var runnerObject = new GameObject("Shared NetworkRunner");
+        DontDestroyOnLoad(runnerObject);
+        this.runner = runnerObject.AddComponent<NetworkRunner>();
+        runnerObject.AddComponent<NetworkSceneManagerDefault>();
+        this.runner.AddCallbacks(this);
+        return this.runner;
     }
 
 
@@ -1087,6 +1347,7 @@ public sealed class SharedSession : MonoBehaviour, INetworkRunnerCallbacks
         this.players.Clear();
         this.isRoomAccepted = false;
         this.isWaitRoomSceneReady = false;
+        this.isQuickGameSceneReady = false;
         CurrentMap = null;
         CurrentBushArea = null;
         WaitRoomFloor = null;
@@ -1193,10 +1454,18 @@ public sealed class SharedSession : MonoBehaviour, INetworkRunnerCallbacks
             return;
         }
 
-        PlayerRef player = runner.LocalPlayer;
         // 입장 식별자마다 다른 지점을 골라 동시에 들어와도 캐릭터가 겹치지 않도록 배치
-        float angle = (player.AsIndex % MaxPlayers) * (Mathf.PI * 2f / MaxPlayers);
+        float angle = (runner.LocalPlayer.AsIndex % MaxPlayers) * (Mathf.PI * 2f / MaxPlayers);
         var spawnPosition = new Vector3(Mathf.Cos(angle), Mathf.Sin(angle), 0f) * WaitRoomSpawnRadius;
+        SpawnLocalPlayerAt(runner, spawnPosition);
+    }
+
+
+    // 연결이 검증된 로컬 참가자의 네트워크 플레이어 생성
+    private void SpawnLocalPlayerAt(NetworkRunner runner, Vector3 spawnPosition)
+    {
+        // 소유자 초기화 후 Fusion 참가자 식별자에 플레이어 객체 연결
+        PlayerRef player = runner.LocalPlayer;
         PlayerRoomState state = runner.Spawn(this.playerPrefab, position: spawnPosition, onBeforeSpawned: (source, networkObject) =>
         {
             networkObject.GetComponent<PlayerRoomState>().Initialize(player);
@@ -1338,56 +1607,22 @@ public sealed class SharedSession : MonoBehaviour, INetworkRunnerCallbacks
 
         if (HasConfiguredGameScene && SceneManager.GetSceneByPath(this.gameScenePath).isLoaded)
         {
-            // 이전 전투 공간의 맵 참조를 비운 뒤 로드된 맵 확보
-            CurrentMap = null;
-
-            foreach (GameObject root in SceneManager.GetSceneByPath(this.gameScenePath).GetRootGameObjects())
+            // 자동 매칭은 참가 요청 검증과 씬 로드가 모두 완료된 시점에 스폰
+            if (IsQuickMatching)
             {
-                if (root.TryGetComponent(out GamePlayMap map))
+                this.isQuickGameSceneReady = true;
+            }
+            else
+            {
+                try
                 {
-                    CurrentMap = map;
-                    break;
+                    InitializeGame(runner, false);
+                }
+                catch (Exception exception)
+                {
+                    RecoverGameInitialization(runner, exception.Message);
                 }
             }
-
-            if (CurrentMap == null || !CurrentMap.enabled)
-            {
-                RecoverGameInitialization(runner, "GamePlay 씬의 유효한 GamePlayMap 누락");
-                return;
-            }
-
-            // 게임 맵 이동 정보와 별도로 현재 씬의 은신 영역 연결
-            BindBushArea(SceneManager.GetSceneByPath(this.gameScenePath));
-
-            // 재입장으로 생긴 PlayerRef 빈 번호를 제외한 실제 참가자 순서로 시작점 배정
-            int startIndex = 0;
-
-            foreach (PlayerRef player in runner.ActivePlayers)
-            {
-                if (player.RawEncoded < runner.LocalPlayer.RawEncoded)
-                {
-                    startIndex++;
-                }
-            }
-
-            // 이동과 성장 초기화가 가능한 로컬 권한을 모두 확보한 뒤 경기 진입
-            if (!runner.TryGetPlayerObject(runner.LocalPlayer, out NetworkObject local) ||
-                local == null || !local.IsValid || !local.HasStateAuthority ||
-                !local.TryGetComponent(out WaitRoomPlayerMovement movement) ||
-                !local.TryGetComponent(out PlayerRoomState state))
-            {
-                RecoverGameInitialization(runner, "GamePlay 로컬 플레이어 초기화 실패");
-                return;
-            }
-
-            movement.TeleportForRespawn(CurrentMap.GetStartPosition(startIndex));
-            state.ResetProgress(true);
-
-            SetSceneVisible(this.waitRoomScenePath, false);
-            SetSceneVisible(this.gameScenePath, true);
-            SceneManager.SetActiveScene(SceneManager.GetSceneByPath(this.gameScenePath));
-            CurrentScreen = Screen.Game;
-            CompleteGameFade();
         }
         else if (SceneManager.GetSceneByPath(this.waitRoomScenePath).isLoaded)
         {
@@ -1423,6 +1658,69 @@ public sealed class SharedSession : MonoBehaviour, INetworkRunnerCallbacks
         }
 
         // 최종 화면과 버튼 상태를 UI에 전달
+        NotifyChanged();
+    }
+
+
+    // GamePlay 맵 연결과 진입 경로별 로컬 플레이어 초기화
+    private void InitializeGame(NetworkRunner runner, bool spawnInGame)
+    {
+        // 이전 전투 공간의 맵 참조를 비운 뒤 로드된 맵 확보
+        CurrentMap = null;
+
+        foreach (GameObject root in SceneManager.GetSceneByPath(this.gameScenePath).GetRootGameObjects())
+        {
+            if (root.TryGetComponent(out GamePlayMap map))
+            {
+                CurrentMap = map;
+                break;
+            }
+        }
+
+        if (CurrentMap == null || !CurrentMap.enabled)
+        {
+            throw new InvalidOperationException("GamePlay 씬의 유효한 GamePlayMap 누락");
+        }
+
+        // 게임 맵 이동 정보와 별도로 현재 씬의 은신 영역 연결
+        BindBushArea(SceneManager.GetSceneByPath(this.gameScenePath));
+
+        // 재입장으로 생긴 PlayerRef 빈 번호를 제외한 실제 참가자 순서로 시작점 배정
+        int startIndex = 0;
+
+        foreach (PlayerRef player in runner.ActivePlayers)
+        {
+            if (player.RawEncoded < runner.LocalPlayer.RawEncoded)
+            {
+                startIndex++;
+            }
+        }
+
+        // 자동 매칭 참가자는 게임 맵 시작점에서 로컬 플레이어 생성
+        Vector2 startPosition = CurrentMap.GetStartPosition(startIndex);
+
+        if (spawnInGame)
+        {
+            SpawnLocalPlayerAt(runner, startPosition);
+        }
+
+        // 이동과 성장 초기화가 가능한 로컬 권한을 모두 확보한 뒤 경기 진입
+        if (!runner.TryGetPlayerObject(runner.LocalPlayer, out NetworkObject local) ||
+            local == null || !local.IsValid || !local.HasStateAuthority ||
+            !local.TryGetComponent(out WaitRoomPlayerMovement movement) ||
+            !local.TryGetComponent(out PlayerRoomState state))
+        {
+            throw new InvalidOperationException("GamePlay 로컬 플레이어 초기화 실패");
+        }
+
+        movement.TeleportForRespawn(startPosition);
+        state.ResetProgress(true);
+
+        SetSceneVisible(this.waitRoomScenePath, false);
+        SetSceneVisible(this.gameScenePath, true);
+        SceneManager.SetActiveScene(SceneManager.GetSceneByPath(this.gameScenePath));
+        CurrentScreen = Screen.Game;
+        CompleteGameFade();
         NotifyChanged();
     }
 
@@ -1469,7 +1767,7 @@ public sealed class SharedSession : MonoBehaviour, INetworkRunnerCallbacks
     public void ReturnToRoom()
     {
         // 종료된 경기의 로컬 참가자에게만 복귀 허용
-        if (CurrentScreen != Screen.Game || this.roomState == null || !this.roomState.HasEnded || IsSceneLoading ||
+        if (IsQuickMatchRoom || CurrentScreen != Screen.Game || this.roomState == null || !this.roomState.HasEnded || IsSceneLoading ||
             !this.players.TryGetValue(this.runner.LocalPlayer, out PlayerRoomState player))
         {
             return;

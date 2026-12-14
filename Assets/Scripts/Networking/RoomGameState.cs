@@ -8,6 +8,9 @@ using UnityEngine.SceneManagement;
 /// </summary>
 public sealed class RoomGameState : NetworkBehaviour, IStateAuthorityChanged
 {
+    // GamePlay에 배치된 자동 매칭 전용 상태 객체 여부
+    [SerializeField] private bool startsInGame;
+
     // 방 전체 게임 시작 상태 동기화
     [Networked, OnChangedRender(nameof(OnRoomChanged))]
     public NetworkBool IsStarting { get; private set; }
@@ -36,7 +39,7 @@ public sealed class RoomGameState : NetworkBehaviour, IStateAuthorityChanged
         Runner.GetMasterClient() != PlayerRef.None && Runner.GetMasterClient() == GetNextMaster();
 
     // 게임 씬 등록 여부와 방장 권한 및 플레이어 준비 조건 조회
-    public bool CanStart => this.session != null &&
+    public bool CanStart => !this.startsInGame && this.session != null &&
         this.session.HasConfiguredGameScene &&
         Object != null &&
         Object.IsValid &&
@@ -56,7 +59,7 @@ public sealed class RoomGameState : NetworkBehaviour, IStateAuthorityChanged
         // 현재 로컬 세션을 확보한 뒤 Scene의 방 전체 상태 객체로 등록
         this.session = SharedSession.Instance;
 
-        if (this.session != null)
+        if (this.session != null && this.startsInGame == this.session.IsQuickMatchRoom)
         {
             this.session.RegisterRoom(this);
         }
@@ -75,14 +78,16 @@ public sealed class RoomGameState : NetworkBehaviour, IStateAuthorityChanged
     // 콜백과 권한 이전의 도착 순서에 관계없이 현재 방장이 최종 승계를 완료
     public override void FixedUpdateNetwork()
     {
-        if (!Object.HasStateAuthority || !Runner.IsSharedModeMasterClient)
+        if (this.session == null || this.session.RoomState != this ||
+            !Object.HasStateAuthority || !Runner.IsSharedModeMasterClient)
         {
             return;
         }
 
-        // 전원 초기화 확인 후 공통 종료 틱 확정
-        if (IsStarting && !HasEnded && !MatchTimer.IsRunning && AllPlayersInGame(true))
+        // 직접 진입과 수동 시작 모두 전원 플레이어 초기화 이후 경기 시작 틱 확정
+        if ((this.startsInGame || IsStarting) && !HasEnded && !MatchTimer.IsRunning && AllPlayersInGame(true))
         {
+            IsStarting = true;
             MatchTimer = TickTimer.CreateFromSeconds(Runner, MatchDuration);
         }
 
@@ -91,7 +96,7 @@ public sealed class RoomGameState : NetworkBehaviour, IStateAuthorityChanged
             CaptureResults();
         }
 
-        if (IsStarting && HasEnded && !this.isUnloading && AllPlayersInGame(false))
+        if (!this.startsInGame && IsStarting && HasEnded && !this.isUnloading && AllPlayersInGame(false))
         {
             FinishReturn();
         }
@@ -114,6 +119,12 @@ public sealed class RoomGameState : NetworkBehaviour, IStateAuthorityChanged
     // Fusion의 방장 지정과 객체 권한 변경이 서로 다른 시점에 도착해도 UI 갱신
     public override void Render()
     {
+        // 수동 방에 함께 로드된 GamePlay 상태는 화면 갱신에서 제외
+        if (this.session == null || this.session.RoomState != this)
+        {
+            return;
+        }
+
         PlayerRef master = Runner.GetMasterClient();
         bool settled = IsMasterSettled;
         if (this.renderedMaster != master || this.renderedMasterSettled != settled)
@@ -199,6 +210,8 @@ public sealed class RoomGameState : NetworkBehaviour, IStateAuthorityChanged
     private bool AllPlayersInGame(bool expected)
     {
         // 아직 복제되지 않은 플레이어의 완료 오판 방지
+        bool hasPlayer = false;
+
         foreach (PlayerRef id in Runner.ActivePlayers)
         {
             if (!this.session.Players.TryGetValue(id, out PlayerRoomState player) ||
@@ -206,9 +219,11 @@ public sealed class RoomGameState : NetworkBehaviour, IStateAuthorityChanged
             {
                 return false;
             }
+
+            hasPlayer = true;
         }
 
-        return true;
+        return hasPlayer;
     }
 
 
@@ -271,7 +286,7 @@ public sealed class RoomGameState : NetworkBehaviour, IStateAuthorityChanged
     private void OnRoomChanged()
     {
         // 복제 상태와 권한 변경을 세션에 전달하여 화면 전환과 입력 잠금 갱신
-        if (this.session != null)
+        if (this.session != null && this.session.RoomState == this)
         {
             this.session.NotifyRoomChanged();
         }
