@@ -9,7 +9,7 @@ using UnityEngine.SceneManagement;
 using UnityEngine.UI;
 
 /// <summary>
-/// 실제 대기실과 게임 씬에서 모바일 멀티터치 및 공격 조이스틱 통합 검증
+/// 실제 게임 씬에서 모바일 멀티터치 및 공격 조이스틱 통합 검증
 /// </summary>
 public static partial class SilverAugmentPlayModeVerification
 {
@@ -53,7 +53,7 @@ public static partial class SilverAugmentPlayModeVerification
     }
 
 
-    // 실제 입력 이벤트로 이동과 조준 및 발사와 경기 전환 검증
+    // 실제 입력 이벤트로 이동과 조준 및 발사 검증
     private static async Task VerifyMobileControls()
     {
         // 배치 실행의 비활성 창에서도 동적 입력 이벤트 처리 허용
@@ -65,17 +65,28 @@ public static partial class SilverAugmentPlayModeVerification
 
         try
         {
-            // 빌드에 등록된 대기실의 실제 UI와 카메라 및 방 상태 사용
-            await runner.LoadScene(SceneRef.FromIndex(SceneUtility.GetBuildIndexByScenePath("Assets/Scenes/WaitRoom.unity")), LoadSceneMode.Additive);
-            SceneManager.SetActiveScene(SceneManager.GetSceneByPath("Assets/Scenes/WaitRoom.unity"));
-            PlayerRoomState source = SpawnPlayer();
-            runner.SetPlayerObject(runner.LocalPlayer, source.Object);
+            // 빌드에 등록된 GamePlay의 실제 UI와 카메라 및 경기 상태 사용
+            await runner.LoadScene(SceneRef.FromIndex(SceneUtility.GetBuildIndexByScenePath("Assets/Scenes/GamePlay.unity")), LoadSceneMode.Additive);
+            session.OnSceneLoadDone(runner);
+            await WaitUntil(() => session.RoomState != null, 5f);
+
+            // 봇 참가 없이 로컬 참가자 한 명으로 진행 중인 경기 구성
+            SetField(session, "quickMatchRoster", new[] { runner.LocalPlayer.RawEncoded });
+            SetProperty(session.RoomState, "IsStarting", (NetworkBool)true);
+            SetProperty(session.RoomState, "MatchTimer", TickTimer.CreateFromSeconds(runner, 60f));
+            Invoke(session, "InitializeGame", runner);
+            Check(session.CurrentScreen == SharedSession.Screen.Game && session.CurrentMap != null &&
+                runner.TryGetPlayerObject(runner.LocalPlayer, out _), "빠른 매칭 경로의 GamePlay 초기화와 로컬 플레이어 생성");
+            PlayerRoomState source = runner.GetPlayerObject(runner.LocalPlayer).GetComponent<PlayerRoomState>();
+            Players.Add(source);
+            Check(source.TrySelectAugment(1, 4), "경기 시작 직업 선택으로 전투 입력 해제");
+            SetField(source, "lastAugmentSelectionFrame", -1);
             var shooting = source.GetComponent<WaitRoomPlayerShooting>();
             var movement = source.GetComponent<WaitRoomPlayerMovement>();
             var controls = source.GetComponent<WaitRoomTouchControls>();
             Check(controls != null, "QA 모드의 로컬 플레이어에 모바일 조작 자동 연결");
             await Wait(0.3f);
-            Check(((GameObject)GetField(controls, "overlay")).activeSelf, "대기실에서 모바일 조작 UI 표시");
+            Check(((GameObject)GetField(controls, "overlay")).activeSelf, "경기에서 모바일 조작 UI 표시");
             RectTransform moveArea = (RectTransform)GetField(controls, "stickArea");
             RectTransform attackArea = (RectTransform)GetField(controls, "attackArea");
             var handle = ((Image)GetField(controls, "attackVisual")).rectTransform;
@@ -122,31 +133,10 @@ public static partial class SilverAugmentPlayModeVerification
             Check(shooting.AmmoCount == ammo && handle.anchoredPosition == Vector2.zero,
                 "취소된 터치에서 발사 차단과 손잡이 복구");
 
-            // 실제 GamePlay 로드 후 기존 플레이어와 입력 UI의 수명 유지
-            RoomGameState room = session.RoomState;
-            Check(room != null, "대기실의 네트워크 방 상태 연결");
-            SetProperty(room, "IsStarting", (NetworkBool)true);
-            SetProperty(room, "MatchTimer", TickTimer.CreateFromSeconds(runner, 60f));
-            await runner.LoadScene(SceneRef.FromIndex(SceneUtility.GetBuildIndexByScenePath("Assets/Scenes/GamePlay.unity")), LoadSceneMode.Additive);
-            session.OnSceneLoadDone(runner);
-            await Wait(0.3f);
-            Check(session.CurrentScreen == SharedSession.Screen.Game && session.CurrentMap != null &&
-                source.GetComponent<WaitRoomTouchControls>() == controls, "대기실에서 경기 진입 시 모바일 조작 유지");
-            Check(source.TrySelectAugment(1, 4), "경기 시작 직업 선택으로 전투 입력 해제");
-            SetField(source, "lastAugmentSelectionFrame", -1);
-            await Wait(0.3f);
-            Check(shooting.CanAim && ((GameObject)GetField(controls, "overlay")).activeSelf,
-                "실제 GamePlay 경기에서 모바일 이동과 공격 사용 가능");
+            // 화면 잠금 도중 입력 초기화와 이후 마우스 기반 QA 입력 확인
+            await Wait(0.6f);
             attackCenter = MobilePoint(attackArea, Vector2.zero);
             Vector2 right = MobilePoint(attackArea, Vector2.right * 80f);
-            ammo = shooting.AmmoCount;
-            await SendMobileTouch(touchscreen, 2, UnityEngine.InputSystem.TouchPhase.Began, attackCenter);
-            await SendMobileTouch(touchscreen, 2, UnityEngine.InputSystem.TouchPhase.Moved, right);
-            await SendMobileTouch(touchscreen, 2, UnityEngine.InputSystem.TouchPhase.Ended, right);
-            Check(shooting.AmmoCount == ammo - 1, "경기 진입 뒤 드래그 해제로 실제 공격 발사");
-
-            // 선택창 잠금 도중 입력 초기화와 이후 마우스 기반 QA 입력 확인
-            await Wait(0.6f);
             await SendMobileTouch(touchscreen, 2, UnityEngine.InputSystem.TouchPhase.Began, attackCenter);
             await SendMobileTouch(touchscreen, 2, UnityEngine.InputSystem.TouchPhase.Moved, right);
             SetField(session, "isBusy", true);

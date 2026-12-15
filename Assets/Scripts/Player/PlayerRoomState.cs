@@ -2,7 +2,7 @@ using Fusion;
 using UnityEngine;
 
 /// <summary>
-/// 개별 플레이어 식별 정보와 준비 상태 및 경험치 기반 성장과 증강 선택 관리
+/// 개별 플레이어 식별 정보와 경험치 기반 성장과 증강 선택 관리
 /// </summary>
 public sealed class PlayerRoomState : NetworkBehaviour
 {
@@ -18,10 +18,6 @@ public sealed class PlayerRoomState : NetworkBehaviour
     internal bool IsBot => BotSlotNumber > 0;
     internal int BotSlot => BotSlotNumber - 1;
     internal bool IsLocalHuman => !IsBot && Player == Runner.LocalPlayer;
-
-    // 플레이어 준비 상태 동기화
-    [Networked, OnChangedRender(nameof(OnReadyChanged))]
-    public NetworkBool IsReady { get; private set; }
 
     // 경기 진입 및 결과 확인 상태 동기화
     [Networked]
@@ -214,11 +210,9 @@ public sealed class PlayerRoomState : NetworkBehaviour
     // 로컬 스폰 이전의 초기 네트워크 데이터 설정
     public void Initialize(PlayerRef player)
     {
-        // 로컬 입장 콜백에서 받은 식별자로 닉네임과 방장 자동 준비 데이터 구성
+        // 생성 시 전달받은 식별자와 로컬 닉네임 기록
         Player = player;
         Nickname = SharedSession.Instance.Nickname;
-        IsReady = Runner.IsSharedModeMasterClient && SharedSession.Instance.RoomState != null &&
-            SharedSession.Instance.RoomState.IsMasterSettled;
     }
 
 
@@ -262,7 +256,6 @@ public sealed class PlayerRoomState : NetworkBehaviour
         DuelTarget = default;
         DuelTimer = TickTimer.None;
         IsSurrounded = false;
-        IsReady = false;
         IsInGame = isInGame;
         // 새 경기 경계에서만 이전 증강의 발동 제한 만료
         AugmentReadyTimes.Clear();
@@ -845,7 +838,6 @@ public sealed class PlayerRoomState : NetworkBehaviour
 
         if (!IsBot)
         {
-            EnsureHostReady();
             OnIdentityChanged();
         }
     }
@@ -882,55 +874,5 @@ public sealed class PlayerRoomState : NetworkBehaviour
 
         // 이전 세션으로 후속 변경이 전달되지 않도록 참조 해제
         this.session = null;
-    }
-
-
-    // 최초 등록과 방장 변경 시 자신의 준비 상태를 네트워크에 반영
-    public void EnsureHostReady()
-    {
-        if (Object == null || !Object.IsValid || !Object.HasStateAuthority ||
-            Runner == null || !Runner.IsRunning || Player != Runner.LocalPlayer ||
-            this.session == null || this.session.RoomState == null || !this.session.RoomState.IsMasterSettled ||
-            !Runner.IsSharedModeMasterClient || IsReady)
-        {
-            return;
-        }
-
-        IsReady = true;
-        OnReadyChanged();
-    }
-
-
-    // 방장을 제외한 자신의 유효한 State Authority 데이터만 변경
-    public void ToggleReady()
-    {
-        // 방 대기실 상태와 작업 잠금 및 자신의 State Authority를 모두 검사
-        if (this.session == null ||
-            this.session.CurrentScreen != SharedSession.Screen.Room ||
-            this.session.IsBusy ||
-            this.session.IsSceneLoading ||
-            Object == null ||
-            !Object.IsValid ||
-            !Object.HasStateAuthority ||
-            Player != Runner.LocalPlayer ||
-            Runner.IsSharedModeMasterClient)
-        {
-            return;
-        }
-
-        // 권한이 있는 준비 값만 반전하고 로컬 화면에 즉시 변경 통지
-        IsReady = !IsReady;
-        OnReadyChanged();
-    }
-
-
-    // 준비 상태 변화에 따른 전체 클라이언트 UI 갱신 요청
-    private void OnReadyChanged()
-    {
-        // 복제된 준비 상태 변경을 연결된 세션의 UI 갱신 이벤트로 전달
-        if (this.session != null)
-        {
-            this.session.NotifyChanged();
-        }
     }
 }

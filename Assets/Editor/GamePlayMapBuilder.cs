@@ -93,33 +93,21 @@ public static class GamePlayMapBuilder
         "156,1020 460,1058 569,992 658,1041 690,1048 792,1060 884,960 1014,1046";
 
 
-    // 기존 대기실 에셋을 재사용해 게임 씬 생성
+    // 기존 경험치 상자와 그리드 에셋을 재사용해 게임 씬 생성
     [MenuItem("Tools/Shape Ruckus/Build Approved GamePlay Map")]
     public static void Build()
     {
-        // 대기실 원본은 읽기만 하고 경험치 상자와 그리드 및 폰트 확보
-        EditorSceneManager.OpenScene("Assets/Scenes/WaitRoom.unity", OpenSceneMode.Single);
-        GameObject sourceBox = GameObject.Find("Experience Box Left");
-        Sprite grid = GameObject.Find("FloorGrid").GetComponent<SpriteRenderer>().sprite;
-        Sprite square = sourceBox.GetComponent<WaitRoomPlayerHud>() != null
-            ? AssetDatabase.LoadAssetAtPath<Sprite>("Assets/Prefabs/WaitRoomSquare.png") : null;
+        // 저장된 경험치 상자 프리팹과 그리드 및 폰트 확보
+        GameObject boxPrefab = AssetDatabase.LoadAssetAtPath<GameObject>(BoxPrefabPath);
+        Sprite grid = AssetDatabase.LoadAssetAtPath<Sprite>("Assets/Scenes/WaitRoomGrid.png");
+        Sprite square = AssetDatabase.LoadAssetAtPath<Sprite>("Assets/Prefabs/WaitRoomSquare.png");
         TMP_FontAsset font = AssetDatabase.LoadAssetAtPath<TMP_FontAsset>(
             AssetDatabase.GUIDToAssetPath("8cdfa53debc964344af7f40348e66f4b"));
 
-        if (sourceBox == null || grid == null || square == null || font == null)
+        if (boxPrefab == null || grid == null || square == null || font == null)
         {
-            throw new InvalidOperationException("대기실 경험치 상자와 그리드 또는 폰트 누락");
+            throw new InvalidOperationException("경험치 상자 프리팹과 그리드 또는 폰트 누락");
         }
-
-        // 원본 상자 구성과 경험치 드랍 참조를 그대로 복사하고 게임 전용 재생성 시간 설정
-        GameObject template = UnityEngine.Object.Instantiate(sourceBox);
-        template.name = "GamePlayExperienceBox";
-        template.transform.position = Vector3.zero;
-        var boxSettings = new SerializedObject(template.GetComponent<ExperienceBox>());
-        boxSettings.FindProperty("respawnDelay").floatValue = 30f;
-        boxSettings.ApplyModifiedPropertiesWithoutUndo();
-        GameObject boxPrefab = PrefabUtility.SaveAsPrefabAsset(template, BoxPrefabPath);
-        UnityEngine.Object.DestroyImmediate(template);
 
         // 사용자 GamePlay 씬의 기존 카메라를 유지하고 새 맵 루트 구성
         Scene scene = EditorSceneManager.OpenScene(ScenePath, OpenSceneMode.Single);
@@ -144,7 +132,7 @@ public static class GamePlayMapBuilder
         reserved.AddRange(startPoints);
         reserved.AddRange(respawnPoints);
 
-        // WaitRoom의 그리드 스프라이트를 타일링해 가로 세로 64칸 바닥 표시
+        // 그리드 스프라이트를 타일링해 가로 세로 64칸 바닥 표시
         SpriteRenderer floor = CreateSquare("FloorGrid_64x64", root.transform, Vector2.zero, Vector2.one, Color.white, square, -20);
         floor.sprite = grid;
         floor.drawMode = SpriteDrawMode.Tiled;

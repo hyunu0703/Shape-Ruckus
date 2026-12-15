@@ -95,6 +95,10 @@ public sealed class StartMenuUI : MonoBehaviour
         this.online.gameObject.SetActive(false);
         this.quitPanel.SetActive(false);
 
+        // 종료 확인 버튼의 마우스와 터치 클릭 판정 활성화
+        this.confirmQuit.image.raycastTarget = true;
+        this.cancelQuit.image.raycastTarget = true;
+
         // 각 화면의 입력 순서와 요청 상태를 표시할 버튼 문구 확보
         this.loginControls = new Selectable[] { this.loginId, this.loginPassword, this.play, this.openSignup, this.quit };
         this.signupControls = new Selectable[] { this.signupId, this.signupPassword, this.createAccount, this.back, this.quit };

@@ -1056,15 +1056,18 @@ public sealed class WaitRoomPlayerShooting : NetworkBehaviour, IStateAuthorityCh
         // 바위보다 가까운 캐릭터와 경험치 상자만 비교
         bool hitCharacter = TryFindHit(bullet, maxDistance, out WaitRoomPlayerHealth target, out float hitDistance);
 
-        if (TryFindBoxHit(bullet, hitDistance, out ExperienceBox box))
+        if (TryFindBoxHit(bullet, hitDistance, out ExperienceBox box, out float boxDistance))
         {
-            // 사람 발사자 화면에서 상자 피해 숫자와 파괴를 확정 전에 먼저 표시
+            // 캐릭터와 같은 기준으로 상자 중심에서 명중 지점까지의 거리 계산
+            Vector2 boxHitOffset = bullet.Position + bullet.Direction * boxDistance - (Vector2)box.transform.position;
+
+            // 사람 발사자 화면에서 상자 피해 숫자와 명중 연출 및 파괴를 확정 전에 먼저 표시
             if (this.botBrain == null)
             {
-                box.PreviewDamage(bullet.Id, bullet.Damage);
+                box.PreviewDamage(bullet.Id, bullet.Damage, boxHitOffset, bullet.Direction);
             }
 
-            RPC_Hit(bullet.Id, bullet.AttackId, box.Id, 0, bullet.Damage, Vector2.zero, bullet.Direction, bullet.UsesTriangle,
+            RPC_Hit(bullet.Id, bullet.AttackId, box.Id, 0, bullet.Damage, boxHitOffset, bullet.Direction, bullet.UsesTriangle,
                 Vector2.zero);
             return true;
         }
@@ -1123,11 +1126,11 @@ public sealed class WaitRoomPlayerShooting : NetworkBehaviour, IStateAuthorityCh
 
 
     // 공격 범위와 겹치는 가장 가까운 경험치 박스 검색
-    private bool TryFindBoxHit(Bullet bullet, float step, out ExperienceBox target)
+    private bool TryFindBoxHit(Bullet bullet, float step, out ExperienceBox target, out float closestDistance)
     {
         // 캐릭터와 같은 접촉 거리 기준으로 박스 비교
         target = null;
-        float closestDistance = step;
+        closestDistance = step;
 
         foreach (ExperienceBox candidate in this.experienceBoxes)
         {
@@ -1281,7 +1284,7 @@ public sealed class WaitRoomPlayerShooting : NetworkBehaviour, IStateAuthorityCh
 
         if (hitTarget is ExperienceBox box && box != null)
         {
-            box.ApplyDamage(damage, attacker, id);
+            box.ApplyDamage(damage, attacker, id, hitOffset, direction);
         }
         else if (hitTarget is WaitRoomPlayerHealth target && target != null && target != this.health)
         {

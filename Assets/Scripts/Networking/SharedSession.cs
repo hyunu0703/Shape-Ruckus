@@ -9,22 +9,14 @@ using UnityEngine;
 using UnityEngine.SceneManagement;
 
 /// <summary>
-/// Shared 로비와 방 연결 수명 및 네트워크 콜백 관리
+/// Shared 로비와 빠른 매칭 연결 수명 및 네트워크 콜백 관리
 /// </summary>
 public sealed class SharedSession : MonoBehaviour, INetworkRunnerCallbacks
 {
-    // 방 정원과 목록 필터 및 새로고침 제한
+    // 매칭 정원과 화면 전환 안내
     public const int MaxPlayers = 10;
-    public const string RoomKind = "shape-10-v21";
-    public const float RefreshInterval = 5f;
-    internal const string JoiningRoomStatus = "방에 접속하는 중…";
-    private const ulong RoomNumberRange = 1_000_000_000_000UL;
-    private const float WaitRoomLoadTimeout = 30f;
-    private const float WaitRoomSpawnRadius = 2.5f;
     private const string LobbyLoading = "로비를 여는 중…";
     private const string LobbyReturning = "로비로 돌아오는 중…";
-    private const string StartReturning = "시작 화면으로 돌아오는 중…";
-    private const string GameLoading = "게임을 준비하는 중…";
 
     // 자동 매칭 요청과 MainMenu 표시 상태
     private const string QuickMatchKind = "shape-quick-10-v3";
@@ -32,6 +24,7 @@ public sealed class SharedSession : MonoBehaviour, INetworkRunnerCallbacks
     private const string QuickMatchRosterKey = "quickRoster";
     private const int UnsetQuickMatchStart = int.MinValue;
     private const float QuickMatchWaitSeconds = 10f;
+    private const float QuickMatchPrepareTimeout = 30f;
     private int[] quickMatchRoster;
     private int? pendingQuickMatchStartTick;
     private bool hasPublishedQuickMatchRoster;
@@ -82,13 +75,12 @@ public sealed class SharedSession : MonoBehaviour, INetworkRunnerCallbacks
         properties.TryGetValue("kind", out SessionProperty kind) &&
         kind.IsString && (string)kind == QuickMatchKind;
 
-    // 화면 전환 단계
+    // 화면 전환 단계와 전투 검증 도구 전용 Room 상태
     public enum Screen
     {
         Start,
         Lobby,
         Room,
-        Loading,
         Game
     }
 
@@ -96,67 +88,53 @@ public sealed class SharedSession : MonoBehaviour, INetworkRunnerCallbacks
     [SerializeField] private PlayerRoomState playerPrefab;
     [SerializeField] private string startScenePath = "Assets/Scenes/Start.unity";
     [SerializeField] private string menuScenePath = "Assets/Scenes/MainMenu.unity";
-    [SerializeField] private string waitRoomScenePath = "Assets/Scenes/WaitRoom.unity";
     [SerializeField] private string gameScenePath = "Assets/Scenes/GamePlay.unity";
 
-    // 플레이어 식별 검색과 로비 목록 분류
+    // 플레이어 식별 검색
     private readonly Dictionary<PlayerRef, PlayerRoomState> players = new Dictionary<PlayerRef, PlayerRoomState>(MaxPlayers);
-    private readonly List<SessionInfo> sessions = new List<SessionInfo>();
-    private readonly HashSet<string> occupiedRoomNames = new HashSet<string>(StringComparer.Ordinal);
-    private readonly List<SessionInfo>[] groups = new List<SessionInfo>[MaxPlayers + 1];
 
-    // 현재 네트워크 연결과 방 전체 상태 참조
+    // 현재 네트워크 연결과 경기 전체 상태 참조
     private NetworkRunner runner;
     private RoomGameState roomState;
-    private SceneFade gameSceneFade;
 
     // 현재 Firebase 계정과 서버 확정 닉네임
     private StartAuthSession auth;
     public StartAuthSession Auth => this.auth;
-    private bool isRoomAccepted;
-    private bool isWaitRoomSceneReady;
     public string Nickname { get; private set; } = "";
     public string NicknameError { get; private set; } = "";
     public bool HasNickname => this.auth != null && this.auth.HasNickname;
 
-    // 비동기 작업과 연결 수명 및 목록 수신 상태
+    // 비동기 작업과 연결 수명 상태
     private bool isBusy;
     private bool isOpeningLobby;
     private bool isRecoveringExpiredAuth;
-    private bool acceptsLobbyUpdates;
-    private bool hasSessionList;
     private bool isDestroyed;
-    private float lastRefresh = float.NegativeInfinity;
 
     // 외부 연결 참조와 화면 상태 조회
     public static SharedSession Instance { get; private set; }
     public NetworkRunner Runner => this.runner;
     public Screen CurrentScreen { get; private set; }
     public string Status { get; private set; } = "이메일과 비밀번호를 입력해 주세요.";
-    public string RoomError { get; private set; } = "";
 
-    // 작업 가능 여부와 새로고침 제한 시간 조회
+    // 작업 가능 여부와 현재 전투 공간 조회
     public bool IsBusy => this.isBusy || this.isRecoveringExpiredAuth;
     public bool IsSceneLoading { get; private set; }
     internal bool IsCombatActive => !IsSceneLoading && (CurrentScreen == Screen.Room ||
         (CurrentScreen == Screen.Game && this.roomState != null && this.roomState.IsMatchRunning));
     internal GamePlayMap CurrentMap { get; private set; }
-    internal SpriteRenderer WaitRoomFloor { get; private set; }
     internal PlayerBushArea CurrentBushArea { get; private set; }
-    internal bool HasConfiguredGameScene => !string.IsNullOrEmpty(this.gameScenePath) &&
-        SceneUtility.GetBuildIndexByScenePath(this.gameScenePath) >= 0;
-    public bool HasSessionList => this.hasSessionList;
-    public float RefreshRemaining => Mathf.Max(0f, RefreshInterval - (Time.realtimeSinceStartup - this.lastRefresh));
 
-    // 로비 목록과 방 대기실 데이터 조회
-    public IReadOnlyList<SessionInfo> Sessions => this.sessions;
+    // 참가자와 경기 상태 조회
     public IReadOnlyDictionary<PlayerRef, PlayerRoomState> Players => this.players;
     public RoomGameState RoomState => this.roomState;
-    public string RoomTitle => this.runner != null ? GetTitle(this.runner.SessionInfo) : "";
 
-    // 상태와 방 목록 변경 통지
+    // 상태 변경 통지
     public event Action Changed;
-    public event Action SessionListChanged;
+
+#if UNITY_WEBGL && !UNITY_EDITOR
+    // 브라우저 탭 닫기와 종료 안내 연결
+    [System.Runtime.InteropServices.DllImport("__Internal")] private static extern void SRQuitGame();
+#endif
 
 
     // 영속 관리 객체 초기화 및 중복 Scene 인스턴스 정리
@@ -169,7 +147,7 @@ public sealed class SharedSession : MonoBehaviour, INetworkRunnerCallbacks
             return;
         }
 
-        // 연결 관리 객체를 Scene 전환에 유지하고 인원별 분류 버퍼 초기화
+        // 연결 관리 객체의 전역 참조 등록
         Instance = this;
 
         // MainMenu를 직접 실행할 때도 로비를 첫 화면으로 표시
@@ -184,11 +162,6 @@ public sealed class SharedSession : MonoBehaviour, INetworkRunnerCallbacks
         authObject.transform.SetParent(transform, false);
         this.auth = authObject.AddComponent<StartAuthSession>();
         DontDestroyOnLoad(gameObject);
-
-        for (int i = 0; i <= MaxPlayers; i++)
-        {
-            this.groups[i] = new List<SessionInfo>();
-        }
 
         // 필수 플레이어 Prefab 누락 시 불완전한 연결 시작 차단
         if (this.playerPrefab == null)
@@ -228,7 +201,6 @@ public sealed class SharedSession : MonoBehaviour, INetworkRunnerCallbacks
 
         // 파괴된 UI를 참조하는 이벤트 구독 정리
         Changed = null;
-        SessionListChanged = null;
     }
 
 
@@ -354,33 +326,6 @@ public sealed class SharedSession : MonoBehaviour, INetworkRunnerCallbacks
     }
 
 
-    // 새 Runner를 사용하는 로비 새로고침 및 실패 후 재시도
-    public async Task RefreshAsync()
-    {
-        // 5초 제한과 로비 작업 잠금을 함께 검사
-        if (!HasNickname || RefreshRemaining > 0f || !BeginOperation(Screen.Lobby))
-        {
-            return;
-        }
-
-        // 요청 시점을 먼저 기록하고 이전 Runner 종료 후 새 로비 연결 시작
-        this.lastRefresh = Time.realtimeSinceStartup;
-        try
-        {
-            await StopRunnerAsync();
-            await JoinLobbyAsync();
-        }
-        catch (Exception exception)
-        {
-            await HandleConnectionErrorAsync(exception);
-        }
-        finally
-        {
-            EndOperation();
-        }
-    }
-
-
     // 자동 매칭 참가 후 정원이 찰 때까지 MainMenu 유지
     public async Task StartQuickMatchAsync()
     {
@@ -423,7 +368,6 @@ public sealed class SharedSession : MonoBehaviour, INetworkRunnerCallbacks
             }
 
             // 정상 로비 연결 재사용 또는 검색 필터를 적용할 새 연결 준비
-            this.acceptsLobbyUpdates = false;
             FusionAppSettings settings = null;
 
             if (this.runner == null || this.runner.IsShutdown || !this.runner.LobbyInfo.IsValid)
@@ -482,7 +426,7 @@ public sealed class SharedSession : MonoBehaviour, INetworkRunnerCallbacks
 
             // 메뉴 연결과 씬 로드가 모두 확정된 참가자 초기화
             cancellation.Token.ThrowIfCancellationRequested();
-            InitializeGame(matching, true);
+            InitializeGame(matching);
             enteredGame = true;
         }
         catch (Exception exception)
@@ -638,7 +582,7 @@ public sealed class SharedSession : MonoBehaviour, INetworkRunnerCallbacks
             // 게시 마스터도 방 속성 응답을 무한정 기다리지 않도록 준비 제한 적용
             if (this.hasPublishedQuickMatchRoster && double.IsPositiveInfinity(deadline))
             {
-                deadline = Time.realtimeSinceStartupAsDouble + WaitRoomLoadTimeout;
+                deadline = Time.realtimeSinceStartupAsDouble + QuickMatchPrepareTimeout;
                 NotifyChanged();
             }
 
@@ -653,7 +597,7 @@ public sealed class SharedSession : MonoBehaviour, INetworkRunnerCallbacks
                     throw new InvalidOperationException("자동 매칭 명단 확정 후 입장");
                 }
 
-                deadline = Time.realtimeSinceStartupAsDouble + WaitRoomLoadTimeout;
+                deadline = Time.realtimeSinceStartupAsDouble + QuickMatchPrepareTimeout;
                 NotifyChanged();
             }
 
@@ -715,97 +659,11 @@ public sealed class SharedSession : MonoBehaviour, INetworkRunnerCallbacks
     }
 
 
-    // 사용자 표시 이름과 별도 방 번호로 고유 세션 생성
-    public async Task CreateRoomAsync(string input, SceneFade sceneFade)
-    {
-        // 로비 밖이거나 다른 요청이 진행 중인 경우 생성 차단
-        if (this.isBusy || CurrentScreen != Screen.Lobby)
-        {
-            return;
-        }
-
-        // 표시 이름 검증에 실패하면 팝업에서 다시 입력하도록 안내
-        if (!OnlineNameRules.TryValidate(input, false, out string title, out string error))
-        {
-            RoomError = error;
-            NotifyChanged();
-            return;
-        }
-
-        // 표시 이름과 독립적인 Photon 세션 번호로 각 온라인 방 구분
-        ulong roomNumber = BitConverter.ToUInt64(Guid.NewGuid().ToByteArray(), 0) % RoomNumberRange;
-        string sessionName = OnlineNameRules.GetKey("sr-room-v3-", $"WaitRoom_{roomNumber:D12}");
-
-        if (this.occupiedRoomNames.Contains(sessionName))
-        {
-            RoomError = "방 번호가 겹쳤습니다. 방 만들기를 다시 눌러 주세요.";
-            NotifyChanged();
-            return;
-        }
-
-        // 서버 생성 결과까지 확인하여 다른 참가자의 기존 방에 합류하는 상황 차단
-        await EnterRoomAsync(sessionName, title, true, sceneFade);
-    }
-
-
-    // 최신 목록에 남아 있는 참가 가능 방만 참가 요청
-    public async Task JoinRoomAsync(string sessionName, SceneFade sceneFade)
-    {
-        // 로비 상태와 작업 가능 여부 확인
-        if (this.isBusy || CurrentScreen != Screen.Lobby)
-        {
-            return;
-        }
-
-        // 최신 스냅샷에서 내부 이름과 참가 조건이 일치하는 방만 선택
-        foreach (SessionInfo session in this.sessions)
-        {
-            if (session.Name == sessionName && IsJoinable(session))
-            {
-                await EnterRoomAsync(sessionName, null, false, sceneFade);
-                return;
-            }
-        }
-
-        // 목록에서 사라진 방은 참가 요청 없이 실패 안내로 처리
-        Status = "방에 참가할 수 없습니다.";
-        NotifyChanged();
-    }
-
-
-    // 로비 연결 종료 후 시작 화면 복원
-    public async Task BackAsync(SceneFade sceneFade)
-    {
-        // 로비 작업 잠금 획득 후에만 뒤로 가기 진행
-        if (!BeginOperation(Screen.Lobby))
-        {
-            return;
-        }
-
-        // 연결과 이전 목록을 정리한 뒤 시작 화면으로 복원하며 실패 시 복구 처리
-        try
-        {
-            await StopRunnerAsync();
-            SignOutAccount();
-            await TransitionMenuAsync(sceneFade, this.startScenePath, Screen.Lobby, Screen.Start,
-                "이메일과 비밀번호를 입력해 주세요.", StartReturning);
-        }
-        catch (Exception exception)
-        {
-            await HandleConnectionErrorAsync(exception);
-        }
-        finally
-        {
-            EndOperation();
-        }
-    }
-
-
-    // 방 퇴장 후 새 Runner로 Shared 로비 재접속
+    // 경기 퇴장 후 새 Runner로 Shared 로비 재접속
     public async Task LeaveRoomAsync(SceneFade sceneFade)
     {
-        // 방 대기실에서 중복되지 않는 퇴장 요청만 허용
-        if (!BeginOperation(CurrentScreen == Screen.Game ? Screen.Game : Screen.Room))
+        // 경기 화면에서 중복되지 않는 퇴장 요청만 허용
+        if (!BeginOperation(Screen.Game))
         {
             return;
         }
@@ -858,73 +716,15 @@ public sealed class SharedSession : MonoBehaviour, INetworkRunnerCallbacks
             Debug.LogException(exception, this);
         }
 
-        // 에디터에서는 플레이 모드를 종료하고 빌드에서는 앱 종료 요청
+        // 에디터는 플레이 모드 종료, 웹은 탭 닫기와 안내 후 엔진 종료, 그 외 빌드는 앱 종료
 #if UNITY_EDITOR
         UnityEditor.EditorApplication.isPlaying = false;
 #else
+#if UNITY_WEBGL
+        SRQuitGame();
+#endif
         Application.Quit();
 #endif
-    }
-
-
-    // 로컬 State Authority 플레이어의 준비 상태 전환
-    public void ToggleReady()
-    {
-        // 작업 중이거나 Scene 전환 중인 경우 준비 입력 차단
-        if (this.isBusy || IsSceneLoading || CurrentScreen != Screen.Room || this.runner == null)
-        {
-            return;
-        }
-
-        // 로컬 PlayerRef에 등록된 데이터 객체로만 준비 변경 전달
-        if (this.players.TryGetValue(this.runner.LocalPlayer, out PlayerRoomState player) && player != null)
-        {
-            player.ToggleReady();
-        }
-    }
-
-
-    // 네트워크 방 상태 객체로 시작 요청 전달
-    public void StartMatch()
-    {
-        // 대기실 요청만 방 전체 상태 객체에 전달하여 권한과 준비 조건 재검사
-        if (!this.isBusy && CurrentScreen == Screen.Room && this.roomState != null)
-        {
-            this.roomState.TryStartGame(this.gameScenePath);
-        }
-    }
-
-
-    // 현재 참여자 전원의 유효 데이터와 준비 상태 검사
-    public bool AreAllPlayersReady()
-    {
-        // 실행 중인 방 연결이 없는 경우 시작 조건 불충족 처리
-        if (this.runner == null || !this.runner.IsRunning)
-        {
-            return false;
-        }
-
-        int count = 0;
-
-        // 실제 활성 참가자를 기준으로 데이터 도착 여부와 소유자 및 준비 상태 검사
-        foreach (PlayerRef id in this.runner.ActivePlayers)
-        {
-            count++;
-
-            if (!this.players.TryGetValue(id, out PlayerRoomState player) ||
-                player == null ||
-                player.Object == null ||
-                !player.Object.IsValid ||
-                player.Player != id ||
-                player.Object.StateAuthority != id ||
-                (id != this.runner.GetMasterClient() && !player.IsReady))
-            {
-                return false;
-            }
-        }
-
-        // 데이터 누락 없이 검사한 참가자 수에 최소 인원과 정원 조건 적용
-        return count >= 2 && count <= MaxPlayers;
     }
 
 
@@ -956,38 +756,15 @@ public sealed class SharedSession : MonoBehaviour, INetworkRunnerCallbacks
     }
 
 
-    // Scene 방 상태 객체 연결 및 방장 표시 갱신
+    // Scene 경기 상태 객체 연결
     public void RegisterRoom(RoomGameState state)
     {
-        // 현재 Runner의 방 상태만 연결하고 시작 상태 및 방장 표시 갱신
+        // 현재 Runner의 경기 상태만 연결하고 화면 갱신 통지
         if (state != null && state.Runner == this.runner)
         {
             this.roomState = state;
-            NotifyRoomChanged();
+            NotifyChanged();
         }
-    }
-
-
-    // 네트워크 시작 상태 수신에 따른 입력 잠금
-    public void NotifyRoomChanged()
-    {
-        // 새 방장은 자신의 State Authority로 기존 네트워크 준비 값을 갱신
-        if (this.runner != null && this.runner.IsRunning &&
-            this.players.TryGetValue(this.runner.LocalPlayer, out PlayerRoomState player) && player != null)
-        {
-            player.EnsureHostReady();
-        }
-
-        // 늦은 시작 상태 통지가 완료된 게임 화면을 로딩 화면으로 되돌리는 경우 차단
-        if (CurrentScreen == Screen.Room && this.roomState != null && this.roomState.Object != null &&
-            this.roomState.Object.IsValid && this.roomState.IsStarting && !this.roomState.HasEnded)
-        {
-            CurrentScreen = Screen.Loading;
-            Status = "게임을 시작하는 중...";
-        }
-
-        // 시작 상태와 권한 변화가 버튼에 반영되도록 UI에 통지
-        NotifyChanged();
     }
 
 
@@ -999,34 +776,6 @@ public sealed class SharedSession : MonoBehaviour, INetworkRunnerCallbacks
         {
             Changed?.Invoke();
         }
-    }
-
-
-    // Photon 커스텀 속성에서 표시 이름 추출
-    public static string GetTitle(SessionInfo session)
-    {
-        // 문자열 title 속성만 표시 이름으로 사용하고 누락 시 기본 안내 반환
-        return session != null &&
-            session.Properties != null &&
-            session.Properties.TryGetValue("title", out SessionProperty value) &&
-            value.IsString ? (string)value : "이름 없는 방";
-    }
-
-
-    // 공개 상태와 정원 및 게임 종류 필터 검사
-    public static bool IsJoinable(SessionInfo session)
-    {
-        // 공개 여부와 빈 자리 및 게임 종류가 모두 일치하는 방만 목록에 허용
-        return session != null &&
-            session.IsOpen &&
-            session.IsVisible &&
-            session.MaxPlayers == MaxPlayers &&
-            session.PlayerCount >= 0 &&
-            session.PlayerCount < MaxPlayers &&
-            session.Properties != null &&
-            session.Properties.TryGetValue("kind", out SessionProperty kind) &&
-            kind.IsString &&
-            (string)kind == RoomKind;
     }
 
 
@@ -1075,7 +824,7 @@ public sealed class SharedSession : MonoBehaviour, INetworkRunnerCallbacks
         this.isOpeningLobby = true;
         _ = RefreshMenuBalancesAsync();
         Task transition = TransitionMenuAsync(sceneFade, this.menuScenePath, Screen.Start, Screen.Lobby,
-            "방 목록을 불러오는 중...", LobbyLoading);
+            LobbyLoading, LobbyLoading);
         await Task.WhenAll(transition, JoinLobbyAsync());
     }
 
@@ -1212,7 +961,7 @@ public sealed class SharedSession : MonoBehaviour, INetworkRunnerCallbacks
     }
 
 
-    // 방 종료 후 로비 씬 및 Photon 목록 연결 복원
+    // 경기 또는 매칭 종료 후 로비 씬과 Photon 연결 복원
     private async Task RestoreLobbyAsync(SceneFade sceneFade)
     {
         // 닉네임 상실 또는 앱 종료가 진행 중이면 별도 로비 로드 생략
@@ -1222,7 +971,7 @@ public sealed class SharedSession : MonoBehaviour, INetworkRunnerCallbacks
         }
 
         CurrentScreen = Screen.Lobby;
-        Status = "방 목록을 불러오는 중...";
+        Status = LobbyLoading;
 
         if (!SceneManager.GetSceneByPath(this.menuScenePath).isLoaded)
         {
@@ -1251,11 +1000,9 @@ public sealed class SharedSession : MonoBehaviour, INetworkRunnerCallbacks
             return;
         }
 
-        // 이전 방 데이터와 목록을 비우고 연결 진행 메시지 전달
+        // 이전 경기 데이터를 비우고 연결 진행 메시지 전달
         ClearRoom();
-        ClearSessions();
-        this.acceptsLobbyUpdates = true;
-        Status = "방 목록을 불러오는 중...";
+        Status = LobbyLoading;
         NotifyChanged();
 
         NetworkRunner joining = CreateRunner(out var settings);
@@ -1273,13 +1020,12 @@ public sealed class SharedSession : MonoBehaviour, INetworkRunnerCallbacks
         {
             Debug.LogError($"Photon 로비 접속 실패: {result.ShutdownReason}", this);
             await StopRunnerAsync();
-            Status = $"로비 인증 또는 연결 실패 ({result.ShutdownReason}) · 새로고침으로 재시도해 주세요.";
+            Status = $"로비 인증 또는 연결 실패 ({result.ShutdownReason}) · 다시 시도해 주세요.";
             return;
         }
 
-        // 유효한 접속 완료 후에만 로비 화면과 수신 목록 갱신 통지
-        Status = this.hasSessionList ? "KR 로비에 연결되었습니다." : "방 목록을 불러오는 중...";
-        SessionListChanged?.Invoke();
+        // 유효한 접속 완료 상태 안내
+        Status = "KR 로비에 연결되었습니다.";
     }
 
 
@@ -1297,8 +1043,8 @@ public sealed class SharedSession : MonoBehaviour, INetworkRunnerCallbacks
         // KR 리전의 별도 영속 Runner를 생성하고 Scene 관리자와 콜백 연결
         settings.FixedRegion = "kr";
 
-        // 네트워크 상태 레이아웃과 틱레이트가 다른 구버전과의 매칭 분리
-        settings.AppVersion = $"{settings.AppVersion}-bot4";
+        // 네트워크 상태 레이아웃과 씬 빌드 번호가 다른 구버전과의 매칭 분리
+        settings.AppVersion = $"{settings.AppVersion}-bot5";
         var runnerObject = new GameObject("Shared NetworkRunner");
         DontDestroyOnLoad(runnerObject);
         this.runner = runnerObject.AddComponent<NetworkRunner>();
@@ -1308,208 +1054,13 @@ public sealed class SharedSession : MonoBehaviour, INetworkRunnerCallbacks
     }
 
 
-    // 로비에서 사용한 Runner로 방 생성 또는 참가 및 실패 복구
-    private async Task EnterRoomAsync(string sessionName, string title, bool create, SceneFade sceneFade)
-    {
-        // 방 요청 전에 로비 작업 잠금을 획득하여 목록 클릭 재진입 차단
-        if (!BeginOperation(Screen.Lobby))
-        {
-            return;
-        }
-
-        // 진행 상태를 표시하고 오래된 목록 콜백의 화면 복원 차단
-        RoomError = "";
-        this.acceptsLobbyUpdates = false;
-        Status = create ? "방을 만드는 중..." : JoiningRoomStatus;
-        NotifyChanged();
-        string creationId = create ? Guid.NewGuid().ToString("N") : null;
-        bool duplicateTitle = false;
-        try
-        {
-            // 종료된 Runner로의 요청을 막고 초기 네트워크 Scene 등록 검사
-            if (!HasNickname || this.runner == null || this.runner.IsShutdown)
-            {
-                throw new InvalidOperationException("로비 Runner 종료 상태");
-            }
-
-            int waitRoomIndex = SceneUtility.GetBuildIndexByScenePath(this.waitRoomScenePath);
-
-            if (waitRoomIndex < 0)
-            {
-                throw new InvalidOperationException("Build Profile의 WaitRoom Scene 누락");
-            }
-
-            // Fusion이 씬을 교체하는 구간의 첫 프레임부터 화면 가리기
-            await sceneFade.CoverAsync(create ? "방을 만드는 중…" : JoiningRoomStatus);
-
-            if (this.isDestroyed || CurrentScreen != Screen.Lobby || !HasNickname)
-            {
-                return;
-            }
-
-            if (this.runner == null || this.runner.IsShutdown)
-            {
-                throw new InvalidOperationException("씬 전환 중 로비 Runner 종료");
-            }
-
-            // 같은 Photon 세션 참가자에게만 WaitRoom을 네트워크 씬으로 로드
-            var sceneInfo = new NetworkSceneInfo();
-            sceneInfo.AddSceneRef(SceneRef.FromIndex(waitRoomIndex), LoadSceneMode.Single);
-            var args = new StartGameArgs
-            {
-                GameMode = GameMode.Shared,
-                SessionName = sessionName,
-                PlayerCount = MaxPlayers,
-                EnableClientSessionCreation = create,
-                Scene = sceneInfo,
-                SceneManager = this.runner.GetComponent<NetworkSceneManagerDefault>()
-            };
-
-            // 생성 요청에만 공개 속성과 표시 이름을 설정하고 참가 요청의 임의 생성 차단
-            if (create)
-            {
-                args.IsOpen = false;
-                args.IsVisible = true;
-                args.SessionProperties = new Dictionary<string, SessionProperty>
-                {
-                    {
-                        "title",
-                        title
-                    },
-                    {
-                        "kind",
-                        RoomKind
-                    },
-                    {
-                        "creationId",
-                        creationId
-                    }
-                };
-            }
-
-            NetworkRunner joining = this.runner;
-
-            // 로비에서 사용한 Runner로 생성 또는 참가 요청 후 실제 세션 일치 여부 검사
-            StartGameResult result = await joining.StartGame(args);
-
-            if (this.isDestroyed)
-            {
-                return;
-            }
-
-            if (!result.Ok || joining == null || joining != this.runner || joining.SessionInfo.Name != sessionName)
-            {
-                duplicateTitle = create && (result.ShutdownReason == ShutdownReason.GameClosed ||
-                    result.ShutdownReason == ShutdownReason.GameIsFull);
-                throw new InvalidOperationException($"Photon 방 요청 실패: {result.ShutdownReason}");
-            }
-
-            // 방 요청과 실제 Fusion 씬 동기화가 모두 끝날 때까지 화면 가리기
-            float sceneLoadDeadline = Time.realtimeSinceStartup + WaitRoomLoadTimeout;
-
-            while (joining != null && joining == this.runner && !joining.IsShutdown &&
-                !this.isWaitRoomSceneReady && CurrentScreen != Screen.Game)
-            {
-                // 씬 완료 통지가 누락되면 로비 복구 경로로 전환
-                if (Time.realtimeSinceStartup >= sceneLoadDeadline)
-                {
-                    throw new TimeoutException("대기실 씬 동기화 시간 초과");
-                }
-
-                await Awaitable.NextFrameAsync();
-            }
-
-            if (joining == null || joining != this.runner || joining.IsShutdown)
-            {
-                throw new InvalidOperationException("대기실 씬 동기화 중 Runner 종료");
-            }
-
-            // Shared의 JoinOrCreate 결과가 기존 방인 경우 생성 성공으로 처리하지 않고 즉시 퇴장
-            if (create && (!joining.SessionInfo.Properties.TryGetValue("creationId", out SessionProperty actualId) ||
-                !actualId.IsString || (string)actualId != creationId))
-            {
-                duplicateTitle = true;
-                throw new InvalidOperationException("이미 사용 중인 방 이름");
-            }
-
-            if (!HasNickname)
-            {
-                throw new InvalidOperationException("닉네임 점유 연결 종료");
-            }
-
-            // 생성자 확인 이전에는 플레이어를 스폰하지 않고 성공한 신규 방만 개방
-            this.isRoomAccepted = true;
-            SpawnLocalPlayer(joining);
-
-            if (create)
-            {
-                joining.SessionInfo.IsOpen = true;
-            }
-
-            // 성공한 방의 대기실로 전환하고 로비 스냅샷 정리
-            ClearSessions();
-
-            // Scene 완료 콜백이 먼저 도착한 경우 게임 화면 상태 보존
-            if (CurrentScreen != Screen.Game)
-            {
-                CurrentScreen = Screen.Room;
-            }
-
-            Status = "준비 후 방장이 게임을 시작할 수 있습니다.";
-            NotifyRoomChanged();
-        }
-        catch (Exception exception)
-        {
-            if (this.isDestroyed)
-            {
-                return;
-            }
-
-            // 사용자 입력 중복은 일반 오류로 안내하고 예기치 않은 실패만 예외 기록
-            if (!duplicateTitle)
-            {
-                Debug.LogException(exception, this);
-            }
-
-            // 실패한 방 연결을 폐기하고 로비 복원 후 실패 사유 표시
-            string roomError = duplicateTitle ? "방 번호가 겹쳤습니다. 방 만들기를 다시 눌러 주세요." :
-                (create ? "방을 만들 수 없습니다. 다시 시도해 주세요." : "방에 참가할 수 없습니다.");
-            await StopRunnerAsync();
-            try
-            {
-                await RestoreLobbyAsync(sceneFade);
-            }
-            catch (Exception reconnectError)
-            {
-                await HandleConnectionErrorAsync(reconnectError);
-            }
-
-            Status = roomError;
-            RoomError = roomError;
-        }
-
-        // 입장 성공과 실패 모두에서 화면을 드러낸 뒤 작업 잠금 해제
-        finally
-        {
-            if (sceneFade != null)
-            {
-                await sceneFade.RevealAsync();
-            }
-
-            EndOperation();
-        }
-    }
-
-
     // 이전 Runner 참조와 콜백을 먼저 정리한 뒤 종료 대기
     private async Task StopRunnerAsync()
     {
-        // 이전 Runner를 따로 보관하고 현재 참조와 방 데이터를 먼저 비워 늦은 콜백 차단
+        // 이전 Runner를 따로 보관하고 현재 참조와 경기 데이터를 먼저 비워 늦은 콜백 차단
         NetworkRunner stopping = this.runner;
         this.runner = null;
-        this.acceptsLobbyUpdates = false;
         ClearRoom();
-        ClearSessions();
 
         // 종료 콜백을 해제한 이전 Runner의 연결 종료 대기
         if (stopping != null)
@@ -1562,97 +1113,27 @@ public sealed class SharedSession : MonoBehaviour, INetworkRunnerCallbacks
         }
 
         Status = CurrentScreen == Screen.Start ? "연결에 실패했습니다. 다시 시도해 주세요." :
-            "로비 인증 또는 연결에 실패했습니다. 새로고침으로 다시 시도해 주세요.";
+            "로비 인증 또는 연결에 실패했습니다. 다시 시도해 주세요.";
     }
 
 
-    // 이전 방의 데이터와 권한 참조 제거
+    // 이전 경기의 데이터와 권한 참조 제거
     private void ClearRoom()
     {
-        // 이전 참가자와 방 권한 참조 및 Scene 로딩 상태를 함께 초기화
+        // 이전 참가자와 경기 상태 참조 및 Scene 로딩 상태를 함께 초기화
         this.players.Clear();
-        this.isRoomAccepted = false;
-        this.isWaitRoomSceneReady = false;
         this.isQuickGameSceneReady = false;
         this.quickMatchRoster = null;
         this.pendingQuickMatchStartTick = null;
         this.hasPublishedQuickMatchRoster = false;
         CurrentMap = null;
         CurrentBushArea = null;
-        WaitRoomFloor = null;
         this.roomState = null;
         IsSceneLoading = false;
     }
 
 
-    // 이전 로비 스냅샷 제거 및 재사용 UI 항목 비활성화 요청
-    private void ClearSessions()
-    {
-        // 이전 목록 스냅샷을 비우고 재사용 UI 항목 숨김 요청
-        this.sessions.Clear();
-        this.occupiedRoomNames.Clear();
-        this.hasSessionList = false;
-
-        // 비표시 분류 버퍼에서도 이전 SessionInfo 참조 해제
-        foreach (List<SessionInfo> group in this.groups)
-        {
-            if (group != null)
-            {
-                group.Clear();
-            }
-        }
-
-        SessionListChanged?.Invoke();
-    }
-
-
-    // 인원별 11개 그룹을 통한 안정적인 선형 시간 목록 교체
-    public void OnSessionListUpdated(NetworkRunner runner, List<SessionInfo> sessionList)
-    {
-        // 이전 Runner 또는 방 진입 중 수신된 오래된 목록 콜백 무시
-        if (runner != this.runner || !this.acceptsLobbyUpdates)
-        {
-            return;
-        }
-
-        // 이전 분류 결과를 비우고 기존 버퍼 재사용
-        foreach (List<SessionInfo> group in this.groups)
-        {
-            group.Clear();
-        }
-
-        // 참가 가능 방만 인원수에 대응하는 그룹에 수신 순서대로 추가
-        this.occupiedRoomNames.Clear();
-        foreach (SessionInfo session in sessionList)
-        {
-            if (session != null)
-            {
-                this.occupiedRoomNames.Add(session.Name);
-            }
-
-            if (IsJoinable(session))
-            {
-                this.groups[session.PlayerCount].Add(session);
-            }
-        }
-
-        this.sessions.Clear();
-
-        // 높은 인원 그룹부터 연결하여 동률 순서를 유지하는 선형 시간 목록 구성
-        for (int count = MaxPlayers; count >= 0; count--)
-        {
-            this.sessions.AddRange(this.groups[count]);
-        }
-
-        // 수신 완료 상태와 새 전체 목록을 UI에 전달
-        this.hasSessionList = true;
-        Status = "KR 로비에 연결되었습니다.";
-        SessionListChanged?.Invoke();
-        NotifyChanged();
-    }
-
-
-    // 로컬 플레이어 입장 시 자신의 데이터 객체 하나만 스폰
+    // 참가자 입장에 따른 화면 갱신
     public void OnPlayerJoined(NetworkRunner runner, PlayerRef player)
     {
         // 현재 연결에 속하지 않는 입장 콜백 무시
@@ -1661,32 +1142,8 @@ public sealed class SharedSession : MonoBehaviour, INetworkRunnerCallbacks
             return;
         }
 
-        // 자신의 입장에서만 초기 데이터를 넣어 객체 하나를 스폰하고 PlayerRef와 연결
-        if (player == runner.LocalPlayer && this.isRoomAccepted)
-        {
-            SpawnLocalPlayer(runner);
-        }
-
-        // 입장 결과에 맞춰 참가자 수와 시작 조건 재평가 요청
+        // 입장 결과에 맞춰 참가자 수 재평가 요청
         NotifyChanged();
-    }
-
-
-    // 닉네임 점유와 방 생성 결과를 확인한 로컬 플레이어만 스폰
-    private void SpawnLocalPlayer(NetworkRunner runner)
-    {
-        // 초기 씬 등록 완료 전 스폰과 이전 연결 및 중복 스폰 차단
-        if (runner != this.runner || !HasNickname || !this.isRoomAccepted ||
-            !this.isWaitRoomSceneReady || IsSceneLoading ||
-            runner.TryGetPlayerObject(runner.LocalPlayer, out _))
-        {
-            return;
-        }
-
-        // 입장 식별자마다 다른 지점을 골라 동시에 들어와도 캐릭터가 겹치지 않도록 배치
-        float angle = (runner.LocalPlayer.AsIndex % MaxPlayers) * (Mathf.PI * 2f / MaxPlayers);
-        var spawnPosition = new Vector3(Mathf.Cos(angle), Mathf.Sin(angle), 0f) * WaitRoomSpawnRadius;
-        SpawnLocalPlayerAt(runner, spawnPosition);
     }
 
 
@@ -1706,13 +1163,13 @@ public sealed class SharedSession : MonoBehaviour, INetworkRunnerCallbacks
     // 퇴장 플레이어의 사전 등록 데이터 제거
     public void OnPlayerLeft(NetworkRunner runner, PlayerRef player)
     {
-        // 이전 연결의 퇴장 알림이 현재 방 목록을 변경하지 않도록 차단
+        // 이전 연결의 퇴장 알림이 현재 참가자 목록을 변경하지 않도록 차단
         if (runner != this.runner)
         {
             return;
         }
 
-        // 퇴장 식별자의 로컬 등록을 제거하고 대기실 갱신 통지
+        // 퇴장 식별자의 로컬 등록을 제거하고 화면 갱신 통지
         this.players.Remove(player);
         NotifyChanged();
     }
@@ -1730,52 +1187,16 @@ public sealed class SharedSession : MonoBehaviour, INetworkRunnerCallbacks
             return;
         }
 
-        // 종료된 연결과 플레이어 및 목록 참조를 함께 정리
+        // 종료된 연결과 플레이어 참조를 함께 정리
         runner.RemoveCallbacks(this);
         this.runner = null;
-        this.acceptsLobbyUpdates = false;
         ClearRoom();
-        ClearSessions();
 
         // 별도 복구 작업이 없는 예상치 못한 종료만 시작 화면의 재연결 안내로 전환
         if (!IsBusy)
         {
             ReturnToStart($"연결이 종료되었습니다. 다시 연결해 주세요. ({shutdownReason})");
             NotifyChanged();
-        }
-
-        // 게임 씬 로드 실패로 종료된 경우에도 유지된 오버레이 정리
-        CompleteGameFade();
-    }
-
-
-    // 현재 대기실에서 게임 씬 전환에 사용할 오버레이 연결
-    public void SetGameSceneFade(SceneFade sceneFade)
-    {
-        // WaitRoom 씬이 제공한 연출을 Fusion 씬 콜백에서 사용
-        this.gameSceneFade = sceneFade;
-    }
-
-
-    // 게임 씬 완료 또는 연결 종료 시 전환 오버레이 해제
-    private async void CompleteGameFade()
-    {
-        // 완료 통지가 겹쳐도 같은 오버레이는 한 번만 해제
-        SceneFade sceneFade = this.gameSceneFade;
-        this.gameSceneFade = null;
-
-        if (sceneFade == null)
-        {
-            return;
-        }
-
-        try
-        {
-            await sceneFade.RevealAsync();
-        }
-        catch (Exception exception)
-        {
-            Debug.LogException(exception, this);
         }
     }
 
@@ -1791,38 +1212,11 @@ public sealed class SharedSession : MonoBehaviour, INetworkRunnerCallbacks
 
         // Scene 등록과 전환이 끝날 때까지 중복 입력 잠금
         IsSceneLoading = true;
-
-        // 최초 WaitRoom 등록과 실제 게임 시작 전환 구분
-        if (this.isWaitRoomSceneReady && this.roomState != null && !this.roomState.HasEnded &&
-            (CurrentScreen == Screen.Room || CurrentScreen == Screen.Loading))
-        {
-            // 참가자 식별자를 유지하고 게임 진입 시 성장 상태 초기화
-            foreach (PlayerRoomState player in this.players.Values)
-            {
-                if (player != null && player.Object != null && player.Object.IsValid)
-                {
-                    runner.MakeDontDestroyOnLoad(player.gameObject);
-                }
-            }
-
-            CurrentScreen = Screen.Loading;
-            Status = "게임을 시작하는 중...";
-
-            // 참가자마다 자기 대기실 오버레이를 게임 씬 로드 동안 유지
-            if (this.gameSceneFade != null)
-            {
-                _ = this.gameSceneFade.CoverAsync(GameLoading);
-            }
-
-            // 새 씬의 카메라와 입력 시스템이 활성화되기 전 대기실 표시 중단
-            SetSceneVisible(this.waitRoomScenePath, false);
-        }
-
         NotifyChanged();
     }
 
 
-    // 게임 Scene 진입 완료 후 메뉴 숨김
+    // 게임 Scene 로드 완료 확인
     public void OnSceneLoadDone(NetworkRunner runner)
     {
         // 이전 연결의 Scene 완료 알림 무시
@@ -1831,59 +1225,12 @@ public sealed class SharedSession : MonoBehaviour, INetworkRunnerCallbacks
             return;
         }
 
-        // 로딩 잠금을 해제하고 실제 게임 Scene이 있으면 메뉴 숨김 상태로 전환
+        // 로딩 잠금을 해제하고 매칭 절차에 게임 씬 준비 완료 전달
         IsSceneLoading = false;
 
-        if (HasConfiguredGameScene && SceneManager.GetSceneByPath(this.gameScenePath).isLoaded)
+        if (SceneManager.GetSceneByPath(this.gameScenePath).isLoaded)
         {
-            // 자동 매칭은 참가 요청 검증과 씬 로드가 모두 완료된 시점에 스폰
-            if (IsQuickMatchRoom)
-            {
-                this.isQuickGameSceneReady = true;
-            }
-            else
-            {
-                try
-                {
-                    InitializeGame(runner, false);
-                }
-                catch (Exception exception)
-                {
-                    RecoverGameInitialization(runner, exception.Message);
-                }
-            }
-        }
-        else if (SceneManager.GetSceneByPath(this.waitRoomScenePath).isLoaded)
-        {
-            // 대기실 바닥의 실제 표시 영역을 이동 경계로 연결
-            WaitRoomFloor = null;
-
-            foreach (GameObject root in SceneManager.GetSceneByPath(this.waitRoomScenePath).GetRootGameObjects())
-            {
-                if (root.name == "FloorGrid" && root.TryGetComponent(out SpriteRenderer floor))
-                {
-                    WaitRoomFloor = floor;
-                    break;
-                }
-            }
-
-            if (WaitRoomFloor == null || WaitRoomFloor.sprite == null)
-            {
-                RecoverGameInitialization(runner, "WaitRoom 씬의 FloorGrid 스프라이트 참조 누락");
-                return;
-            }
-
-            // 경계와 별도로 대기실 수풀 영역 연결
-            BindBushArea(SceneManager.GetSceneByPath(this.waitRoomScenePath));
-
-            // 입장 승인과 WaitRoom 로드가 모두 완료된 참가자만 스폰
-            CurrentMap = null;
-            CurrentScreen = Screen.Room;
-            this.isWaitRoomSceneReady = true;
-            if (this.isRoomAccepted)
-            {
-                SpawnLocalPlayer(runner);
-            }
+            this.isQuickGameSceneReady = true;
         }
 
         // 최종 화면과 버튼 상태를 UI에 전달
@@ -1891,8 +1238,8 @@ public sealed class SharedSession : MonoBehaviour, INetworkRunnerCallbacks
     }
 
 
-    // GamePlay 맵 연결과 진입 경로별 로컬 플레이어 초기화
-    private void InitializeGame(NetworkRunner runner, bool spawnInGame)
+    // GamePlay 맵 연결과 로컬 플레이어 초기화
+    private void InitializeGame(NetworkRunner runner)
     {
         // 이전 전투 공간의 맵 참조를 비운 뒤 로드된 맵 확보
         CurrentMap = null;
@@ -1914,30 +1261,15 @@ public sealed class SharedSession : MonoBehaviour, INetworkRunnerCallbacks
         // 게임 맵 이동 정보와 별도로 현재 씬의 은신 영역 연결
         BindBushArea(SceneManager.GetSceneByPath(this.gameScenePath));
 
-        // 재입장으로 생긴 PlayerRef 빈 번호를 제외한 실제 참가자 순서로 시작점 배정
-        int startIndex = 0;
-
-        foreach (PlayerRef player in runner.ActivePlayers)
+        // 빈 슬롯을 채울 봇 생성에 필요한 경기 상태 확인
+        if (this.roomState == null || !this.roomState.HasQuickMatchBotPrefab)
         {
-            if (player.RawEncoded < runner.LocalPlayer.RawEncoded)
-            {
-                startIndex++;
-            }
+            throw new InvalidOperationException("GamePlay 씬의 빠른 매칭 봇 프리팹 참조 누락");
         }
 
-        // 자동 매칭 참가자는 게임 맵 시작점에서 로컬 플레이어 생성
-        Vector2 startPosition = CurrentMap.GetStartPosition(startIndex);
-
-        if (spawnInGame)
-        {
-            if (this.roomState == null || !this.roomState.HasQuickMatchBotPrefab)
-            {
-                throw new InvalidOperationException("GamePlay 씬의 빠른 매칭 봇 프리팹 참조 누락");
-            }
-
-            startPosition = CurrentMap.GetStartPosition(GetQuickMatchSlot(runner.LocalPlayer));
-            SpawnLocalPlayerAt(runner, startPosition);
-        }
+        // 확정 명단의 슬롯에 대응하는 시작점에 로컬 플레이어 생성
+        Vector2 startPosition = CurrentMap.GetStartPosition(GetQuickMatchSlot(runner.LocalPlayer));
+        SpawnLocalPlayerAt(runner, startPosition);
 
         // 이동과 성장 초기화가 가능한 로컬 권한을 모두 확보한 뒤 경기 진입
         if (!runner.TryGetPlayerObject(runner.LocalPlayer, out NetworkObject local) ||
@@ -1951,96 +1283,9 @@ public sealed class SharedSession : MonoBehaviour, INetworkRunnerCallbacks
         movement.TeleportForRespawn(startPosition);
         state.ResetProgress(true);
 
-        SetSceneVisible(this.waitRoomScenePath, false);
-        SetSceneVisible(this.gameScenePath, true);
         SceneManager.SetActiveScene(SceneManager.GetSceneByPath(this.gameScenePath));
         CurrentScreen = Screen.Game;
-        CompleteGameFade();
         NotifyChanged();
-    }
-
-
-    // 게임 초기화가 실패한 참가자의 연결을 정리하고 재접속 안내
-    private async void RecoverGameInitialization(NetworkRunner failedRunner, string reason)
-    {
-        // 이전 연결의 통지와 파괴 이후 호출 및 진행 중인 정리 작업의 재진입 차단
-        if (failedRunner != this.runner || this.isDestroyed || this.isBusy)
-        {
-            return;
-        }
-
-        Debug.LogError(reason, this);
-        this.isBusy = true;
-        NotifyChanged();
-
-        try
-        {
-            // 실패한 로컬 초기화로 나머지 참가자의 시작을 막지 않도록 기존 연결 종료 경로 재사용
-            await StopRunnerAsync();
-
-            if (!this.isDestroyed)
-            {
-                ReturnToStart("게임 초기화에 실패했습니다. 다시 연결해 주세요.");
-                CompleteGameFade();
-            }
-        }
-        catch (Exception exception)
-        {
-            Debug.LogException(exception, this);
-        }
-        finally
-        {
-            if (!this.isDestroyed)
-            {
-                EndOperation();
-            }
-        }
-    }
-
-
-    // 결과 확인 후 연결을 유지한 채 기존 대기실 표시
-    public void ReturnToRoom()
-    {
-        // 종료된 경기의 로컬 참가자에게만 복귀 허용
-        if (IsQuickMatchRoom || CurrentScreen != Screen.Game || this.roomState == null || !this.roomState.HasEnded || IsSceneLoading ||
-            !this.players.TryGetValue(this.runner.LocalPlayer, out PlayerRoomState player))
-        {
-            return;
-        }
-
-        player.ResetProgress(false);
-        CurrentScreen = Screen.Room;
-        CurrentMap = null;
-        SetSceneVisible(this.gameScenePath, false);
-        SetSceneVisible(this.waitRoomScenePath, true);
-        Scene room = SceneManager.GetSceneByPath(this.waitRoomScenePath);
-        SceneManager.SetActiveScene(room);
-        BindBushArea(room);
-        float angle = (player.Player.AsIndex % MaxPlayers) * (Mathf.PI * 2f / MaxPlayers);
-        player.GetComponent<WaitRoomPlayerMovement>().TeleportForRespawn(
-            new Vector2(Mathf.Cos(angle), Mathf.Sin(angle)) * WaitRoomSpawnRadius);
-        NotifyChanged();
-    }
-
-
-    // 네트워크 등록을 유지하고 현재 화면의 씬 루트만 표시
-    private void SetSceneVisible(string path, bool visible)
-    {
-        // 방 상태는 경기 진행과 방장 승계를 위해 항상 활성 유지
-        Scene scene = SceneManager.GetSceneByPath(path);
-
-        if (!scene.isLoaded)
-        {
-            return;
-        }
-
-        foreach (GameObject root in scene.GetRootGameObjects())
-        {
-            if (root.GetComponent<RoomGameState>() == null && root.GetComponent<SharedSession>() == null)
-            {
-                root.SetActive(visible);
-            }
-        }
     }
 
 
@@ -2081,6 +1326,12 @@ public sealed class SharedSession : MonoBehaviour, INetworkRunnerCallbacks
     {
         // 전송 계층에서 전달된 해제 사유를 종료 로그와 함께 추적
         Debug.LogWarning($"Photon 연결 해제: {reason}", this);
+    }
+
+
+    // Fusion 필수 계약의 미사용 방 목록 콜백
+    public void OnSessionListUpdated(NetworkRunner runner, List<SessionInfo> sessionList)
+    {
     }
 
 

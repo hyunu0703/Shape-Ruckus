@@ -12,9 +12,6 @@ EditorBuildSettings:
     path: Assets/Scenes/MainMenu.unity
     guid: 1679409c3a539df448e4527d0905fad2
   - enabled: 1
-    path: Assets/Scenes/WaitRoom.unity
-    guid: ef4dfe21890cbe943be4e41c22b4a934
-  - enabled: 1
     path: Assets/Scenes/GamePlay.unity
     guid: bfa6d3a09283842429e6e73fedbca292
   m_configObjects:

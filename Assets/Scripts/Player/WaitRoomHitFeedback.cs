@@ -1,13 +1,14 @@
 using UnityEngine;
 
 /// <summary>
-/// 명중 시 캐릭터 몸체 변형과 짧은 섬광 및 파편과 타격음 표시
+/// 명중 시 캐릭터와 경험치 박스의 몸체 변형과 짧은 섬광 및 파편과 타격음 표시
 /// </summary>
 [DefaultExecutionOrder(10)]
 public sealed class WaitRoomHitFeedback : MonoBehaviour
 {
-    // 피격 통지와 외형 및 재사용할 연출 에셋
+    // 캐릭터 또는 경험치 박스 중 하나의 피격 통지와 외형 및 재사용할 연출 에셋
     [SerializeField] private WaitRoomPlayerHealth health;
+    [SerializeField] private ExperienceBox experienceBox;
     [SerializeField] private SpriteRenderer appearance;
     [SerializeField] private Sprite impactSprite;
     [SerializeField] private AudioClip impactClip;
@@ -33,12 +34,15 @@ public sealed class WaitRoomHitFeedback : MonoBehaviour
     private bool playingImpact;
     private bool playingBody;
 
+    // 연결된 피격 대상의 현재 연출 가능 상태
+    private bool CanShowFeedback => this.experienceBox != null ? this.experienceBox.IsAvailable : this.health.IsInWaitRoom;
+
 
     // 반복 명중에 사용할 표시 객체와 소리 재생기 준비
     private void Awake()
     {
-        // 필수 연출 참조 누락 시 이 컴포넌트만 비활성화
-        if (this.health == null || this.appearance == null || this.impactSprite == null || this.impactClip == null)
+        // 피격 대상이 하나가 아니거나 필수 연출 참조 누락 시 이 컴포넌트만 비활성화
+        if ((this.health == null) == (this.experienceBox == null) || this.appearance == null || this.impactSprite == null || this.impactClip == null)
         {
             Debug.LogError("WaitRoomHitFeedback의 명중 연출 참조 누락", this);
             enabled = false;
@@ -69,7 +73,16 @@ public sealed class WaitRoomHitFeedback : MonoBehaviour
     private void OnEnable()
     {
         // 초기화에 성공한 표시만 이벤트 수신
-        if (this.body != null)
+        if (this.body == null)
+        {
+            return;
+        }
+
+        if (this.experienceBox != null)
+        {
+            this.experienceBox.Impact += PlayImpact;
+        }
+        else
         {
             this.health.Impact += PlayImpact;
         }
@@ -80,13 +93,23 @@ public sealed class WaitRoomHitFeedback : MonoBehaviour
     private void OnDisable()
     {
         // 연출 도중 중단되더라도 원본 몸체의 표시 복구
-        if (this.body != null)
+        if (this.body == null)
+        {
+            return;
+        }
+
+        if (this.experienceBox != null)
+        {
+            this.experienceBox.Impact -= PlayImpact;
+        }
+        else
         {
             this.health.Impact -= PlayImpact;
-            StopImpact();
-            StopBodyReaction();
-            this.audioSource.Stop();
         }
+
+        StopImpact();
+        StopBodyReaction();
+        this.audioSource.Stop();
     }
 
 
@@ -109,6 +132,12 @@ public sealed class WaitRoomHitFeedback : MonoBehaviour
             this.velocities[index] = spray * (1.85f + 0.32f * index);
         }
 
+        // 맵 전체의 박스 파밍 소리가 겹치지 않도록 화면 밖 박스의 타격음만 생략
+        if (this.experienceBox != null && !this.appearance.isVisible && !this.body.isVisible)
+        {
+            return;
+        }
+
         // 빠른 연속 명중은 같은 재생기와 표시 객체 재사용
         this.audioSource.Stop();
         this.audioSource.PlayOneShot(this.impactClip);
@@ -124,7 +153,7 @@ public sealed class WaitRoomHitFeedback : MonoBehaviour
             return;
         }
 
-        if (!this.health.IsInWaitRoom)
+        if (!CanShowFeedback)
         {
             StopImpact();
             StopBodyReaction();

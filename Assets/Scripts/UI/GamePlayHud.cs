@@ -150,7 +150,7 @@ public sealed class GamePlayHud : MonoBehaviour
     // 경기 참가자의 복제 점수를 정렬해 상위 다섯 행 갱신
     private void UpdateLeaderboard(bool isPlaying, RoomGameState room)
     {
-        // 대기실 참가자와 디스폰된 객체를 순위에서 제외
+        // 경기 진입 전 참가자와 디스폰된 객체를 순위에서 제외
         this.rankedPlayers.Clear();
 
         if (isPlaying)
@@ -248,23 +248,8 @@ public sealed class GamePlayHud : MonoBehaviour
             CreateLabel(rect, "Score", new Vector2(0.5f, 0.5f), new Vector2(265, y), new Vector2(100, 26), 20).text = result.Score.ToString();
         }
 
-        // 직접 매칭 결과는 MainMenu 복귀만 제공
-        if (this.session.IsQuickMatchRoom)
-        {
-            CreateButton(rect, "메인 메뉴로 돌아가기", new Vector2(0, -250), LeaveRoom);
-            return;
-        }
-
-        CreateButton(rect, "방으로 되돌아가기", new Vector2(-150, -250), ReturnToRoom);
-        CreateButton(rect, "방 나가기", new Vector2(150, -250), LeaveRoom);
-    }
-
-
-    // 방 연결을 유지하며 본인의 결과창 닫기
-    private void ReturnToRoom()
-    {
-        // 씬 해제 완료 여부와 관계없이 기존 대기실로 즉시 복귀
-        this.session.ReturnToRoom();
+        // 경기 결과에서 MainMenu 복귀 제공
+        CreateButton(rect, "메인 메뉴로 돌아가기", new Vector2(0, -250), LeaveRoom);
     }
 
 

@@ -214,44 +214,5 @@ public static partial class SilverAugmentPlayModeVerification
         Check((int)GetField(shooting, "attackId") == 1, "취소된 공격 입력의 재발사 차단");
         shooting.ResetForMatch();
     }
-
-
-    // 초기화 실패 후 실제 Runner 종료와 안내 상태 복구 검증
-    private static async Task VerifyInitializationRecovery()
-    {
-        const string ExpectedError = "검증용 GamePlay 초기화 실패";
-        int expectedErrors = 0;
-        Application.LogCallback capture = (message, stack, type) =>
-        {
-            // 의도적으로 발생시킨 실패 로그만 구분하고 다른 오류는 계속 계측
-            if (message == ExpectedError && type == UnityEngine.LogType.Error)
-            {
-                expectedErrors++;
-            }
-            else
-            {
-                CountErrors(message, stack, type);
-            }
-        };
-        Application.logMessageReceived -= CountErrors;
-        Application.logMessageReceived += capture;
-
-        try
-        {
-            // 화면 로드와 분리하여 연결 종료 및 재접속 안내 복구 경계 확인
-            SetProperty(session, "CurrentScreen", SharedSession.Screen.Start);
-            Invoke(session, "RecoverGameInitialization", runner, ExpectedError);
-            await WaitUntil(() => !session.IsBusy && !runner.IsRunning, 10f);
-            Check(expectedErrors == 1 && GetField(session, "runner") == null &&
-                session.CurrentScreen == SharedSession.Screen.Start && session.Status.Contains("다시 연결"),
-                "게임 초기화 실패 시 Runner 종료와 재접속 안내 및 입력 잠금 해제");
-        }
-        finally
-        {
-            // 다음 실행에 시험 로그 필터가 남지 않도록 원래 구독 복원
-            Application.logMessageReceived -= capture;
-            Application.logMessageReceived += CountErrors;
-        }
-    }
 }
 #endif

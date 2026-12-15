@@ -82,6 +82,9 @@ public sealed class ExperienceBox : NetworkBehaviour
     internal int CurrentHealth => IsAvailable ? MaxHealth - DisplayDamageTaken : 0;
     internal event Action<int, int, bool> DamageDisplayed;
 
+    // 명중 위치와 탄환 방향을 흔들림 연출에 전달하는 통지
+    internal event Action<Vector2, Vector2> Impact;
+
 
     // 씬에 연결된 박스와 경험치 외형 검증
     private void Awake()
@@ -151,8 +154,8 @@ public sealed class ExperienceBox : NetworkBehaviour
     }
 
 
-    // 원격 발사자 화면에서 확정 전 피해 숫자와 파괴 연출을 먼저 표시
-    internal void PreviewDamage(int shotId, int damage)
+    // 원격 발사자 화면에서 확정 전 피해 숫자와 명중 및 파괴 연출을 먼저 표시
+    internal void PreviewDamage(int shotId, int damage, Vector2 hitOffset, Vector2 direction)
     {
         // 상태 권한 화면은 즉시 확정하므로 원격 발사자 화면만 예측
         if (!IsAvailable || Object.HasStateAuthority || this.isDeathDrop || damage <= 0)
@@ -172,6 +175,7 @@ public sealed class ExperienceBox : NetworkBehaviour
         this.predictedDamageTaken = baseTaken + appliedDamage;
         this.damagePredictionExpiresAt = Time.unscaledTimeAsDouble + DamagePredictionTimeout;
         DamageDisplayed?.Invoke(shotId, appliedDamage, false);
+        Impact?.Invoke(hitOffset, direction);
 
         // 예측 파괴 시 다음 드랍 순번의 연출을 확정 전에 시작
         if (this.predictedDamageTaken >= MaxHealth)
@@ -183,7 +187,7 @@ public sealed class ExperienceBox : NetworkBehaviour
 
 
     // 박스 상태 권한에서 탄환 피해와 드랍 확정
-    internal void ApplyDamage(int damage, PlayerRef attacker, int shotId)
+    internal void ApplyDamage(int damage, PlayerRef attacker, int shotId, Vector2 hitOffset, Vector2 direction)
     {
         // 상태 권한만 피해 확정
         if (!IsAvailable || !Object.HasStateAuthority)
@@ -196,7 +200,7 @@ public sealed class ExperienceBox : NetworkBehaviour
         {
             if (attacker != PlayerRef.None)
             {
-                RPC_ShowDamage(0, attacker, shotId);
+                RPC_ShowDamage(0, attacker, shotId, hitOffset, direction);
             }
 
             return;
@@ -212,8 +216,8 @@ public sealed class ExperienceBox : NetworkBehaviour
             RespawnTimer = TickTimer.CreateFromSeconds(Runner, this.respawnDelay);
         }
 
-        // 체력 스냅샷 사이에 여러 번 맞아도 각 피해 숫자를 참가자 전원에게 전달
-        RPC_ShowDamage(appliedDamage, attacker, shotId);
+        // 체력 스냅샷 사이에 여러 번 맞아도 각 피해 숫자와 명중 연출을 참가자 전원에게 전달
+        RPC_ShowDamage(appliedDamage, attacker, shotId, hitOffset, direction);
     }
 
 
@@ -236,11 +240,12 @@ public sealed class ExperienceBox : NetworkBehaviour
     }
 
 
-    // 상태 권한이 확정한 실제 피해 수치를 로컬 HUD에 전달
+    // 상태 권한이 확정한 실제 피해 수치와 명중 정보를 로컬 HUD와 흔들림 연출에 전달
     [Rpc(RpcSources.StateAuthority, RpcTargets.All, TickAligned = false)]
-    private void RPC_ShowDamage(int damage, PlayerRef attacker, int shotId, RpcInfo info = default)
+    private void RPC_ShowDamage(int damage, PlayerRef attacker, int shotId, Vector2 hitOffset, Vector2 direction,
+        RpcInfo info = default)
     {
-        // 피해를 예측한 원격 발사자 화면은 기존 숫자를 확정값으로 보정
+        // 피해를 예측한 원격 발사자 화면은 연출 중복 없이 기존 숫자만 확정값으로 보정
         if (attacker != PlayerRef.None && attacker == Runner.LocalPlayer && !info.IsInvokeLocal)
         {
             DamageDisplayed?.Invoke(shotId, damage, true);
@@ -251,6 +256,7 @@ public sealed class ExperienceBox : NetworkBehaviour
         if (damage > 0)
         {
             DamageDisplayed?.Invoke(0, damage, false);
+            Impact?.Invoke(hitOffset, direction);
         }
     }
 

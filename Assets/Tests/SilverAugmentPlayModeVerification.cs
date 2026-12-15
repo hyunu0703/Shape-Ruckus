@@ -139,10 +139,9 @@ public static partial class SilverAugmentPlayModeVerification
 
             if (SessionState.GetBool(BugFixesOnlyKey, false))
             {
-                // 변경된 공격과 명중 보상 및 초기화 실패 복구 경로에 검증 범위 한정
+                // 변경된 공격과 명중 보상 경로에 검증 범위 한정
                 await VerifyAttackAndMovement();
                 await VerifyApprovalAndGiantRewards();
-                await VerifyInitializationRecovery();
                 Check(errorCount == 0, "버그 회귀 플레이 중 예상하지 않은 오류 로그 없음");
                 exitCode = 0;
                 return;

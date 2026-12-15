@@ -17,6 +17,7 @@ public sealed class WaitRoomPlayerHud : MonoBehaviour
     [SerializeField] private TMP_FontAsset nicknameFont;
     [SerializeField] private TMP_FontAsset healthFont;
     [SerializeField] private Material healthMaterialPreset;
+    [SerializeField] private Material nicknameMaterialPreset;
 
     // 플레이어의 원형 레벨 배지 외형과 표시 객체
     [SerializeField] private Sprite levelDiscSprite;
@@ -62,7 +63,7 @@ public sealed class WaitRoomPlayerHud : MonoBehaviour
 
     // 닉네임 위치와 최대 글자 크기
     private const float NicknameOffset = 1.35f;
-    private const float NicknameFontSize = 2.6f;
+    private const float NicknameFontSize = 3.6f;
 
     // 닉네임 위 피해 수치 표시 간격과 수명
     private const int MaxDamageLabels = 5;
@@ -115,7 +116,7 @@ public sealed class WaitRoomPlayerHud : MonoBehaviour
 
         if (this.barSprite == null || this.nicknameFont == null ||
             this.healthFont == null || this.healthMaterialPreset == null ||
-            (!isBoxHud && (this.health == null || (!isFixedTarget && (this.shooting == null || this.player == null)))))
+            (!isBoxHud && (this.health == null || this.nicknameMaterialPreset == null || (!isFixedTarget && (this.shooting == null || this.player == null)))))
         {
             Debug.LogError("WaitRoomPlayerHud의 상태 또는 표시 에셋 참조 누락", this);
             enabled = false;
@@ -170,7 +171,12 @@ public sealed class WaitRoomPlayerHud : MonoBehaviour
             return;
         }
 
+        // 체력 수치와 같은 폰트와 검은 외곽선의 흰색 굵은 닉네임 표시
         this.nicknameLabel = CreateLabel("Player Nickname", NicknameOffset, NicknameFontSize);
+        this.nicknameLabel.font = this.healthFont;
+        this.nicknameLabel.fontSharedMaterial = this.nicknameMaterialPreset;
+        this.nicknameLabel.color = Color.white;
+        this.nicknameLabel.fontStyle = FontStyles.Bold;
         this.nicknameLabel.text = this.fixedNickname ?? string.Empty;
 
         // 플레이어만 체력바 옆에 레벨 배지 표시
