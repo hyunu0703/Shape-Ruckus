@@ -1,14 +1,15 @@
+using TMPro;
 using UnityEngine;
 using UnityEngine.InputSystem;
 using UnityEngine.UI;
 
 /// <summary>
-/// 메인 메뉴에서 시작 캐릭터의 아트와 도감 정보를 탐색하는 캐러셀
+/// 메인 메뉴에서 시작 캐릭터를 탐색하고 선택과 표정을 표시하는 캐러셀
 /// </summary>
 public sealed class CharacterCatalog : MonoBehaviour
 {
     /// <summary>
-    /// 같은 캐릭터의 아트와 정보 카드 연결
+    /// 캐릭터별 초상화와 정보 카드 연결 및 미리보기 표정 보관
     /// </summary>
     [System.Serializable]
     private sealed class Entry
@@ -16,17 +17,45 @@ public sealed class CharacterCatalog : MonoBehaviour
         // 캐릭터별 표시 참조
         [SerializeField] private Image portrait;
         [SerializeField] private GameObject information;
+        [SerializeField] private Image expressionOverlay;
+        [SerializeField] private Sprite[] expressions;
+        private int expressionIndex;
 
         public Image Portrait => this.portrait;
         public GameObject Information => this.information;
+        public bool HasExpressions => this.expressionOverlay != null && this.expressions != null &&
+            this.expressions.Length > 1;
+
+
+        // 현재 캐릭터의 미리보기 표정을 다음 표정으로 전환
+        public void CycleExpression()
+        {
+            // 빈 스프라이트 차례에는 원본 초상화의 표정 표시
+            this.expressionIndex = (this.expressionIndex + 1) % this.expressions.Length;
+            Sprite expression = this.expressions[this.expressionIndex];
+            this.expressionOverlay.sprite = expression;
+            this.expressionOverlay.enabled = expression != null;
+        }
     }
 
     // 씬에 구성된 시작 캐릭터와 탐색 버튼
     [SerializeField] private Entry[] entries;
     [SerializeField] private PressFeedbackButton previousButton;
     [SerializeField] private PressFeedbackButton nextButton;
-    private int selectedIndex;
+    private int previewIndex;
     private bool isReady;
+
+    // 확정 선택과 현재 미리보기의 표정 조작
+    private const int NoCharacterSelected = -1;
+    [SerializeField] private PressFeedbackButton selectButton;
+    [SerializeField] private TMP_Text selectButtonLabel;
+    [SerializeField] private Color selectedCharacterColor;
+    [SerializeField] private Image selectButtonDepth;
+    [SerializeField] private Color selectedDepthColor;
+    [SerializeField] private PressFeedbackButton expressionButton;
+    private Color unselectedCharacterColor;
+    private Color unselectedDepthColor;
+    private int selectedIndex = NoCharacterSelected;
 
     // 메인 메뉴 기준 해상도와 안쪽 배치 영역
     private const float ReferenceWidth = 1280f;
@@ -46,31 +75,37 @@ public sealed class CharacterCatalog : MonoBehaviour
     // 화면을 열기 전에 도감 연결 확인
     private void Awake()
     {
-        // 탐색 버튼과 표시 가능한 캐릭터 구성 확인
+        // 캐릭터 표시와 조작에 필요한 참조 확인
         this.viewport = transform as RectTransform;
 
         if (this.viewport == null || this.layout == null || this.portraitViewport == null ||
             this.previousButton == null || this.nextButton == null ||
+            this.selectButton == null || this.selectButton.targetGraphic == null ||
+            this.selectButtonLabel == null || this.selectButtonDepth == null || this.expressionButton == null ||
             this.entries == null || this.entries.Length == 0)
         {
-            Debug.LogError("CharacterCatalog의 캐릭터 또는 탐색 버튼 참조 누락", this);
+            Debug.LogError("CharacterCatalog의 캐릭터 또는 조작 버튼 참조 누락", this);
             enabled = false;
             return;
         }
 
         foreach (var entry in this.entries)
         {
-            if (entry == null || entry.Portrait == null || entry.Information == null)
+            if (entry == null || entry.Portrait == null || entry.Information == null || !entry.HasExpressions)
             {
-                Debug.LogError("CharacterCatalog의 아트 또는 정보 카드 참조 누락", this);
+                Debug.LogError("CharacterCatalog의 아트, 표정 또는 정보 카드 설정 누락", this);
                 enabled = false;
                 return;
             }
         }
 
-        // 눌림 효과 재생 중에도 캐릭터 선택을 즉시 전달
+        // 눌림 효과를 유지하며 입력 시점에 보던 캐릭터에 동작 적용
         this.previousButton.InvokeImmediately = true;
         this.nextButton.InvokeImmediately = true;
+        this.selectButton.InvokeImmediately = true;
+        this.expressionButton.InvokeImmediately = true;
+        this.unselectedCharacterColor = this.selectButton.targetGraphic.color;
+        this.unselectedDepthColor = this.selectButtonDepth.color;
         this.isReady = true;
     }
 
@@ -78,21 +113,25 @@ public sealed class CharacterCatalog : MonoBehaviour
     // 표시 상태 초기화 및 탐색 버튼 연결
     private void OnEnable()
     {
-        // 현재 선택 표시와 활성 상태의 버튼 입력 연결
+        // 현재 미리보기 위치와 정보 카드 표시 복원
         UpdateLayout();
-        this.slidePosition = this.selectedIndex;
-        this.slideDestination = this.selectedIndex;
+        this.slidePosition = this.previewIndex;
+        this.slideDestination = this.previewIndex;
         UpdatePortraitPositions();
 
         for (int index = 0; index < this.entries.Length; index++)
         {
-            this.entries[index].Information.SetActive(index == this.selectedIndex);
+            this.entries[index].Information.SetActive(index == this.previewIndex);
         }
 
+        // 확정 선택 표시 및 활성 상태의 버튼 입력 연결
+        RenderSelection();
         this.previousButton.gameObject.SetActive(this.entries.Length > 1);
         this.nextButton.gameObject.SetActive(this.entries.Length > 1);
         this.previousButton.onClick.AddListener(SelectPrevious);
         this.nextButton.onClick.AddListener(SelectNext);
+        this.selectButton.onClick.AddListener(SelectCharacter);
+        this.expressionButton.onClick.AddListener(ChangeExpression);
     }
 
 
@@ -113,6 +152,16 @@ public sealed class CharacterCatalog : MonoBehaviour
         if (this.nextButton != null)
         {
             this.nextButton.onClick.RemoveListener(SelectNext);
+        }
+
+        if (this.selectButton != null)
+        {
+            this.selectButton.onClick.RemoveListener(SelectCharacter);
+        }
+
+        if (this.expressionButton != null)
+        {
+            this.expressionButton.onClick.RemoveListener(ChangeExpression);
         }
     }
 
@@ -207,10 +256,39 @@ public sealed class CharacterCatalog : MonoBehaviour
         this.slideDestination += direction;
         this.transitionTime = 0f;
 
-        // 정보 카드는 입력 시점의 새 선택으로 갱신
-        this.entries[this.selectedIndex].Information.SetActive(false);
-        this.selectedIndex = (this.selectedIndex + direction + count) % count;
-        this.entries[this.selectedIndex].Information.SetActive(true);
+        // 정보 카드와 선택 문구를 입력 시점의 새 미리보기로 갱신
+        this.entries[this.previewIndex].Information.SetActive(false);
+        this.previewIndex = (this.previewIndex + direction + count) % count;
+        this.entries[this.previewIndex].Information.SetActive(true);
+        RenderSelection();
+    }
+
+
+    // 미리보기 캐릭터를 로비 선택으로 확정
+    private void SelectCharacter()
+    {
+        // 목록에서 한 캐릭터만 확정 상태로 보관
+        this.selectedIndex = this.previewIndex;
+        RenderSelection();
+    }
+
+
+    // 현재 미리보기 캐릭터의 표정 전환
+    private void ChangeExpression()
+    {
+        // 해당 초상화의 오버레이만 변경
+        this.entries[this.previewIndex].CycleExpression();
+    }
+
+
+    // 현재 미리보기의 확정 여부를 버튼 문구와 색상으로 표시
+    private void RenderSelection()
+    {
+        // 미리보기의 확정 여부에 맞춰 문구와 버튼 색상 갱신
+        bool isSelected = this.previewIndex == this.selectedIndex;
+        this.selectButtonLabel.text = isSelected ? "선택됨" : "선택";
+        this.selectButton.targetGraphic.color = isSelected ? this.selectedCharacterColor : this.unselectedCharacterColor;
+        this.selectButtonDepth.color = isSelected ? this.selectedDepthColor : this.unselectedDepthColor;
     }
 
 
@@ -225,8 +303,8 @@ public sealed class CharacterCatalog : MonoBehaviour
         if (this.slidePosition == this.slideDestination)
         {
             // 같은 화면 위치에서 이동 좌표를 실제 목록 범위로 정리
-            this.slidePosition = this.selectedIndex;
-            this.slideDestination = this.selectedIndex;
+            this.slidePosition = this.previewIndex;
+            this.slideDestination = this.previewIndex;
         }
 
         UpdatePortraitPositions();
