@@ -161,6 +161,7 @@ public static partial class SilverAugmentPlayModeVerification
             }
 
             SetProperty(player, "ConfirmedLevelIndex", 2);
+            SetDead(player, true);
             player.GetAugmentOption(3, 1);
             ((int[])GetField(player, "rerollOptions"))[0] = candidate;
             SetField(player, "lastAugmentSelectionFrame", -1);

@@ -32,6 +32,7 @@ public static partial class SilverAugmentPlayModeVerification
         ChooseDiamond(player, DiamondAugmentCatalog.Id.SingleRound);
         Check(!player.IsSelectableAugment((int)GoldAugmentCatalog.Id.ReserveMagazine), "단발 집중 보유 시 예비 탄창 제외");
         SetProperty(player, "ConfirmedLevelIndex", 5);
+        SetDead(player, true);
         bool allValid = true;
         bool sawDiamond = false;
 
@@ -397,21 +398,8 @@ public static partial class SilverAugmentPlayModeVerification
     // 실제 선택 검증 경로로 지정한 다이아 시험 후보 선택
     private static void ChooseDiamond(PlayerRoomState player, DiamondAugmentCatalog.Id id)
     {
-        // 장시간 성장 대신 레벨만 준비하고 실제 보유 변경은 기존 선택 API 사용
-        int level = player.GetPendingAugmentLevel();
-
-        while (level == 0)
-        {
-            SetProperty(player, "ConfirmedLevelIndex", (int)GetProperty(player, "ConfirmedLevelIndex") + 1);
-            level = player.GetPendingAugmentLevel();
-        }
-
-        player.GetAugmentOption(level, 1);
-        ((int[])GetField(player, "rerollOptions"))[0] = (int)id;
-        SetField(player, "lastAugmentSelectionFrame", -1);
-        Check(player.TrySelectAugment(level, 1), "시험 다이아 선택: " + DiamondAugmentCatalog.Get((int)id).Name);
-        player.RefreshMaxHealth();
-        SetField(player, "lastAugmentSelectionFrame", -1);
+        // 다이아 식별자와 표시 이름을 공통 선택 경로에 전달
+        ChooseCandidate(player, (int)id, "시험 다이아 선택: " + DiamondAugmentCatalog.Get((int)id).Name);
     }
 
 

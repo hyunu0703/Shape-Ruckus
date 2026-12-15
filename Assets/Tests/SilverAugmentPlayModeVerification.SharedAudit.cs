@@ -155,6 +155,7 @@ public static partial class SilverAugmentPlayModeVerification
             var font = (TMP_FontAsset)GetField(source.GetComponent<WaitRoomPlayerHud>(), "nicknameFont");
             var view = new AugmentSelectionView(canvasObject.transform, session, font);
             SetProperty(source, "ConfirmedLevelIndex", 2);
+            SetDead(source, true);
             source.GetAugmentOption(3, 1);
             ((int[])GetField(source, "rerollOptions"))[0] = (int)SilverAugmentCatalog.Id.QuickReload;
             view.Bind(source);
@@ -168,6 +169,7 @@ public static partial class SilverAugmentPlayModeVerification
             await QueueMouseClick(mouse, point);
             await WaitUntil(() => source.HasSilverAugment(SilverAugmentCatalog.Id.QuickReload), 3f);
             Check(source.GetPendingAugmentLevel() == 0, "실제 마우스 포인터 입력으로 증강 카드 선택");
+            SetDead(source, false);
             view.Bind(null);
             UnityEngine.Object.Destroy(canvasObject);
             canvasObject = null;

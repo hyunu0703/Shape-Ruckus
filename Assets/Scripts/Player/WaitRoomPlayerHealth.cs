@@ -47,7 +47,7 @@ public sealed class WaitRoomPlayerHealth : NetworkBehaviour
     private int HealthRevision { get; set; }
     [Networked]
     private TickTimer RecoveryTimer { get; set; }
-    [Networked]
+    [Networked, OnChangedRender(nameof(OnStateChanged))]
     private LifeState State { get; set; }
     [Networked]
     private TickTimer StateTimer { get; set; }
@@ -386,6 +386,17 @@ public sealed class WaitRoomPlayerHealth : NetworkBehaviour
 
         this.pendingDamage.Clear();
         this.pendingTotal = 0;
+    }
+
+
+    // 사망과 부활에 맞춘 증강창 열기와 닫기 요청
+    private void OnStateChanged()
+    {
+        // 증강이 없는 허수아비 제외
+        if (this.player != null)
+        {
+            this.player.OnLifeStateChanged();
+        }
     }
 
 

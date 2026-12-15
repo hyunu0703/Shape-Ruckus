@@ -173,6 +173,7 @@ public static partial class SilverAugmentPlayModeVerification
 
             await VerifyShieldOverlay();
             await VerifySelection();
+            await VerifyDeathSelection();
             await VerifyAttackAndMovement();
             await VerifyHealing();
             await VerifyShield();
@@ -294,8 +295,10 @@ public static partial class SilverAugmentPlayModeVerification
         player.AddExperience();
         player.AddExperience();
         player.AddExperience();
-        await WaitUntil(() => player.GetPendingAugmentLevel() == 3, 5f);
-        await Wait(0.35f);
+        await WaitUntil(() => (int)GetProperty(player, "ConfirmedLevelIndex") >= 2, 5f);
+        Check(player.GetPendingAugmentLevel() == 0 && !player.BlocksCombatInput, "생존 중 3레벨 도달 시 증강 선택 보류");
+        SetDead(player, true);
+        await Wait(0.5f);
         int first = player.GetAugmentOption(3, 1);
         int second = player.GetAugmentOption(3, 2);
         int third = player.GetAugmentOption(3, 3);
@@ -324,6 +327,59 @@ public static partial class SilverAugmentPlayModeVerification
         SetProperty(player, "ConfirmedLevelIndex", 5);
         Check(player.GetAugmentOption(6, 1) != rerolled && player.GetAugmentOption(6, 2) != rerolled &&
             player.GetAugmentOption(6, 3) != rerolled, "다음 레벨에서 기보유 증강 후보 제외");
+        view.Bind(null);
+        UnityEngine.Object.Destroy(canvasObject);
+        ClearPlayers();
+    }
+
+
+    // 생존 중 누적된 증강의 사망 시 연속 선택과 부활 후 이월 검증
+    private static async Task VerifyDeathSelection()
+    {
+        // 실제 피해와 부활 타이머로 사망 구간을 구성하고 실제 선택창 연결
+        PlayerRoomState player = SpawnPlayer();
+        var health = player.GetComponent<WaitRoomPlayerHealth>();
+        var attacker = SpawnPlayer().GetComponent<WaitRoomPlayerHealth>();
+        SetField(health, "respawnPoint", attacker.transform);
+        var canvasObject = new GameObject("Death Verification Canvas", typeof(Canvas));
+        var font = (TMP_FontAsset)GetField(player.GetComponent<WaitRoomPlayerHud>(), "nicknameFont");
+        var view = new AugmentSelectionView(canvasObject.transform, session, font);
+        GameObject overlay = canvasObject.transform.Find("Augment Selection").gameObject;
+        view.Bind(player);
+
+        // 9레벨까지 생존한 상태의 선택 보류 확인
+        SetProperty(player, "ConfirmedLevelIndex", 8);
+        await Wait(0.2f);
+        Check(!overlay.activeSelf && player.GetPendingAugmentLevel() == 0 && !player.BlocksCombatInput,
+            "9레벨까지 생존 중 증강창 숨김과 조작 유지");
+
+        // 한 번의 사망에서 3·6·9레벨 증강을 순서대로 선택
+        Damage(health, attacker, health.CurrentHealth);
+
+        foreach (int level in new[] { 3, 6, 9 })
+        {
+            await WaitUntil(() => overlay.activeSelf && player.GetPendingAugmentLevel() == level, 1f);
+            await WaitUntil(() => GetField(view, "cardAnimation") == null, 1f);
+            int candidate = player.GetAugmentOption(level, 1);
+            FindButton(canvasObject, "증강 1").onClick.Invoke();
+            await WaitUntil(() => player.HasAugment(candidate), 1f);
+            Check(health.IsDead, $"사망 중 {level}레벨 누적 증강 선택");
+        }
+
+        Check(!overlay.activeSelf && player.GetPendingAugmentLevel() == 0, "누적 증강 세 번 선택 후 증강창 닫힘");
+        await WaitUntil(() => health.CanUseAugments, 10f);
+
+        // 선택하지 않고 부활한 증강의 숨김과 다음 사망 이월 확인
+        SetProperty(player, "ConfirmedLevelIndex", 11);
+        Damage(health, attacker, health.CurrentHealth);
+        await WaitUntil(() => overlay.activeSelf, 1f);
+        int carried = player.GetAugmentOption(12, 1);
+        await WaitUntil(() => health.CanUseAugments, 10f);
+        Check(!overlay.activeSelf && !player.BlocksCombatInput, "미선택 부활 시 증강창 닫힘과 조작 복구");
+        Damage(health, attacker, health.CurrentHealth);
+        await WaitUntil(() => overlay.activeSelf, 1f);
+        Check(player.GetPendingAugmentLevel() == 12 && player.GetAugmentOption(12, 1) == carried,
+            "미선택 증강과 후보의 다음 사망 이월");
         view.Bind(null);
         UnityEngine.Object.Destroy(canvasObject);
         ClearPlayers();
@@ -558,6 +614,7 @@ public static partial class SilverAugmentPlayModeVerification
         Choose(player, SilverAugmentCatalog.Id.SturdyFoundation);
         ChooseGold(player, GoldAugmentCatalog.Id.ReserveMagazine);
         SetProperty(player, "ConfirmedLevelIndex", 8);
+        SetDead(player, true);
 
         // 9레벨의 골드 전용 후보와 미보유 및 구현 상태 확인
         for (int iteration = 0; iteration < 40; iteration++)
@@ -880,29 +937,26 @@ public static partial class SilverAugmentPlayModeVerification
     // 시나리오에 필요한 후보만 고정하고 실제 선택 검증 경로 사용
     private static void Choose(PlayerRoomState player, SilverAugmentCatalog.Id id)
     {
-        // 장시간 성장 대신 선택 레벨만 준비하고 보유 상태 변경은 선택 API에 위임
-        int level = player.GetPendingAugmentLevel();
-
-        while (level == 0)
-        {
-            int index = (int)GetProperty(player, "ConfirmedLevelIndex");
-            SetProperty(player, "ConfirmedLevelIndex", index + 1);
-            level = player.GetPendingAugmentLevel();
-        }
-
-        player.GetAugmentOption(level, 1);
-        ((int[])GetField(player, "rerollOptions"))[0] = (int)id;
-        SetField(player, "lastAugmentSelectionFrame", -1);
-        Check(player.TrySelectAugment(level, 1), "시험 증강 선택: " + SilverAugmentCatalog.Get((int)id).Name);
-        player.RefreshMaxHealth();
-        SetField(player, "lastAugmentSelectionFrame", -1);
+        // 실버 식별자와 표시 이름을 공통 선택 경로에 전달
+        ChooseCandidate(player, (int)id, "시험 증강 선택: " + SilverAugmentCatalog.Get((int)id).Name);
     }
 
 
     // 시나리오의 골드 후보를 고정하고 실제 선택 검증 경로 사용
     private static void ChooseGold(PlayerRoomState player, GoldAugmentCatalog.Id id)
     {
-        // 실제 전투 구현 후보만 선택하고 시험용 레벨 준비 후 체력 성장 반영
+        // 골드 식별자와 표시 이름을 공통 선택 경로에 전달
+        ChooseCandidate(player, (int)id, "시험 골드 선택: " + GoldAugmentCatalog.Get((int)id).Name);
+    }
+
+
+    // 사망 중에만 허용되는 선택을 거친 뒤 시험 전투용 생존 상태 복구
+    private static void ChooseCandidate(PlayerRoomState player, int candidate, string message)
+    {
+        // 장시간 성장 대신 레벨만 준비하고 보유 상태 변경은 선택 API에 위임
+        var health = player.GetComponent<WaitRoomPlayerHealth>();
+        int missingHealth = health.MaxHealth - health.CurrentHealth;
+        SetDead(player, true);
         int level = player.GetPendingAugmentLevel();
 
         while (level == 0)
@@ -913,11 +967,25 @@ public static partial class SilverAugmentPlayModeVerification
         }
 
         player.GetAugmentOption(level, 1);
-        ((int[])GetField(player, "rerollOptions"))[0] = (int)id;
+        ((int[])GetField(player, "rerollOptions"))[0] = candidate;
         SetField(player, "lastAugmentSelectionFrame", -1);
-        Check(player.TrySelectAugment(level, 1), "시험 골드 선택: " + GoldAugmentCatalog.Get((int)id).Name);
+        Check(player.TrySelectAugment(level, 1), message);
         player.RefreshMaxHealth();
         SetField(player, "lastAugmentSelectionFrame", -1);
+
+        // 사망 중 늘어난 최대 체력을 기존 피해량 기준의 현재 체력에 반영
+        SetDead(player, false);
+        SetProperty(health, "CurrentHealth", Mathf.Max(1, health.MaxHealth - missingHealth));
+    }
+
+
+    // 피해와 부활 대기 없이 선택 시험에 필요한 사망 상태만 전환
+    private static void SetDead(PlayerRoomState player, bool isDead)
+    {
+        // 비공개 생존 상태를 시험에서만 직접 지정
+        var health = player.GetComponent<WaitRoomPlayerHealth>();
+        Type stateType = GetProperty(health, "State").GetType();
+        SetProperty(health, "State", Enum.Parse(stateType, isDead ? "Dead" : "Alive"));
     }
 
 

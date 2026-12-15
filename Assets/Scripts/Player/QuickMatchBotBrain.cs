@@ -100,6 +100,12 @@ internal sealed class QuickMatchBotBrain : MonoBehaviour
     // 상태 권한 이동 틱에서 행동을 평가하고 경로 방향 반환
     internal Vector2 ReadMovement(SharedSession session, Vector2 bodyExtents)
     {
+        // 사망 중 행동 중단 전에 누적 증강을 틱마다 하나씩 선택
+        if (enabled)
+        {
+            this.player.SelectBotAugment();
+        }
+
         // 정지와 승계 시 이전 생명의 목표 및 경로 폐기
         if (!enabled || session == null || session.CurrentMap == null || !session.IsCombatActive ||
             !this.player.IsBot || !this.player.Object.HasStateAuthority || this.health.IsDead || this.health.IsStunned)
@@ -112,8 +118,7 @@ internal sealed class QuickMatchBotBrain : MonoBehaviour
             return Vector2.zero;
         }
 
-        // 증강의 선택 잠금 해제와 슬롯별 첫 판단 시점 분산
-        this.player.SelectBotAugment();
+        // 슬롯별 첫 판단 시점 분산
         this.map = session.CurrentMap;
         double now = this.player.Runner.SimulationTime;
 

@@ -239,7 +239,7 @@ public sealed class PlayerRoomState : NetworkBehaviour
     // 보유 후보 중 하나를 기존 증강 적용 경로로 확정
     internal void SelectBotAugment()
     {
-        // 레벨별 증강 선택 잠금 해제
+        // 사망 중에만 조회되는 누적 증강 중 가장 낮은 레벨 선택
         int level = GetPendingAugmentLevel();
 
         if (level > 0)
@@ -383,10 +383,16 @@ public sealed class PlayerRoomState : NetworkBehaviour
     }
 
 
-    // 선택 가능한 가장 이른 기준 레벨 조회
+    // 사망 중 선택 가능한 가장 이른 기준 레벨 조회
     internal int GetPendingAugmentLevel()
     {
-        // 레벨업이 연속으로 확정되어도 앞선 미선택 슬롯부터 표시
+        // 생존 중에는 미선택 슬롯을 유지한 채 다음 사망까지 선택 보류
+        if (this.health == null || !this.health.IsDead)
+        {
+            return 0;
+        }
+
+        // 생존 중 쌓인 미선택 슬롯을 낮은 레벨부터 연속 제공
         int level = ConfirmedLevelIndex + 1;
 
         for (int slot = 0; slot < AugmentLevels.Length && AugmentLevels[slot] <= level; slot++)
@@ -755,6 +761,14 @@ public sealed class PlayerRoomState : NetworkBehaviour
     private void OnConfirmedLevelChanged()
     {
         // Fusion 렌더 단계에서 현재 선택 가능 레벨 재조회 요청
+        AugmentSelectionChanged?.Invoke();
+    }
+
+
+    // 사망과 부활 시 구독 중인 증강창 갱신
+    internal void OnLifeStateChanged()
+    {
+        // 체력의 생존 상태 변경을 선택 가능 레벨 재조회로 전달
         AugmentSelectionChanged?.Invoke();
     }
 
