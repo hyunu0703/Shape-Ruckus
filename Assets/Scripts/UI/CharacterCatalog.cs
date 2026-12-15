@@ -1,3 +1,4 @@
+using System.Collections.Generic;
 using TMPro;
 using UnityEngine;
 using UnityEngine.InputSystem;
@@ -18,23 +19,37 @@ public sealed class CharacterCatalog : MonoBehaviour
         [SerializeField] private Image portrait;
         [SerializeField] private GameObject information;
         [SerializeField] private Image expressionOverlay;
-        [SerializeField] private Sprite[] expressions;
+
+        // 도형별 로컬 표정 저장
+        [SerializeField] private string expressionPreferenceKey;
         private int expressionIndex;
 
         public Image Portrait => this.portrait;
         public GameObject Information => this.information;
-        public bool HasExpressions => this.expressionOverlay != null && this.expressions != null &&
-            this.expressions.Length > 1;
+        public bool HasExpressionOverlay => this.expressionOverlay != null;
+        public string ExpressionPreferenceKey => this.expressionPreferenceKey;
+
+
+        // 도형에 저장된 표정 복원
+        public void RestoreExpression(Sprite[] expressions)
+        {
+            // 이름으로 저장된 표정 검색 및 누락 시 목록 첫 표정 사용
+            string spriteName = PlayerPrefs.GetString(this.expressionPreferenceKey);
+            int savedIndex = System.Array.FindIndex(expressions, expression => expression.name == spriteName);
+            this.expressionIndex = Mathf.Max(savedIndex, 0);
+            this.expressionOverlay.sprite = expressions[this.expressionIndex];
+        }
 
 
         // 현재 캐릭터의 미리보기 표정을 다음 표정으로 전환
-        public void CycleExpression()
+        public void CycleExpression(Sprite[] expressions)
         {
-            // 빈 스프라이트 차례에는 원본 초상화의 표정 표시
-            this.expressionIndex = (this.expressionIndex + 1) % this.expressions.Length;
-            Sprite expression = this.expressions[this.expressionIndex];
+            // 순환한 표정을 해당 도형의 오버레이와 저장 키에 반영
+            this.expressionIndex = (this.expressionIndex + 1) % expressions.Length;
+            Sprite expression = expressions[this.expressionIndex];
             this.expressionOverlay.sprite = expression;
-            this.expressionOverlay.enabled = expression != null;
+            PlayerPrefs.SetString(this.expressionPreferenceKey, expression.name);
+            PlayerPrefs.Save();
         }
     }
 
@@ -53,6 +68,7 @@ public sealed class CharacterCatalog : MonoBehaviour
     [SerializeField] private Image selectButtonDepth;
     [SerializeField] private Color selectedDepthColor;
     [SerializeField] private PressFeedbackButton expressionButton;
+    [SerializeField] private Sprite[] expressions;
     private Color unselectedCharacterColor;
     private Color unselectedDepthColor;
     private int selectedIndex = NoCharacterSelected;
@@ -82,21 +98,46 @@ public sealed class CharacterCatalog : MonoBehaviour
             this.previousButton == null || this.nextButton == null ||
             this.selectButton == null || this.selectButton.targetGraphic == null ||
             this.selectButtonLabel == null || this.selectButtonDepth == null || this.expressionButton == null ||
-            this.entries == null || this.entries.Length == 0)
+            this.entries == null || this.entries.Length == 0 ||
+            this.expressions == null || this.expressions.Length == 0)
         {
             Debug.LogError("CharacterCatalog의 캐릭터 또는 조작 버튼 참조 누락", this);
             enabled = false;
             return;
         }
 
+        // 저장된 스프라이트 이름과 도형 키의 연결 검사
+        var expressionNames = new HashSet<string>();
+
+        foreach (var expression in this.expressions)
+        {
+            if (expression == null || !expressionNames.Add(expression.name))
+            {
+                Debug.LogError("CharacterCatalog의 표정 이미지 누락 또는 이름 중복", this);
+                enabled = false;
+                return;
+            }
+        }
+
+        var preferenceKeys = new HashSet<string>();
+
         foreach (var entry in this.entries)
         {
-            if (entry == null || entry.Portrait == null || entry.Information == null || !entry.HasExpressions)
+            if (entry == null || entry.Portrait == null || entry.Portrait.sprite == null ||
+                entry.Information == null || !entry.HasExpressionOverlay ||
+                string.IsNullOrWhiteSpace(entry.ExpressionPreferenceKey) ||
+                !preferenceKeys.Add(entry.ExpressionPreferenceKey))
             {
                 Debug.LogError("CharacterCatalog의 아트, 표정 또는 정보 카드 설정 누락", this);
                 enabled = false;
                 return;
             }
+        }
+
+        // 도형마다 저장된 표정을 표시한 뒤 입력 준비
+        foreach (var entry in this.entries)
+        {
+            entry.RestoreExpression(this.expressions);
         }
 
         // 눌림 효과를 유지하며 입력 시점에 보던 캐릭터에 동작 적용
@@ -277,7 +318,7 @@ public sealed class CharacterCatalog : MonoBehaviour
     private void ChangeExpression()
     {
         // 해당 초상화의 오버레이만 변경
-        this.entries[this.previewIndex].CycleExpression();
+        this.entries[this.previewIndex].CycleExpression(this.expressions);
     }
 
 
