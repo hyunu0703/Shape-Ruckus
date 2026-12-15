@@ -1,6 +1,7 @@
 import { getAuth } from 'firebase-admin/auth';
 import { FieldValue, getFirestore } from 'firebase-admin/firestore';
 import { getApp } from 'firebase-admin/app';
+import { shopItems } from './shop-items.js';
 
 const DemoProject = 'demo-shape-ruckus-auth';
 const LocalWebOrigin = 'http://127.0.0.1:8000';
@@ -47,7 +48,7 @@ async function grantPrototypeReward(request, response, allowedOrigin, enabled) {
   if (request.method !== 'POST') return response.sendStatus(405);
   if (!enabled) return response.status(403).json({ code: 'SHOP_DISABLED' });
   const { offer, requestId } = request.body ?? {};
-  if (!offers.has(offer) || typeof requestId !== 'string' || !/^[a-f0-9]{32}$/.test(requestId)) {
+  if ((!offers.has(offer) && !shopItems.has(offer)) || typeof requestId !== 'string' || !/^[a-f0-9]{32}$/.test(requestId)) {
     return response.status(400).json({ code: 'INVALID_INPUT' });
   }
 
@@ -62,6 +63,8 @@ async function grantPrototypeReward(request, response, allowedOrigin, enabled) {
 
   const db = getFirestore();
   const wallet = db.collection('wallets').doc(uid);
+  if (shopItems.has(offer)) return purchaseItem(response, db, wallet, uid, offer);
+
   const receipt = wallet.collection('prototypeGrants').doc(requestId);
   const { currency, amount } = offers.get(offer);
 
@@ -81,6 +84,26 @@ async function grantPrototypeReward(request, response, allowedOrigin, enabled) {
     return response.json({ uid });
   } catch (error) {
     console.error('Prototype wallet transaction failed', error.code);
+    return response.status(503).json({ code: 'WALLET_UNAVAILABLE' });
+  }
+}
+
+async function purchaseItem(response, db, wallet, uid, itemId) {
+  const { currency, price } = shopItems.get(itemId);
+
+  try {
+    const purchased = await db.runTransaction(async transaction => {
+      const balance = await transaction.get(wallet);
+      // Ownership itself is the receipt, so a retried purchase is never charged twice.
+      if (balance.get('items')?.includes(itemId)) return true;
+      if (!((balance.get(currency) ?? 0) >= price)) return false;
+
+      transaction.update(wallet, { [currency]: FieldValue.increment(-price), items: FieldValue.arrayUnion(itemId) });
+      return true;
+    });
+    return purchased ? response.json({ uid }) : response.status(402).json({ code: 'INSUFFICIENT_FUNDS' });
+  } catch (error) {
+    console.error('Prototype purchase transaction failed', error.code);
     return response.status(503).json({ code: 'WALLET_UNAVAILABLE' });
   }
 }

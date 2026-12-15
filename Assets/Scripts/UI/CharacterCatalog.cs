@@ -19,6 +19,10 @@ public sealed class CharacterCatalog : MonoBehaviour
         [SerializeField] private Image portrait;
         [SerializeField] private GameObject information;
         [SerializeField] private Image expressionOverlay;
+        [SerializeField] private GameObject lockIcon;
+
+        // 서버 지갑에 기록되는 캐릭터 상품 번호
+        [SerializeField] private string itemId;
 
         // 도형별 로컬 표정 저장
         [SerializeField] private string expressionPreferenceKey;
@@ -27,16 +31,28 @@ public sealed class CharacterCatalog : MonoBehaviour
         public Image Portrait => this.portrait;
         public GameObject Information => this.information;
         public Image ExpressionOverlay => this.expressionOverlay;
+        public GameObject LockIcon => this.lockIcon;
+        public string ItemId => this.itemId;
         public string ExpressionPreferenceKey => this.expressionPreferenceKey;
         public int ExpressionIndex => this.expressionIndex;
 
 
-        // 도형에 저장된 표정 복원
-        public void RestoreExpression(Sprite[] expressions)
+        // 사용할 수 있는 저장 표정 복원
+        public void RestoreExpression(Sprite[] expressions, int index)
         {
-            // 저장 순서를 미리보기 오버레이에 반영
-            this.expressionIndex = GetSavedExpressionIndex(expressions);
-            this.expressionOverlay.sprite = expressions[this.expressionIndex];
+            // 보유 확인을 마친 순서를 미리보기 오버레이에 반영
+            this.expressionIndex = index;
+            this.expressionOverlay.sprite = expressions[index];
+        }
+
+
+        // 미보유 캐릭터를 검은 실루엣과 잠금 아이콘으로 표시
+        public void SetLocked(bool isLocked)
+        {
+            // 본체는 윤곽만 남기고 얼굴은 숨김
+            this.portrait.color = isLocked ? Color.black : Color.white;
+            this.expressionOverlay.gameObject.SetActive(!isLocked);
+            this.lockIcon.SetActive(isLocked);
         }
 
 
@@ -46,7 +62,7 @@ public sealed class CharacterCatalog : MonoBehaviour
             // 이름으로 저장된 표정 검색 및 누락 시 목록 첫 표정 사용
             string spriteName = PlayerPrefs.GetString(this.expressionPreferenceKey);
             int savedIndex = System.Array.FindIndex(expressions, expression => expression.name == spriteName);
-            return Mathf.Max(savedIndex, 0);
+            return Mathf.Max(savedIndex, DefaultExpressionIndex);
         }
 
 
@@ -87,10 +103,14 @@ public sealed class CharacterCatalog : MonoBehaviour
     [SerializeField] private ExpressionPicker expressionPicker;
     [SerializeField] private Sprite[] expressions;
     internal int ExpressionCount => this.expressions?.Length ?? 0;
+    private const int DefaultExpressionIndex = 0;
     private Color unselectedCharacterColor;
     private Color unselectedDepthColor;
     private int selectedIndex = NoCharacterSelected;
-    internal bool HasSelectedCharacter => this.selectedIndex != NoCharacterSelected;
+    internal bool HasSelectedCharacter => this.selectedIndex != NoCharacterSelected && IsCharacterOwned(this.selectedIndex);
+
+    // 보유 상품 변경을 알리는 계정 세션
+    private SharedSession session;
 
     // 메인 메뉴 기준 해상도와 안쪽 배치 영역
     private const float ReferenceWidth = 1280f;
@@ -123,6 +143,53 @@ public sealed class CharacterCatalog : MonoBehaviour
     }
 
 
+    // 상점 진열 이미지와 같은 도형의 도감 순서 조회
+    internal int FindShapeIndex(Sprite shape)
+    {
+        // 일치하는 초상화가 없으면 -1 전달
+        return System.Array.FindIndex(this.entries, entry => entry.Portrait.sprite == shape);
+    }
+
+
+    // 서버 지갑에 기록되는 캐릭터 상품 번호 조회
+    internal string GetCharacterItemId(int index)
+    {
+        return this.entries[index].ItemId;
+    }
+
+
+    // 서버 지갑에 기록되는 표정 상품 번호 조회
+    internal string GetExpressionItemId(int index)
+    {
+        // 로컬 선택 저장값과 같은 스프라이트 이름 사용
+        return this.expressions[index].name;
+    }
+
+
+    // 현재 계정의 캐릭터 보유 여부 조회
+    internal bool IsCharacterOwned(int index)
+    {
+        return IsItemOwned(GetCharacterItemId(index));
+    }
+
+
+    // 현재 계정의 표정 보유 여부 조회
+    internal bool IsExpressionOwned(int index)
+    {
+        // 첫 구매 캐릭터에도 얼굴이 필요하므로 목록 첫 표정은 기본 제공
+        return index == DefaultExpressionIndex || IsItemOwned(GetExpressionItemId(index));
+    }
+
+
+    // 인증 세션이 보관한 서버 보유 목록 확인
+    private static bool IsItemOwned(string itemId)
+    {
+        // 게임 씬의 도감 프리팹에서도 같은 영속 세션 조회
+        SharedSession current = SharedSession.Instance;
+        return current != null && current.Auth != null && current.Auth.OwnsItem(itemId);
+    }
+
+
     // 초상화 크기를 1로 본 도형별 표정 위치 조회
     internal Vector2 GetExpressionOffset(int index)
     {
@@ -135,12 +202,30 @@ public sealed class CharacterCatalog : MonoBehaviour
     // 화면 생성 없이 저장된 선택 도형과 표정 순서 조회
     internal bool TryGetSavedSelection(out int characterIndex, out int expressionIndex)
     {
-        // 미선택과 범위를 벗어난 저장값은 실패와 첫 도형으로 전달
-        characterIndex = PlayerPrefs.GetInt(SelectionPreferenceKey, NoCharacterSelected);
-        bool hasSelection = characterIndex >= 0 && characterIndex < this.entries.Length;
+        // 미선택과 미보유 저장값은 실패와 첫 도형으로 전달
+        characterIndex = GetSavedCharacterIndex();
+        bool hasSelection = characterIndex != NoCharacterSelected && IsCharacterOwned(characterIndex);
         characterIndex = hasSelection ? characterIndex : 0;
-        expressionIndex = this.entries[characterIndex].GetSavedExpressionIndex(this.expressions);
+        expressionIndex = GetUsableExpressionIndex(this.entries[characterIndex]);
         return hasSelection;
+    }
+
+
+    // 이 기기에 저장된 캐릭터 순서 조회
+    private int GetSavedCharacterIndex()
+    {
+        // 목록 범위를 벗어난 저장값은 미선택으로 처리
+        int savedIndex = PlayerPrefs.GetInt(SelectionPreferenceKey, NoCharacterSelected);
+        return savedIndex >= 0 && savedIndex < this.entries.Length ? savedIndex : NoCharacterSelected;
+    }
+
+
+    // 도형에 저장된 표정 중 현재 계정이 사용할 수 있는 순서 조회
+    private int GetUsableExpressionIndex(Entry entry)
+    {
+        // 다른 계정에서 고른 미보유 표정은 기본 표정으로 대체
+        int savedIndex = entry.GetSavedExpressionIndex(this.expressions);
+        return IsExpressionOwned(savedIndex) ? savedIndex : DefaultExpressionIndex;
     }
 
 
@@ -163,7 +248,7 @@ public sealed class CharacterCatalog : MonoBehaviour
             return;
         }
 
-        // 저장된 스프라이트 이름과 도형 키의 연결 검사
+        // 저장된 스프라이트 이름과 도형 키 및 상품 번호의 연결 검사
         var expressionNames = new HashSet<string>();
 
         foreach (var expression in this.expressions)
@@ -182,6 +267,7 @@ public sealed class CharacterCatalog : MonoBehaviour
         {
             if (entry == null || entry.Portrait == null || entry.Portrait.sprite == null ||
                 entry.Information == null || entry.ExpressionOverlay == null ||
+                entry.LockIcon == null || string.IsNullOrWhiteSpace(entry.ItemId) ||
                 string.IsNullOrWhiteSpace(entry.ExpressionPreferenceKey) ||
                 !preferenceKeys.Add(entry.ExpressionPreferenceKey))
             {
@@ -191,18 +277,9 @@ public sealed class CharacterCatalog : MonoBehaviour
             }
         }
 
-        // 도형마다 저장된 표정을 표시한 뒤 입력 준비
-        foreach (var entry in this.entries)
-        {
-            entry.RestoreExpression(this.expressions);
-        }
-
-        // 이전에 확정한 도형을 선택 상태와 첫 미리보기로 복원
-        if (TryGetSavedSelection(out int savedCharacter, out _))
-        {
-            this.selectedIndex = savedCharacter;
-            this.previewIndex = savedCharacter;
-        }
+        // 이전에 확정한 도형을 첫 미리보기로 복원하고 보유 여부는 표시 시점에 확인
+        this.selectedIndex = GetSavedCharacterIndex();
+        this.previewIndex = Mathf.Max(this.selectedIndex, 0);
 
         // 보유 표정 목록에서 선택 요청을 받을 패널 구성
         if (!this.expressionPicker.Initialize(this.expressions, SelectExpression))
@@ -236,14 +313,34 @@ public sealed class CharacterCatalog : MonoBehaviour
             this.entries[index].Information.SetActive(index == this.previewIndex);
         }
 
-        // 확정 선택 표시 및 활성 상태의 버튼 입력 연결
-        RenderSelection();
+        // 보유 상태와 확정 선택 표시 및 활성 상태의 버튼 입력 연결
+        RenderOwnership();
         this.previousButton.gameObject.SetActive(this.entries.Length > 1);
         this.nextButton.gameObject.SetActive(this.entries.Length > 1);
         this.previousButton.onClick.AddListener(SelectPrevious);
         this.nextButton.onClick.AddListener(SelectNext);
         this.selectButton.onClick.AddListener(SelectCharacter);
         this.expressionButton.onClick.AddListener(ToggleExpressionPicker);
+
+        // 첫 실행의 세션 연결은 Start에서 처리
+        if (this.session != null)
+        {
+            this.session.Changed += RenderOwnership;
+        }
+    }
+
+
+    // 세션 초기화 이후 보유 상품 변경 구독
+    private void Start()
+    {
+        // 세션 누락 오류는 MainMenuUI에서 안내하고 도감은 잠금 상태 유지
+        this.session = SharedSession.Instance;
+
+        if (this.session != null)
+        {
+            this.session.Changed += RenderOwnership;
+            RenderOwnership();
+        }
     }
 
 
@@ -254,6 +351,11 @@ public sealed class CharacterCatalog : MonoBehaviour
         if (!this.isReady)
         {
             return;
+        }
+
+        if (this.session != null)
+        {
+            this.session.Changed -= RenderOwnership;
         }
 
         if (this.previousButton != null)
@@ -416,6 +518,12 @@ public sealed class CharacterCatalog : MonoBehaviour
     // 패널의 선택 요청을 현재 도형에 적용
     private void SelectExpression(int index)
     {
+        // 미보유 표정의 선택 요청 차단
+        if (!IsExpressionOwned(index))
+        {
+            return;
+        }
+
         // 미리보기 도형의 저장값을 갱신한 뒤 선택 테두리에 반영
         var entry = this.entries[this.previewIndex];
         entry.SelectExpression(this.expressions, index);
@@ -432,9 +540,41 @@ public sealed class CharacterCatalog : MonoBehaviour
     }
 
 
-    // 현재 미리보기의 확정 여부를 버튼 문구와 색상으로 표시
+    // 계정의 보유 상품에 맞춰 캐릭터와 표정 잠금 갱신
+    private void RenderOwnership()
+    {
+        // 미보유 캐릭터를 잠그고 보유 표정만 미리보기에 복원
+        for (int index = 0; index < this.entries.Length; index++)
+        {
+            var entry = this.entries[index];
+            entry.SetLocked(!IsCharacterOwned(index));
+            entry.RestoreExpression(this.expressions, GetUsableExpressionIndex(entry));
+        }
+
+        // 표정 패널의 카드 잠금과 현재 선택 동기화
+        for (int index = 0; index < this.expressions.Length; index++)
+        {
+            this.expressionPicker.SetLocked(index, !IsExpressionOwned(index));
+        }
+
+        this.expressionPicker.MarkSelected(this.entries[this.previewIndex].ExpressionIndex);
+        RenderSelection();
+    }
+
+
+    // 현재 미리보기의 보유 및 확정 여부를 버튼에 표시
     private void RenderSelection()
     {
+        // 보유한 캐릭터에서만 선택과 표정 변경 버튼 표시
+        bool isOwned = IsCharacterOwned(this.previewIndex);
+        this.selectButton.gameObject.SetActive(isOwned);
+        this.expressionButton.gameObject.SetActive(isOwned);
+
+        if (!isOwned)
+        {
+            this.expressionPicker.HideImmediately();
+        }
+
         // 미리보기의 확정 여부에 맞춰 문구와 버튼 색상 갱신
         bool isSelected = this.previewIndex == this.selectedIndex;
         this.selectButtonLabel.text = isSelected ? "선택됨" : "선택";

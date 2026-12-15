@@ -1,3 +1,5 @@
+import { shopItems } from '../Backend/FirebaseAuth/functions/shop-items.js';
+
 const projectId = 'shaperuckus';
 const database = 'projects/' + projectId + '/databases/(default)';
 const firestoreUrl = 'https://firestore.googleapis.com/v1/';
@@ -24,8 +26,9 @@ export async function grantPrototypeReward(request, env) {
 
   const body = await readRequest(request);
   const offer = offers.get(body?.offer);
+  const item = shopItems.get(body?.offer);
   const requestId = body?.requestId;
-  if (!offer || typeof requestId !== 'string' || !/^[a-f0-9]{32}$/.test(requestId)) {
+  if ((!offer && !item) || typeof requestId !== 'string' || !/^[a-f0-9]{32}$/.test(requestId)) {
     return reply({ code: 'INVALID_INPUT' }, 400);
   }
 
@@ -36,7 +39,10 @@ export async function grantPrototypeReward(request, env) {
     if (!uid) return reply({ code: 'UNAUTHORIZED' }, 401);
 
     const accessToken = await serviceAccessToken(env.FIREBASE_SERVICE_ACCOUNT, signal);
-    const result = await commitReward(uid, body.offer, requestId, offer, accessToken, signal);
+    const result = item
+      ? await commitPurchase(uid, body.offer, item, accessToken, signal)
+      : await commitReward(uid, body.offer, requestId, offer, accessToken, signal);
+    if (result === 'insufficient') return reply({ code: 'INSUFFICIENT_FUNDS' }, 402);
     return result === 'conflict' ? reply({ code: 'REQUEST_CONFLICT' }, 409) : reply({ uid });
   } catch (error) {
     console.error('Prototype shop request failed', error.message);
@@ -153,6 +159,43 @@ async function serviceAccessToken(secret, signal) {
 
 function base64url(bytes) {
   return btoa(String.fromCharCode(...bytes)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+}
+
+async function commitPurchase(uid, itemId, { currency, price }, accessToken, signal) {
+  const headers = { Authorization: 'Bearer ' + accessToken, 'Content-Type': 'application/json' };
+  const walletUrl = firestoreUrl + database + '/documents/wallets/' + encodeURIComponent(uid);
+
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    const current = await fetch(walletUrl, { headers, signal });
+    if (current.status === 404) return 'insufficient';
+    if (!current.ok) throw new Error('Firestore wallet lookup failed');
+
+    const { fields, updateTime } = await current.json();
+    const owned = fields?.items?.arrayValue?.values ?? [];
+    // Ownership itself is the receipt, so a retried purchase is never charged twice.
+    if (owned.some(value => value.stringValue === itemId)) return 'granted';
+
+    const balance = BigInt(fields?.[currency]?.integerValue ?? 0);
+    if (balance < BigInt(price)) return 'insufficient';
+
+    // The updateTime precondition rejects the write if the wallet changed after it was read.
+    const response = await fetch(firestoreUrl + database + '/documents:commit', {
+      method: 'POST', headers, signal, body: JSON.stringify({ writes: [{
+        update: { name: database + '/documents/wallets/' + uid, fields: {
+          [currency]: { integerValue: String(balance - BigInt(price)) },
+          items: { arrayValue: { values: [...owned, { stringValue: itemId }] } }
+        } },
+        updateMask: { fieldPaths: [currency, 'items'] },
+        currentDocument: { updateTime }
+      }] })
+    });
+    if (response.ok) return 'granted';
+
+    const { error } = await response.json();
+    if (!writeConflicts.has(error?.status)) throw new Error('Firestore purchase commit failed');
+  }
+
+  throw new Error('Firestore purchase write conflicted');
 }
 
 async function commitReward(uid, offerId, requestId, { currency, amount }, accessToken, signal) {

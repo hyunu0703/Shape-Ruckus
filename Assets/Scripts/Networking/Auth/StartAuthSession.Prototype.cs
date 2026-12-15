@@ -11,7 +11,7 @@ using System.Runtime.InteropServices;
 #endif
 
 /// <summary>
-/// Firebase 모의 재화 지급 요청
+/// Firebase 모의 재화 지급과 상품 구매 요청
 /// </summary>
 public sealed partial class StartAuthSession
 {
@@ -66,6 +66,14 @@ public sealed partial class StartAuthSession
     }
 
 
+    // 상품 가격 차감과 보유 등록을 서버의 단일 처리로 요청
+    internal Task PurchaseItemAsync(string itemId)
+    {
+        // 지급과 같은 인증 및 잔액 갱신 경로 사용
+        return GrantPrototypeRewardAsync(itemId, Guid.NewGuid().ToString("N"));
+    }
+
+
 #if UNITY_EDITOR
     // 로컬 지급 함수에 현재 계정의 토큰과 재시도 식별자 전달
     private async Task<Reply> RequestPrototypeGrantAsync(Payload payload, int requestId)
@@ -86,7 +94,12 @@ public sealed partial class StartAuthSession
         // 동일 주문으로 재시도할 수 있도록 지급 실패 전달
         if (request.result != UnityWebRequest.Result.Success)
         {
-            throw new InvalidOperationException(request.responseCode == 401 ? "UNAUTHORIZED" : "WALLET_UNAVAILABLE");
+            throw new InvalidOperationException(request.responseCode switch
+            {
+                401 => "UNAUTHORIZED",
+                402 => "INSUFFICIENT_FUNDS",
+                _ => "WALLET_UNAVAILABLE"
+            });
         }
 
         return ReadDesktopJson<Reply>(request.downloadHandler.text) ?? throw new InvalidOperationException("WALLET_UNAVAILABLE");

@@ -1,5 +1,6 @@
 using System;
 using System.Collections;
+using System.Collections.Generic;
 using System.Globalization;
 using System.Runtime.InteropServices;
 using System.Threading.Tasks;
@@ -25,6 +26,9 @@ public sealed partial class StartAuthSession : MonoBehaviour
     // 현재 계정의 마지막 재화 조회 결과
     public long? Coins { get; private set; }
     public long? Gems { get; private set; }
+
+    // 서버 지갑에 등록된 구매 상품
+    private readonly HashSet<string> ownedItems = new HashSet<string>();
 
     // JSON 브리지 계약
     /// <summary>브라우저로 전달할 일회성 요청 데이터</summary>
@@ -53,6 +57,7 @@ public sealed partial class StartAuthSession : MonoBehaviour
         public bool hasProfile;
         public string coins;
         public string gems;
+        public string[] items;
     }
 
 #if UNITY_WEBGL && !UNITY_EDITOR
@@ -75,8 +80,7 @@ public sealed partial class StartAuthSession : MonoBehaviour
         // 프로필 조회 실패를 닉네임 미설정과 구분
         Reply reply = await RequestAsync("login", new Payload { email = email, password = password });
         ApplyProfile(reply);
-        Coins = null;
-        Gems = null;
+        ClearWallet();
     }
 
 
@@ -111,6 +115,28 @@ public sealed partial class StartAuthSession : MonoBehaviour
         // Firestore의 정수 문자열을 손실 없이 게임 표시값으로 변환
         Coins = ReadBalance(reply.coins);
         Gems = ReadBalance(reply.gems);
+
+        // 같은 문서의 구매 상품으로 보유 목록 교체
+        this.ownedItems.Clear();
+        this.ownedItems.UnionWith(reply.items ?? Array.Empty<string>());
+    }
+
+
+    // 현재 계정의 구매 상품 보유 여부 조회
+    internal bool OwnsItem(string itemId)
+    {
+        // 조회 전과 로그아웃 상태는 미보유로 처리
+        return this.ownedItems.Contains(itemId);
+    }
+
+
+    // 이전 계정의 재화와 보유 상품 제거
+    private void ClearWallet()
+    {
+        // 다음 조회 전까지 다른 계정의 상품 사용 방지
+        Coins = null;
+        Gems = null;
+        this.ownedItems.Clear();
     }
 
 
@@ -129,8 +155,7 @@ public sealed partial class StartAuthSession : MonoBehaviour
         this.generation++;
         Uid = "";
         Nickname = "";
-        Coins = null;
-        Gems = null;
+        ClearWallet();
         this.pending?.TrySetException(new InvalidOperationException("CANCELLED"));
         this.pending = null;
 
@@ -208,8 +233,7 @@ public sealed partial class StartAuthSession : MonoBehaviour
             {
                 Uid = "";
                 Nickname = "";
-                Coins = null;
-                Gems = null;
+                ClearWallet();
 #if UNITY_WEBGL && !UNITY_EDITOR
                 SRAuthCancel();
 #endif
@@ -248,8 +272,7 @@ public sealed partial class StartAuthSession : MonoBehaviour
             {
                 Uid = "";
                 Nickname = "";
-                Coins = null;
-                Gems = null;
+                ClearWallet();
             }
 
             completion.TrySetException(new InvalidOperationException(reply.code));

@@ -77,3 +77,13 @@ test('a denied read neither initializes a document nor signs the user out', asyn
   auth.cancel();
   assert.equal((await auth.request('balance', {})).code, 'UNAUTHORIZED');
 });
+
+test('owned shop items are read as plain ids and default to none', async () => {
+  const balances = { coins: { integerValue: '0' }, gems: { integerValue: '0' } };
+  const { auth } = await browser([
+    response(200, balances),
+    response(200, { ...balances, items: { arrayValue: { values: [{ stringValue: 'Character_Circle' }] } } })
+  ]);
+  assert.equal((await auth.request('balance', {})).items.length, 0);
+  assert.equal((await auth.request('balance', {})).items.join(), 'Character_Circle');
+});

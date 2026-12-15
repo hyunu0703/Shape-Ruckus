@@ -100,13 +100,14 @@ public sealed partial class StartAuthSession
         public FirebaseWalletFields fields;
     }
 
-    /// <summary>Firestore 문서에 저장된 두 재화의 정수 값</summary>
+    /// <summary>Firestore 문서에 저장된 두 재화와 구매 상품</summary>
     [Serializable]
     private sealed class FirebaseWalletFields
     {
-        // 계정별 코인 및 보석 보유량
+        // 계정별 코인 및 보석 보유량과 상품 목록
         public FirebaseWalletValue coins;
         public FirebaseWalletValue gems;
+        public FirebaseWalletItems items;
     }
 
     /// <summary>Firestore REST에서 문자열로 전달하는 정수</summary>
@@ -115,6 +116,30 @@ public sealed partial class StartAuthSession
     {
         // JSON 숫자 정밀도 손실 방지용 문자열
         public string integerValue;
+    }
+
+    /// <summary>Firestore REST의 배열 필드</summary>
+    [Serializable]
+    private sealed class FirebaseWalletItems
+    {
+        // 배열 값의 전송 계약
+        public FirebaseWalletItemArray arrayValue;
+    }
+
+    /// <summary>Firestore 배열에 담긴 구매 상품 목록</summary>
+    [Serializable]
+    private sealed class FirebaseWalletItemArray
+    {
+        // 빈 배열에서는 생략되는 원소 목록
+        public FirebaseWalletItem[] values;
+    }
+
+    /// <summary>구매 상품 하나의 식별자</summary>
+    [Serializable]
+    private sealed class FirebaseWalletItem
+    {
+        // 상점 서버가 기록한 상품 번호
+        public string stringValue;
     }
 
 
@@ -179,8 +204,7 @@ public sealed partial class StartAuthSession
                 this.desktopRefreshToken = null;
                 Uid = "";
                 Nickname = "";
-                Coins = null;
-                Gems = null;
+                ClearWallet();
             }
 
             throw;
@@ -306,7 +330,15 @@ public sealed partial class StartAuthSession
             throw new InvalidOperationException("WALLET_UNAVAILABLE");
         }
 
-        return new Reply { uid = uid, coins = data.fields.coins?.integerValue, gems = data.fields.gems?.integerValue };
+        // 구매 내역이 없는 문서는 빈 보유 목록으로 전달
+        FirebaseWalletItem[] items = data.fields.items?.arrayValue?.values ?? Array.Empty<FirebaseWalletItem>();
+        return new Reply
+        {
+            uid = uid,
+            coins = data.fields.coins?.integerValue,
+            gems = data.fields.gems?.integerValue,
+            items = Array.ConvertAll(items, item => item.stringValue)
+        };
     }
 
 

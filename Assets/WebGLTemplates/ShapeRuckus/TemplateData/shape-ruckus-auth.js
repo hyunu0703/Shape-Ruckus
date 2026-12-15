@@ -86,7 +86,10 @@ window.ShapeRuckusAuthConfig = window.ShapeRuckusAuthConfig || null;
         if (!response.ok) throw { code: 'WALLET_UNAVAILABLE' };
         const { fields } = await response.json();
         if (!fields || signal.aborted) throw { code: 'WALLET_UNAVAILABLE' };
-        return { uid, coins: fields.coins?.integerValue ?? null, gems: fields.gems?.integerValue ?? null };
+        return {
+            uid, coins: fields.coins?.integerValue ?? null, gems: fields.gems?.integerValue ?? null,
+            items: (fields.items?.arrayValue?.values ?? []).map(value => value.stringValue)
+        };
     }
 
     window.ShapeRuckusAuth = {
@@ -165,6 +168,7 @@ window.ShapeRuckusAuthConfig = window.ShapeRuckusAuthConfig || null;
                         signal: request.signal
                     });
                     if (response.status === 401) throw { code: 'UNAUTHORIZED' };
+                    if (response.status === 402) throw { code: 'INSUFFICIENT_FUNDS' };
                     if (response.status === 403 && (await response.json().catch(() => null))?.code === 'SHOP_DISABLED') {
                         throw { code: 'SHOP_DISABLED' };
                     }

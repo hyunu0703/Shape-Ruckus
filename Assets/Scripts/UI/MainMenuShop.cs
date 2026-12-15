@@ -63,7 +63,7 @@ public sealed partial class MainMenuShop : MonoBehaviour
             this.expressionScroll == null || this.catalog == null || !this.catalog.isActiveAndEnabled ||
             this.characters == null || this.characters.Length == 0 || Array.Exists(this.characters, sprite => sprite == null) ||
             !HasCards(this.characterCards, this.characters.Length) ||
-            !HasCards(this.expressionCards, this.catalog.ExpressionCount))
+            !HasCards(this.expressionCards, this.catalog.ExpressionCount) || !PreparePurchases())
         {
             Debug.LogError("MainMenuShop의 메뉴, 계정 세션 또는 상점 UI 참조 누락 또는 카드 개수 불일치", this);
             this.session = null;
@@ -74,6 +74,7 @@ public sealed partial class MainMenuShop : MonoBehaviour
         // 에디터에서 켜 둔 상점도 메인 메뉴부터 시작하도록 초기화
         this.shop.SetActive(false);
         ConnectShop();
+        ConnectPurchases();
 #if UNITY_EDITOR || UNITY_WEBGL
         ConnectPrototypeShop();
 #endif
@@ -168,6 +169,7 @@ public sealed partial class MainMenuShop : MonoBehaviour
         // 메인 메뉴의 포인터 입력과 도감 단축키를 함께 중단
         this.mainMenu.SetActive(false);
         this.shop.SetActive(true);
+        this.purchaseStatus.text = "가격 버튼을 누르면 바로 구매합니다.";
         RenderAccount();
 
         if (EventSystem.current != null)
@@ -290,7 +292,7 @@ public sealed partial class MainMenuShop : MonoBehaviour
     }
 
 
-    // 계정의 실제 잔액과 매칭 중 상점 진입 상태 표시
+    // 계정의 실제 잔액과 보유 상품 및 상점 진입 상태 표시
     private void RenderAccount()
     {
         // 메인 메뉴의 잔액과 같은 인증 세션을 원본으로 사용
@@ -300,6 +302,7 @@ public sealed partial class MainMenuShop : MonoBehaviour
         {
             this.coins.text = this.session.Auth.Coins?.ToString("N0", CultureInfo.InvariantCulture) ?? "—";
             this.gems.text = this.session.Auth.Gems?.ToString("N0", CultureInfo.InvariantCulture) ?? "—";
+            RenderPurchases();
         }
     }
 

@@ -5,7 +5,7 @@ using UnityEngine.InputSystem;
 using UnityEngine.UI;
 
 /// <summary>
-/// 보유 표정 카드 표시와 세로 슬라이드 입력 처리
+/// 표정 카드와 잠금 표시 및 세로 슬라이드 입력 처리
 /// </summary>
 public sealed class ExpressionPicker : MonoBehaviour
 {
@@ -29,15 +29,17 @@ public sealed class ExpressionPicker : MonoBehaviour
     private const float PlateCornerScale = 3f;
     private const float PortraitSize = 58f;
     private const float CardInset = 3f;
+    private const float LockSize = 30f;
     [SerializeField] private Sprite plateSprite;
     [SerializeField] private Sprite chevronSprite;
+    [SerializeField] private Sprite lockSprite;
 
     // 목록 표시와 선택 요청 전달
     private CanvasGroup panel;
     private ScrollRect scroll;
     private Button upButton;
     private Button downButton;
-    private (Image Border, Image Background, Image Portrait, Image Face)[] cards;
+    private (Image Border, Image Background, Image Portrait, Image Face, Image Lock, Button Button)[] cards;
     private Action<int> selectExpression;
     private int selectedIndex;
 
@@ -56,11 +58,11 @@ public sealed class ExpressionPicker : MonoBehaviour
     public bool IsOpen { get; private set; }
 
 
-    // 메뉴의 보유 표정으로 카드 목록 구성
+    // 메뉴의 전체 표정으로 카드 목록 구성
     public bool Initialize(Sprite[] expressions, Action<int> onSelected)
     {
         // 패널 배치와 공용 메뉴 아트 참조 확인
-        if (transform is not RectTransform mount || plateSprite == null || chevronSprite == null)
+        if (transform is not RectTransform mount || plateSprite == null || chevronSprite == null || lockSprite == null)
         {
             Debug.LogError("ExpressionPicker의 패널 위치 또는 메뉴 아트 참조 누락", this);
             return false;
@@ -93,7 +95,7 @@ public sealed class ExpressionPicker : MonoBehaviour
         this.scroll.scrollSensitivity = CardStep * 0.5f;
 
         // 표정별 클릭 영역과 위아래 이동 입력 연결
-        this.cards = new (Image, Image, Image, Image)[expressions.Length];
+        this.cards = new (Image, Image, Image, Image, Image, Button)[expressions.Length];
 
         for (int index = 0; index < expressions.Length; index++)
         {
@@ -167,6 +169,18 @@ public sealed class ExpressionPicker : MonoBehaviour
     }
 
 
+    // 미보유 표정 카드를 검은 실루엣과 잠금 아이콘으로 표시
+    public void SetLocked(int index, bool isLocked)
+    {
+        // 표정을 숨긴 카드의 클릭과 키보드 선택 제외
+        var card = this.cards[index];
+        card.Portrait.color = isLocked ? Color.black : Color.white;
+        card.Face.gameObject.SetActive(!isLocked);
+        card.Lock.gameObject.SetActive(isLocked);
+        card.Button.enabled = !isLocked;
+    }
+
+
     // 현재 적용한 표정 카드 한 장의 사각형 테두리 강조
     public void MarkSelected(int selectedIndex)
     {
@@ -234,8 +248,9 @@ public sealed class ExpressionPicker : MonoBehaviour
         button.onClick.AddListener(() => this.selectExpression(index));
         var portrait = CreateImage("Shape", border.rectTransform, Vector2.one * PortraitSize, Color.white);
         var face = CreateImage("Expression", portrait.rectTransform, Vector2.one * PortraitSize, Color.white, expression);
-        portrait.preserveAspect = face.preserveAspect = true;
-        this.cards[index] = (border, background, portrait, face);
+        var lockIcon = CreateImage("Lock", portrait.rectTransform, Vector2.one * LockSize, Color.white, this.lockSprite);
+        portrait.preserveAspect = face.preserveAspect = lockIcon.preserveAspect = true;
+        this.cards[index] = (border, background, portrait, face, lockIcon, button);
     }
 
 
@@ -313,11 +328,16 @@ public sealed class ExpressionPicker : MonoBehaviour
     }
 
 
-    // 키보드로 현재 표정의 앞뒤 항목 적용 및 스크롤 이동
+    // 키보드로 현재 표정 앞뒤의 보유 항목 적용 및 스크롤 이동
     private void SelectAdjacent(int direction)
     {
-        // 끝에 도달하면 현재 표정 유지
+        // 잠긴 카드를 건너뛰고 끝에 도달하면 현재 표정 유지
         int nextIndex = this.selectedIndex + direction;
+
+        while (nextIndex >= 0 && nextIndex < this.cards.Length && !this.cards[nextIndex].Button.enabled)
+        {
+            nextIndex += direction;
+        }
 
         if (nextIndex < 0 || nextIndex >= this.cards.Length)
         {
