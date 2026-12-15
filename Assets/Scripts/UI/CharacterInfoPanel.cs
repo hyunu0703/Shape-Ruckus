@@ -16,23 +16,23 @@ public sealed class CharacterInfoPanel : MonoBehaviour
     private bool isReady;
 
     // 참고 이미지의 치수를 기준으로 배치할 제목과 카드
-    private const float ReferenceWidth = 1672f;
-    private const float ReferenceHeight = 941f;
+    private const float ReferenceWidth = 1880f;
+    private const float ReferenceHeight = 995f;
     private const float HeaderHeight = 109f;
     private const float TitleInset = 46f;
     private const float CloseInset = 33f;
     private const float CloseVerticalOffset = 2f;
     private const float CardWidth = 530f;
     private const float CardHeight = 768f;
-    private const float CardGap = 17f;
+    private const float CardGap = 122f;
     private const int CardCount = 3;
     [SerializeField] private RectTransform header;
     [SerializeField] private RectTransform title;
     [SerializeField] private RectTransform closeControl;
+    [SerializeField] private RectTransform cardViewport;
     [SerializeField] private GridLayoutGroup cardGrid;
     [SerializeField] private RectTransform[] cardArtwork;
     private RectTransform panel;
-    private RectTransform cardArea;
 
 
     // 화면 배치와 메뉴 전환의 필수 참조 확인
@@ -42,12 +42,11 @@ public sealed class CharacterInfoPanel : MonoBehaviour
         this.panel = transform as RectTransform;
         this.isReady = this.panel != null && this.menuInput != null && this.openButton != null &&
             this.closeButton != null && this.header != null && this.title != null && this.closeControl != null &&
-            this.cardGrid != null && this.cardArtwork != null && this.cardArtwork.Length == CardCount;
+            this.cardViewport != null && this.cardGrid != null && this.cardArtwork != null &&
+            this.cardArtwork.Length == CardCount;
 
         if (this.isReady)
         {
-            this.cardArea = this.cardGrid.GetComponent<RectTransform>();
-
             foreach (RectTransform artwork in this.cardArtwork)
             {
                 this.isReady &= artwork != null;
@@ -125,8 +124,8 @@ public sealed class CharacterInfoPanel : MonoBehaviour
         this.closeControl.localScale = Vector3.one * scale;
         this.closeControl.anchoredPosition = new Vector2(-CloseInset * scale, -CloseVerticalOffset * scale);
 
-        // 헤더 아래 남은 영역을 기준으로 한 줄 배치
-        this.cardArea.offsetMax = new Vector2(0f, -headerHeight);
+        // 카드 표시 영역의 상단을 헤더 아래에 맞춰 한 줄 배치
+        this.cardViewport.offsetMax = new Vector2(0f, -headerHeight);
         this.cardGrid.cellSize = new Vector2(CardWidth, CardHeight) * scale;
         this.cardGrid.spacing = new Vector2(CardGap * scale, 0f);
 
