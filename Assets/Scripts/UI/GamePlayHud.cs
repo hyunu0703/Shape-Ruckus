@@ -16,6 +16,20 @@ public sealed class GamePlayHud : MonoBehaviour
     [SerializeField] private AugmentCardLibrary augmentCardLibrary;
     [SerializeField] private Sprite rerollIcon;
     private AugmentSelectionView augmentSelection;
+
+    // 순위표와 타이머의 크림 플레이트 아트 및 숫자 전용 폰트
+    [SerializeField] private Sprite leaderboardPanel;
+    [SerializeField] private Sprite localRankRow;
+    [SerializeField] private Sprite[] rankMedals;
+    [SerializeField] private Sprite timerPlate;
+    [SerializeField] private TMP_FontAsset numberFont;
+    private static readonly Color InkColor = new Color32(23, 73, 58, 255);
+
+    // 증강 카드 위 부활 숫자의 간격과 상단 표시 보호 높이
+    private const float CountdownCardGap = 29f;
+    private const float CountdownTopReserve = 98f;
+
+    // 표시 상태를 조회할 세션과 로컬 플레이어
     private SharedSession session;
     private PlayerRoomState player;
     private WaitRoomPlayerHealth health;
@@ -24,15 +38,25 @@ public sealed class GamePlayHud : MonoBehaviour
     // 경기 시간과 종료 결과 표시
     private const float ResultRowSpacing = 26f;
     private TMP_Text timerLabel;
-    private TMP_Text quickMatchRosterLabel;
     private GameObject resultPanel;
     private readonly List<MatchResult> results = new(SharedSession.MaxPlayers);
 
-    // 좌측 상단 상위 다섯 명의 순위와 닉네임 및 점수 표시
+    // 좌측 상단 상위 다섯 명과 내 순위의 좁은 패널 배치
     private const int LeaderboardRowCount = 5;
-    private const float LeaderboardRowSpacing = 30f;
+    private const float LeaderboardPadding = 6f;
+    private const float LeaderboardRankX = 21f;
+    private const float LeaderboardRowHeight = 23f;
+    private const float LeaderboardFontSize = 15f;
+    private const float LeaderboardMinimumFontSize = 10f;
+    private static readonly Vector2 LeaderboardSize = new(200f, 160f);
+    private static readonly Vector2 LocalRankRowSize = new(192f, 27f);
+    private static readonly Vector2 RankMedalSize = new(20f, 21.7f);
+
+    // 순위표 갱신 대상과 정렬용 참가자 목록
     private readonly TMP_Text[] leaderboardNames = new TMP_Text[LeaderboardRowCount];
     private readonly TMP_Text[] leaderboardScores = new TMP_Text[LeaderboardRowCount];
+    private TMP_Text localRankLabel;
+    private TMP_Text localScoreLabel;
     private readonly List<PlayerRoomState> rankedPlayers = new(SharedSession.MaxPlayers);
 
 
@@ -55,6 +79,15 @@ public sealed class GamePlayHud : MonoBehaviour
             return;
         }
 
+        // 순위표와 타이머 아트가 빠진 불완전한 HUD 생성 중단
+        if (this.leaderboardPanel == null || this.localRankRow == null || this.timerPlate == null || this.numberFont == null ||
+            this.rankMedals == null || this.rankMedals.Length == 0 || System.Array.IndexOf(this.rankMedals, null) >= 0)
+        {
+            Debug.LogError("GamePlayHud의 순위표 또는 타이머 아트 참조 누락", this);
+            enabled = false;
+            return;
+        }
+
         // 아이콘 누락 시 원인을 알리고 기본 사각 버튼으로 리롤 유지
         if (this.rerollIcon == null)
         {
@@ -63,10 +96,22 @@ public sealed class GamePlayHud : MonoBehaviour
 
         this.session = SharedSession.Instance;
         this.augmentSelection = new AugmentSelectionView(this.canvas.transform, this, this.augmentCardLibrary, this.rerollIcon);
-        this.timerLabel = CreateLabel(this.canvas.transform, "MatchTimer", new Vector2(0.5f, 1f),
-            new Vector2(0f, -36f), new Vector2(200f, 60f), 40f);
-        this.timerLabel.text = "04:59";
+        CreateTimer();
         CreateLeaderboard();
+    }
+
+
+    // 상단 중앙 타이머 판과 시계 아이콘 오른쪽 숫자 생성
+    private void CreateTimer()
+    {
+        // 판 아래 테두리 두께를 제외한 윗면 중앙에 숫자 정렬
+        Image plate = CreateImage(this.canvas.transform, "MatchTimerPlate", this.timerPlate,
+            new Vector2(0.5f, 1f), new Vector2(0f, -39f), new Vector2(150f, 54f));
+        this.timerLabel = CreateLabel(plate.transform, "MatchTimer", new Vector2(0.5f, 0.5f),
+            new Vector2(16f, 2f), new Vector2(96f, 40f), 30f);
+        this.timerLabel.font = this.numberFont;
+        this.timerLabel.color = InkColor;
+        this.timerLabel.text = "04:59";
     }
 
 
@@ -92,15 +137,6 @@ public sealed class GamePlayHud : MonoBehaviour
             int remaining = room.RemainingSeconds;
             this.timerLabel.text = $"{remaining / 60:00}:{remaining % 60:00}";
 
-            // 빠른 매칭 시작 명단의 실제 참가자와 AI 슬롯 표시
-            if (this.session.IsQuickMatchRoom && (room.IsMatchRunning || room.HasEnded) && this.quickMatchRosterLabel == null)
-            {
-                int bots = room.QuickMatchBotCount;
-                this.quickMatchRosterLabel = CreateLabel(this.canvas.transform, "QuickMatchRoster",
-                    new Vector2(0.5f, 1f), new Vector2(0f, -76f), new Vector2(240f, 28f), 18f);
-                this.quickMatchRosterLabel.text = $"플레이어 {SharedSession.MaxPlayers - bots} · AI {bots}";
-            }
-
             if (room.HasEnded && this.resultPanel == null)
             {
                 ShowResults(room);
@@ -118,47 +154,70 @@ public sealed class GamePlayHud : MonoBehaviour
         if (seconds > 0)
         {
             this.respawnCountdown.SetText("{0:0}", seconds);
+            PlaceRespawnCountdown();
         }
     }
 
 
-    // 기존 Canvas의 좌측 상단에 제목과 고정 다섯 행 생성
+    // 증강 선택창 표시 여부에 따라 부활 숫자 위치 결정
+    private void PlaceRespawnCountdown()
+    {
+        // 선택창이 없으면 화면 중앙 유지
+        RectTransform countdown = this.respawnCountdown.rectTransform;
+
+        if (!this.augmentSelection.IsVisible)
+        {
+            countdown.anchoredPosition = Vector2.zero;
+            return;
+        }
+
+        // 어두운 배경보다 앞에서 가운데 카드 장식 바로 위에 배치
+        countdown.SetAsLastSibling();
+        countdown.position = this.augmentSelection.GetCardsTopCenter();
+
+        // 가로로 긴 화면에서는 상단 타이머 아래로 높이 제한
+        Vector2 position = countdown.anchoredPosition;
+        float highest = ((RectTransform)this.canvas.transform).rect.height * 0.5f - CountdownTopReserve;
+        position.y = Mathf.Min(position.y + CountdownCardGap, highest);
+        countdown.anchoredPosition = position;
+    }
+
+
+    // 기존 Canvas의 좌측 상단에 고정 다섯 행과 내 순위 행 생성
     private void CreateLeaderboard()
     {
         // 화면 가장자리 여백을 둔 배경 패널 구성
-        GameObject panel = new GameObject("Leaderboard", typeof(RectTransform), typeof(Image));
-        panel.transform.SetParent(this.canvas.transform, false);
-        RectTransform rect = (RectTransform)panel.transform;
-        rect.anchorMin = new Vector2(0f, 1f);
-        rect.anchorMax = rect.anchorMin;
-        rect.pivot = rect.anchorMin;
-        rect.anchoredPosition = new Vector2(16f, -16f);
-        rect.sizeDelta = new Vector2(400f, 198f);
-        Image background = panel.GetComponent<Image>();
-        background.color = new Color(0.02f, 0.03f, 0.06f, 0.8f);
-        background.raycastTarget = false;
-
-        // 동일한 열 위치로 제목과 순위별 닉네임 및 점수 정렬
         Vector2 anchor = new Vector2(0f, 1f);
-        CreateLabel(rect, "RankHeader", anchor, new Vector2(40f, -22f), new Vector2(64f, 30f), 20f).text = "순위";
-        CreateLabel(rect, "NicknameHeader", anchor, new Vector2(184f, -22f), new Vector2(216f, 30f), 20f).text = "닉네임";
-        CreateLabel(rect, "ScoreHeader", anchor, new Vector2(344f, -22f), new Vector2(96f, 30f), 20f).text = "점수";
+        RectTransform rect = CreateImage(this.canvas.transform, "Leaderboard", this.leaderboardPanel,
+            anchor, Vector2.zero, LeaderboardSize).rectTransform;
+        rect.pivot = anchor;
+        rect.anchoredPosition = new Vector2(16f, -16f);
 
+        // 같은 열 배치로 상위 다섯 행 생성
         for (int index = 0; index < LeaderboardRowCount; index++)
         {
-            float y = -52f - index * LeaderboardRowSpacing;
-            CreateLabel(rect, $"Rank{index + 1}", anchor, new Vector2(40f, y), new Vector2(64f, 30f), 20f).text = $"{index + 1}위";
-            TMP_Text name = CreateLabel(rect, $"Nickname{index + 1}", anchor, new Vector2(184f, y), new Vector2(216f, 30f), 20f);
-            name.richText = false;
-            name.textWrappingMode = TextWrappingModes.NoWrap;
-            name.overflowMode = TextOverflowModes.Ellipsis;
-            this.leaderboardNames[index] = name;
-            this.leaderboardScores[index] = CreateLabel(rect, $"Score{index + 1}", anchor, new Vector2(344f, y), new Vector2(96f, 30f), 18f);
-            this.leaderboardScores[index].enableAutoSizing = true;
-            this.leaderboardScores[index].fontSizeMin = 10f;
-            this.leaderboardScores[index].fontSizeMax = 18f;
+            float y = -LeaderboardPadding - (index + 0.5f) * LeaderboardRowHeight;
+            CreateLeaderboardRow(rect, $"{index + 1}", y, out TMP_Text rank,
+                out this.leaderboardNames[index], out this.leaderboardScores[index]);
+
+            // 숫자가 포함된 메달 순위는 글자 대신 이미지 표시
+            if (index < this.rankMedals.Length)
+            {
+                CreateImage(rect, $"RankMedal{index + 1}", this.rankMedals[index], anchor,
+                    new Vector2(LeaderboardRankX, y), RankMedalSize);
+            }
+            else
+            {
+                rank.text = $"{index + 1}";
+            }
         }
 
+        // 순위 밖에서도 확인할 내 행을 강조 배경 위에 분리
+        float localY = -LeaderboardPadding * 2f - (LeaderboardRowCount + 0.5f) * LeaderboardRowHeight;
+        CreateImage(rect, "LocalRankHighlight", this.localRankRow, anchor,
+            new Vector2(LeaderboardSize.x * 0.5f, localY), LocalRankRowSize);
+        CreateLeaderboardRow(rect, "Local", localY, out this.localRankLabel, out TMP_Text localName, out this.localScoreLabel);
+        localName.text = "나";
         UpdateLeaderboard(false, null);
     }
 
@@ -202,19 +261,50 @@ public sealed class GamePlayHud : MonoBehaviour
         for (int index = 0; index < LeaderboardRowCount; index++)
         {
             PlayerRoomState ranked = index < this.rankedPlayers.Count ? this.rankedPlayers[index] : null;
-            string nickname = ranked != null ? ranked.Nickname.ToString() : "-";
-            string score = ranked != null ? ranked.Score.ToString() : "-";
+            SetLabelText(this.leaderboardNames[index], ranked != null ? ranked.Nickname.ToString() : "-");
+            SetLabelText(this.leaderboardScores[index], ranked != null ? ranked.Score.ToString() : "-");
+        }
 
-            // 표시값이 달라질 때만 텍스트 메시 갱신 요청
-            if (this.leaderboardNames[index].text != nickname)
-            {
-                this.leaderboardNames[index].text = nickname;
-            }
+        // 다섯 명 제한과 무관한 내 순위와 점수 표시
+        int localIndex = this.player != null ? this.rankedPlayers.IndexOf(this.player) : -1;
+        SetLabelText(this.localRankLabel, localIndex >= 0 ? (localIndex + 1).ToString() : "-");
+        SetLabelText(this.localScoreLabel, localIndex >= 0 ? this.player.Score.ToString() : "-");
+    }
 
-            if (this.leaderboardScores[index].text != score)
-            {
-                this.leaderboardScores[index].text = score;
-            }
+
+    // 순위와 닉네임 및 점수 열을 가진 한 행 생성
+    private void CreateLeaderboardRow(RectTransform parent, string id, float y, out TMP_Text rank, out TMP_Text name, out TMP_Text score)
+    {
+        // 좁은 폭에서 긴 닉네임은 줄임표로 표시하고 큰 점수는 자동 축소
+        Vector2 anchor = new Vector2(0f, 1f);
+        rank = CreateLabel(parent, $"Rank{id}", anchor, new Vector2(LeaderboardRankX, y), new Vector2(26f, LeaderboardRowHeight), LeaderboardFontSize);
+        rank.font = this.numberFont;
+        rank.color = InkColor;
+        name = CreateLabel(parent, $"Nickname{id}", anchor, new Vector2(89f, y), new Vector2(102f, LeaderboardRowHeight), LeaderboardFontSize);
+        name.color = InkColor;
+        name.fontStyle = FontStyles.Bold;
+        name.alignment = TextAlignmentOptions.Left;
+        name.richText = false;
+        name.textWrappingMode = TextWrappingModes.NoWrap;
+        name.overflowMode = TextOverflowModes.Ellipsis;
+        score = CreateLabel(parent, $"Score{id}", anchor, new Vector2(162f, y), new Vector2(50f, LeaderboardRowHeight), LeaderboardFontSize);
+        score.font = this.numberFont;
+        score.color = InkColor;
+        score.alignment = TextAlignmentOptions.Right;
+        score.textWrappingMode = TextWrappingModes.NoWrap;
+        score.enableAutoSizing = true;
+        score.fontSizeMin = LeaderboardMinimumFontSize;
+        score.fontSizeMax = LeaderboardFontSize;
+    }
+
+
+    // 표시값이 달라질 때만 텍스트 메시 갱신 요청
+    private static void SetLabelText(TMP_Text label, string value)
+    {
+        // 매 프레임 같은 문자열 대입에 따른 메시 재생성 방지
+        if (label.text != value)
+        {
+            label.text = value;
         }
     }
 
@@ -289,6 +379,23 @@ public sealed class GamePlayHud : MonoBehaviour
         buttonObject.GetComponent<Image>().color = new Color(0.15f, 0.25f, 0.4f);
         buttonObject.GetComponent<Button>().onClick.AddListener(action);
         CreateLabel(rect, "Label", new Vector2(0.5f, 0.5f), Vector2.zero, rect.sizeDelta, 23).text = label;
+    }
+
+
+    // 입력을 막지 않는 HUD 이미지 생성
+    private static Image CreateImage(Transform parent, string objectName, Sprite sprite, Vector2 anchor, Vector2 position, Vector2 size)
+    {
+        // 원본 비율에 맞춘 크기로 지정한 앵커에 배치
+        Image image = new GameObject(objectName, typeof(RectTransform), typeof(Image)).GetComponent<Image>();
+        image.transform.SetParent(parent, false);
+        RectTransform rect = image.rectTransform;
+        rect.anchorMin = anchor;
+        rect.anchorMax = anchor;
+        rect.anchoredPosition = position;
+        rect.sizeDelta = size;
+        image.sprite = sprite;
+        image.raycastTarget = false;
+        return image;
     }
 
 

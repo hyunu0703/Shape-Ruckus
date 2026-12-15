@@ -133,8 +133,9 @@ public sealed class WaitRoomPlayerHealth : NetworkBehaviour
     // 발사자 화면에서 미확정 피해로 체력이 0이 된 원격 플레이어의 처치 예측
     internal bool IsPredictedDead => IsInWaitRoom && IsPlayer && !Object.HasStateAuthority && this.pendingDamage.Count > 0 &&
         this.predictedDamageWindow == DamageWindow && DisplayHealth == 0;
-    internal int RespawnSeconds => IsDead
-        ? Mathf.Max(1, Mathf.CeilToInt(StateTimer.RemainingTime(Runner) ?? 0f))
+    // 대기 시간 종료 후 증강 선택만 남은 동안에는 0으로 부활 숫자 숨김
+    internal int RespawnSeconds => IsDead && !StateTimer.Expired(Runner)
+        ?Mathf.Max(1, Mathf.CeilToInt(StateTimer.RemainingTime(Runner) ?? 0f))
         : 0;
     // 다른 화면에서 생존 신호가 끊긴 원격 캐릭터 판정
     internal bool IsFrozen => IsInWaitRoom && !Object.HasStateAuthority &&
@@ -233,7 +234,11 @@ public sealed class WaitRoomPlayerHealth : NetworkBehaviour
         {
             if (State == LifeState.Dead)
             {
-                Respawn();
+                // 부활 대기 시간이 지나도 미선택 증강이 남은 동안 사망 유지
+                if (this.player.GetPendingAugmentLevel() == 0)
+                {
+                    Respawn();
+                }
             }
             else
             {

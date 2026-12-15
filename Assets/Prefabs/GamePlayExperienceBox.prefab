@@ -335,6 +335,7 @@ MonoBehaviour:
   dropDuration: 0.3
   respawnDelay: 30
   isDeathDrop: 0
+  extraExperiencePrefab: {fileID: 700100004, guid: 189f51a1f1b5430ab7ec27bbb52c1c05, type: 3}
 --- !u!114 &6120387451926603418
 MonoBehaviour:
   m_ObjectHideFlags: 0

@@ -191,7 +191,7 @@ public static partial class AugmentPlayModeVerification
     }
 
 
-    // 생존 중 누적된 증강의 사망 시 연속 선택과 부활 후 이월 검증
+    // 생존 중 누적된 증강의 사망 시 연속 선택과 선택 전 부활 차단 검증
     private static async Task VerifyDeathSelection()
     {
         // 실제 피해와 부활 타이머로 사망 구간을 구성하고 실제 선택창 연결
@@ -226,17 +226,25 @@ public static partial class AugmentPlayModeVerification
         Check(!overlay.activeSelf && player.GetPendingAugmentLevel() == 0, "누적 증강 세 번 선택 후 증강창 닫힘");
         await WaitUntil(() => health.CanUseAugments, 10f);
 
-        // 선택하지 않고 부활한 증강의 숨김과 다음 사망 이월 확인
-        SetProperty(player, "ConfirmedLevelIndex", 11);
+        // 부활 대기 시간 5초가 지나도 미선택 증강이 남으면 사망과 선택창 유지
+        SetProperty(player, "ConfirmedLevelIndex", 14);
         Damage(health, attacker, health.CurrentHealth);
         await WaitUntil(() => overlay.activeSelf, 1f);
-        int carried = player.GetAugmentOption(12, 1);
-        await WaitUntil(() => health.CanUseAugments, 10f);
-        Check(!overlay.activeSelf && !player.BlocksCombatInput, "미선택 부활 시 증강창 닫힘과 조작 복구");
-        Damage(health, attacker, health.CurrentHealth);
-        await WaitUntil(() => overlay.activeSelf, 1f);
-        Check(player.GetPendingAugmentLevel() == 12 && player.GetAugmentOption(12, 1) == carried,
-            "미선택 증강과 후보의 다음 사망 이월");
+        Check(health.RespawnSeconds > 0, "대기 시간 중 부활 숫자 표시");
+        await Wait(7f);
+        Check(health.IsDead && overlay.activeSelf && player.GetPendingAugmentLevel() == 12 && health.RespawnSeconds == 0,
+            "5초 경과 후 미선택 시 사망과 증강창 유지 및 부활 숫자 숨김");
+
+        // 누적 증강 중 하나만 선택하면 부활하지 않고 모두 선택한 직후 부활
+        FindButton(canvasObject, "증강 1").onClick.Invoke();
+        await WaitUntil(() => player.GetPendingAugmentLevel() == 15, 1f);
+        await Wait(0.5f);
+        Check(health.IsDead && overlay.activeSelf, "남은 누적 증강 선택 전 사망 유지");
+        FindButton(canvasObject, "증강 1").onClick.Invoke();
+        await WaitUntil(() => !health.IsDead, 1f);
+        await WaitUntil(() => !overlay.activeSelf, 1f);
+        Check(player.GetPendingAugmentLevel() == 0 && health.CurrentHealth == health.MaxHealth && !player.BlocksCombatInput,
+            "모든 증강 선택 직후 부활과 조작 복구");
         view.Bind(null);
         UnityEngine.Object.Destroy(canvasObject);
         ClearPlayers();

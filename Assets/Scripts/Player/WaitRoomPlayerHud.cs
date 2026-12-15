@@ -249,7 +249,7 @@ public sealed class WaitRoomPlayerHud : MonoBehaviour
 
             if (currentHealth > 0)
             {
-                UpdateHealthBar(true, currentHealth, currentHealth / (float)ExperienceBox.MaxHealth,
+                UpdateHealthBar(true, currentHealth, currentHealth / (float)this.experienceBox.MaxHealth,
                     RemoteHealthOffset, healthScale);
             }
             else

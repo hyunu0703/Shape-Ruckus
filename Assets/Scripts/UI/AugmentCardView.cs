@@ -11,6 +11,7 @@ internal sealed class AugmentCardView
     // 모든 카드 이미지가 공유하는 원본 배치이며 왼쪽 아래가 원점
     internal static readonly Vector2 TemplateSize = new Vector2(498f, 686f);
     private static readonly Rect ArtArea = new Rect(-71f, -62f, 640f, 840f);
+    internal static float ArtTopOverflow => ArtArea.yMax - TemplateSize.y;
     private static readonly Rect NameArea = new Rect(74f, 244f, 350f, 82f);
     private static readonly Rect DescriptionArea = new Rect(62f, 68f, 374f, 148f);
 

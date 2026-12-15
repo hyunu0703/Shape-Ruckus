@@ -7758,15 +7758,15 @@ MonoBehaviour:
       m_Calls: []
   m_text: 
   m_isRightToLeft: 0
-  m_fontAsset: {fileID: 11400000, guid: 8cdfa53debc964344af7f40348e66f4b, type: 2}
-  m_sharedMaterial: {fileID: -5353855705606350556, guid: 8cdfa53debc964344af7f40348e66f4b, type: 2}
+  m_fontAsset: {fileID: 11400000, guid: 148cd754b68449d0bd9e7738b213b770, type: 2}
+  m_sharedMaterial: {fileID: 2100000, guid: 136d12942a544578a6891e9fa07c64a0, type: 2}
   m_fontSharedMaterials: []
   m_fontMaterial: {fileID: 0}
   m_fontMaterials: []
   m_fontColor32:
     serializedVersion: 2
-    rgba: 4294967295
-  m_fontColor: {r: 1, g: 1, b: 1, a: 1}
+    rgba: 4280690431
+  m_fontColor: {r: 1, g: 0.14901961, b: 0.14901961, a: 1}
   m_enableVertexGradient: 0
   m_colorMode: 3
   m_fontColorGradient:
@@ -7783,18 +7783,18 @@ MonoBehaviour:
   m_faceColor:
     serializedVersion: 2
     rgba: 4294967295
-  m_fontSize: 140
-  m_fontSizeBase: 140
+  m_fontSize: 64
+  m_fontSizeBase: 64
   m_fontWeight: 400
   m_enableAutoSizing: 0
   m_fontSizeMin: 18
   m_fontSizeMax: 72
-  m_fontStyle: 0
+  m_fontStyle: 1
   m_HorizontalAlignment: 2
-  m_VerticalAlignment: 512
+  m_VerticalAlignment: 4096
   m_textAlignment: 65535
-  m_characterSpacing: 0
-  m_characterHorizontalScale: 1
+  m_characterSpacing: -10
+  m_characterHorizontalScale: 0.9
   m_wordSpacing: 0
   m_lineSpacing: 0
   m_lineSpacingMax: 0
@@ -7853,7 +7853,7 @@ RectTransform:
   m_AnchorMin: {x: 0.5, y: 0.5}
   m_AnchorMax: {x: 0.5, y: 0.5}
   m_AnchoredPosition: {x: 0, y: 0}
-  m_SizeDelta: {x: 360, y: 192}
+  m_SizeDelta: {x: 160, y: 76}
   m_Pivot: {x: 0.5, y: 0.5}
 --- !u!1 &564451768
 GameObject:
@@ -12037,6 +12037,14 @@ MonoBehaviour:
   respawnCountdown: {fileID: 563470313}
   augmentCardLibrary: {fileID: 11400000, guid: f3d9239a1df54964874521939b726372, type: 2}
   rerollIcon: {fileID: 21300000, guid: d630bb236b154003b05edd6d4bc3ac06, type: 3}
+  leaderboardPanel: {fileID: 21300000, guid: 028d9113f1fb458d98e19962712e3108, type: 3}
+  localRankRow: {fileID: 21300000, guid: e05c91f3021b46c385c18f9065387c37, type: 3}
+  rankMedals:
+  - {fileID: 21300000, guid: f36b840936c240e7858cc527fdb2e703, type: 3}
+  - {fileID: 21300000, guid: 1ed12bb8376a486bbe4752cb854b95d4, type: 3}
+  - {fileID: 21300000, guid: 060421d2e23f4d49af3031874f3eca5c, type: 3}
+  timerPlate: {fileID: 21300000, guid: 86372ab8008343fbb5709bb1e9110213, type: 3}
+  numberFont: {fileID: 11400000, guid: 148cd754b68449d0bd9e7738b213b770, type: 2}
 --- !u!114 &976564385
 MonoBehaviour:
   m_ObjectHideFlags: 0

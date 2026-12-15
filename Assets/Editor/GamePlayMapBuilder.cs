@@ -368,11 +368,18 @@ public static class GamePlayMapBuilder
         scaler.referenceResolution = new Vector2(1280f, 720f);
         var countdown = new GameObject("RespawnCountdown", typeof(TextMeshProUGUI)).GetComponent<TextMeshProUGUI>();
         countdown.transform.SetParent(canvas.transform, false);
-        countdown.font = font;
-        countdown.fontSize = 140f;
-        countdown.alignment = TextAlignmentOptions.Center;
+        // HP 숫자와 같은 글꼴과 검은 외곽선에 빨간 내부 색상 적용
+        countdown.font = AssetDatabase.LoadAssetAtPath<TMP_FontAsset>("Assets/Fonts/BlackHanSans-Regular SDF.asset");
+        countdown.fontSharedMaterial = AssetDatabase.LoadAssetAtPath<Material>(
+            "Assets/Fonts/BlackHanSans-Regular SDF - Black Outline.mat");
+        countdown.fontStyle = FontStyles.Bold;
+        countdown.characterSpacing = -10f;
+        countdown.characterHorizontalScale = 0.9f;
+        countdown.color = new Color32(255, 38, 38, 255);
+        countdown.fontSize = 64f;
+        countdown.alignment = TextAlignmentOptions.Midline;
         countdown.raycastTarget = false;
-        countdown.rectTransform.sizeDelta = new Vector2(360f, 192f);
+        countdown.rectTransform.sizeDelta = new Vector2(160f, 76f);
         countdown.gameObject.SetActive(false);
         var settings = new SerializedObject(canvasObject.AddComponent<GamePlayHud>());
         settings.FindProperty("canvas").objectReferenceValue = canvas;
@@ -380,6 +387,24 @@ public static class GamePlayMapBuilder
         settings.FindProperty("respawnCountdown").objectReferenceValue = countdown;
         settings.FindProperty("rerollIcon").objectReferenceValue =
             AssetDatabase.LoadAssetAtPath<Sprite>("Assets/Art/Augment/Reroll.png");
+        settings.FindProperty("leaderboardPanel").objectReferenceValue =
+            AssetDatabase.LoadAssetAtPath<Sprite>("Assets/Art/GamePlay/Hud/LeaderboardPanel.png");
+        settings.FindProperty("localRankRow").objectReferenceValue =
+            AssetDatabase.LoadAssetAtPath<Sprite>("Assets/Art/GamePlay/Hud/LocalRankRow.png");
+        settings.FindProperty("timerPlate").objectReferenceValue =
+            AssetDatabase.LoadAssetAtPath<Sprite>("Assets/Art/GamePlay/Hud/TimerPlate.png");
+        settings.FindProperty("numberFont").objectReferenceValue = countdown.font;
+
+        // 순위 순서대로 1위부터 3위 메달 연결
+        SerializedProperty medals = settings.FindProperty("rankMedals");
+        medals.arraySize = 3;
+
+        for (int index = 0; index < medals.arraySize; index++)
+        {
+            medals.GetArrayElementAtIndex(index).objectReferenceValue =
+                AssetDatabase.LoadAssetAtPath<Sprite>($"Assets/Art/GamePlay/Hud/RankMedal{index + 1}.png");
+        }
+
         settings.FindProperty("augmentCardLibrary").objectReferenceValue =
             AssetDatabase.LoadAssetAtPath<AugmentCardLibrary>("Assets/Settings/AugmentCardLibrary.asset");
         settings.ApplyModifiedPropertiesWithoutUndo();

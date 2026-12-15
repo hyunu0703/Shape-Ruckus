@@ -47,6 +47,8 @@ internal sealed class AugmentSelectionView
     private readonly MonoBehaviour animationHost;
     private Coroutine cardAnimation;
 
+    internal bool IsVisible => this.overlay.activeSelf;
+
 
     // 대기실 Canvas에 전체 화면 증강 선택창 구성
     internal AugmentSelectionView(Transform canvas, MonoBehaviour animationHost, AugmentCardLibrary library, Sprite rerollIcon = null)
@@ -108,6 +110,19 @@ internal sealed class AugmentSelectionView
         // 같은 선택 레벨의 새 플레이어로 교체되는 경우에도 카드 갱신
         this.displayedLevel = -1;
         Refresh();
+    }
+
+
+    // 등장 연출과 무관한 카드 행 가운데의 장식 위쪽 월드 위치 조회
+    internal Vector3 GetCardsTopCenter()
+    {
+        // 카드 배치와 같은 기준 크기에서 카드 밖 장식 높이까지 계산
+        var row = (RectTransform)this.cards[0].Root.parent;
+        float width = (RowWidth - CardGap * (this.cards.Length - 1)) / this.cards.Length;
+        float cardScale = width / AugmentCardView.TemplateSize.x;
+        float top = RowCenterY + (AugmentCardView.TemplateSize.y * 0.5f + AugmentCardView.ArtTopOverflow) * cardScale;
+        float left = RowLeft + RowWidth * 0.5f;
+        return row.TransformPoint(Rect.NormalizedToPoint(row.rect, new Vector2(left / ReferenceSize.x, top / ReferenceSize.y)));
     }
 
 

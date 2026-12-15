@@ -26,8 +26,17 @@ public sealed class ExperienceBox : NetworkBehaviour
     [Networked]
     private TickTimer LifetimeTimer { get; set; }
 
+    // 재생성 횟수별 최대 체력과 드랍 경험치 개수, 마지막 단계 이후 고정
+    private static readonly (int Health, int ExperienceCount)[] RespawnStages =
+    {
+        (1000, 1), (2000, 1), (3000, 2), (4000, 3), (5000, 3), (6000, 4)
+    };
+    [SerializeField] private ExperienceBox extraExperiencePrefab;
+    [Networked]
+    private int RespawnStage { get; set; }
+    internal int MaxHealth => RespawnStages[RespawnStage].Health;
+
     // 상태 권한이 확정한 피해량과 드랍 순번 및 재생성 시각
-    internal const int MaxHealth = 1000;
     private const float FullTurnDegrees = 360f;
     [Networked]
     private int DamageTaken { get; set; }
@@ -102,6 +111,14 @@ public sealed class ExperienceBox : NetworkBehaviour
             this.dropDistance <= 0f || this.dropDuration <= 0f || this.respawnDelay <= 0f)
         {
             Debug.LogError("ExperienceBox의 외형 참조 또는 드랍 설정 오류", this);
+            enabled = false;
+            return;
+        }
+
+        // 추가 경험치는 독립 수명을 가진 드랍 전용 프리팹만 허용
+        if (!this.isDeathDrop && (this.extraExperiencePrefab == null || !this.extraExperiencePrefab.isDeathDrop))
+        {
+            Debug.LogError("ExperienceBox의 추가 경험치 프리팹 참조 오류", this);
             enabled = false;
             return;
         }
@@ -220,6 +237,7 @@ public sealed class ExperienceBox : NetworkBehaviour
         if (IsBroken)
         {
             BeginDrop();
+            SpawnExtraExperience();
             RespawnTimer = TickTimer.CreateFromSeconds(Runner, this.respawnDelay);
         }
 
@@ -228,7 +246,19 @@ public sealed class ExperienceBox : NetworkBehaviour
     }
 
 
-    // 생성 직전 사망 드랍의 상태 초기화
+    // 상자 자체의 경험치 한 개를 제외한 나머지 경험치 생성
+    private void SpawnExtraExperience()
+    {
+        // 사망 드랍과 같은 독립 객체로 생성해 구슬마다 획득과 수명을 따로 확정
+        for (int index = 1; index < RespawnStages[RespawnStage].ExperienceCount; index++)
+        {
+            Runner.Spawn(this.extraExperiencePrefab, position: transform.position,
+                onBeforeSpawned: (runner, instance) => instance.GetComponent<ExperienceBox>().InitializeDeathDrop());
+        }
+    }
+
+
+    // 생성 직전 독립 경험치 드랍의 상태 초기화
     internal void InitializeDeathDrop()
     {
         // 부활과 독립된 경험치 객체의 파괴 상태와 수명 설정
@@ -304,9 +334,12 @@ public sealed class ExperienceBox : NetworkBehaviour
     }
 
 
-    // 이전 드랍을 지우고 원래 자리에서 박스 체력 복구
+    // 이전 드랍을 지우고 원래 자리에서 다음 단계의 박스 체력으로 복구
     private void ResetBox()
     {
+        // 재생성마다 체력과 드랍 개수를 한 단계 강화하고 마지막 단계에서 고정
+        RespawnStage = Mathf.Min(RespawnStage + 1, RespawnStages.Length - 1);
+
         // 이전 경험치를 숨기고 새 박스의 피해와 드랍 상태 초기화하며 다음 드랍 순번은 유지
         LifetimeTimer = TickTimer.None;
         DamageTaken = 0;
