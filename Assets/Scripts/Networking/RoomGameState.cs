@@ -22,6 +22,11 @@ public sealed class RoomGameState : NetworkBehaviour, IStateAuthorityChanged
     [Networked] public int ResultCount { get; private set; }
     [Networked, Capacity(SharedSession.MaxPlayers)]
     public NetworkArray<MatchResult> Results => default;
+    // 빠른 매칭에서 비어 있는 시작점과 실제 생성된 AI 수
+    private const int AllQuickMatchSlots = (1 << SharedSession.MaxPlayers) - 1;
+    [Networked] private int QuickMatchBotSlots { get; set; }
+    [Networked] internal int QuickMatchBotCount { get; private set; }
+    private bool hasShownQuickMatchBots;
     private bool isUnloading;
     public bool IsMatchRunning => IsStarting && MatchTimer.IsRunning && !MatchTimer.Expired(Runner) && !HasEnded;
     public int RemainingSeconds => MatchTimer.IsRunning ? Mathf.Clamp(Mathf.FloorToInt(MatchTimer.RemainingTime(Runner) ?? 0f), 0, (int)MatchDuration - 1) : (int)MatchDuration - 1;
@@ -85,8 +90,16 @@ public sealed class RoomGameState : NetworkBehaviour, IStateAuthorityChanged
         }
 
         // 직접 진입과 수동 시작 모두 전원 플레이어 초기화 이후 경기 시작 틱 확정
-        if ((this.startsInGame || IsStarting) && !HasEnded && !MatchTimer.IsRunning && AllPlayersInGame(true))
+        if ((this.startsInGame || IsStarting) && !HasEnded && !MatchTimer.IsRunning &&
+            AllPlayersInGame(true, out int humanCount, out int occupiedSlots))
         {
+            // 경기 시작 직전까지 반영된 실제 인원을 기준으로 AI 슬롯 확정
+            if (this.startsInGame)
+            {
+                QuickMatchBotCount = SharedSession.MaxPlayers - humanCount;
+                QuickMatchBotSlots = AllQuickMatchSlots & ~occupiedSlots;
+            }
+
             IsStarting = true;
             MatchTimer = TickTimer.CreateFromSeconds(Runner, MatchDuration);
         }
@@ -96,7 +109,13 @@ public sealed class RoomGameState : NetworkBehaviour, IStateAuthorityChanged
             CaptureResults();
         }
 
-        if (!this.startsInGame && IsStarting && HasEnded && !this.isUnloading && AllPlayersInGame(false))
+        // 빠른 매칭은 Fusion의 마스터 승계를 그대로 사용
+        if (this.startsInGame)
+        {
+            return;
+        }
+
+        if (IsStarting && HasEnded && !this.isUnloading && AllPlayersInGame(false, out _, out _))
         {
             FinishReturn();
         }
@@ -123,6 +142,17 @@ public sealed class RoomGameState : NetworkBehaviour, IStateAuthorityChanged
         if (this.session == null || this.session.RoomState != this)
         {
             return;
+        }
+
+        // 새 마스터도 보존된 슬롯을 읽고 씬마다 표시 객체를 한 번만 생성
+        if (this.startsInGame && IsStarting && !this.hasShownQuickMatchBots && this.session.CurrentMap != null)
+        {
+            this.hasShownQuickMatchBots = true;
+
+            if (QuickMatchBotCount > 0)
+            {
+                this.session.ShowQuickMatchBots(QuickMatchBotSlots);
+            }
         }
 
         PlayerRef master = Runner.GetMasterClient();
@@ -207,23 +237,37 @@ public sealed class RoomGameState : NetworkBehaviour, IStateAuthorityChanged
 
 
     // 현재 참가자 전원의 경기 진입 또는 결과 확인 완료 여부 조회
-    private bool AllPlayersInGame(bool expected)
+    private bool AllPlayersInGame(bool expected, out int humanCount, out int occupiedSlots)
     {
         // 아직 복제되지 않은 플레이어의 완료 오판 방지
-        bool hasPlayer = false;
+        humanCount = 0;
+        occupiedSlots = 0;
 
         foreach (PlayerRef id in Runner.ActivePlayers)
         {
+            // 빠른 매칭의 명단 확정 이후 입장자와 이미 퇴장한 참가자 제외
+            int slot = this.startsInGame ? this.session.GetQuickMatchSlot(id) : -1;
+
+            if (this.startsInGame && (slot < 0 || !Runner.IsPlayerCommitted(id)))
+            {
+                continue;
+            }
+
             if (!this.session.Players.TryGetValue(id, out PlayerRoomState player) ||
                 player == null || player.IsInGame != expected)
             {
                 return false;
             }
 
-            hasPlayer = true;
+            humanCount++;
+
+            if (this.startsInGame)
+            {
+                occupiedSlots |= 1 << slot;
+            }
         }
 
-        return hasPlayer;
+        return humanCount > 0;
     }
 
 
@@ -242,6 +286,12 @@ public sealed class RoomGameState : NetworkBehaviour, IStateAuthorityChanged
             }
 
             results.Set(count++, new MatchResult { Player = player.Player, Nickname = player.Nickname, Score = player.Score });
+        }
+
+        // 전투 입력이 없는 AI 슬롯도 경기 결과에 참가자로 표시
+        for (int index = 0; index < QuickMatchBotCount && count < SharedSession.MaxPlayers; index++)
+        {
+            results.Set(count++, new MatchResult { Nickname = $"AI {index + 1:00}" });
         }
 
         ResultCount = count;

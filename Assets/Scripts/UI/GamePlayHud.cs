@@ -22,6 +22,7 @@ public sealed class GamePlayHud : MonoBehaviour
     // 경기 시간과 종료 결과 표시
     private const float ResultRowSpacing = 26f;
     private TMP_Text timerLabel;
+    private TMP_Text quickMatchRosterLabel;
     private GameObject resultPanel;
     private readonly List<MatchResult> results = new(SharedSession.MaxPlayers);
 
@@ -75,6 +76,15 @@ public sealed class GamePlayHud : MonoBehaviour
             int remaining = room.RemainingSeconds;
             this.timerLabel.text = $"{remaining / 60:00}:{remaining % 60:00}";
 
+            // 빠른 매칭 시작 명단의 실제 참가자와 AI 슬롯 표시
+            if (this.session.IsQuickMatchRoom && room.IsStarting && this.quickMatchRosterLabel == null)
+            {
+                int bots = room.QuickMatchBotCount;
+                this.quickMatchRosterLabel = CreateLabel(this.canvas.transform, "QuickMatchRoster",
+                    new Vector2(0.5f, 1f), new Vector2(0f, -76f), new Vector2(240f, 28f), 18f);
+                this.quickMatchRosterLabel.text = $"플레이어 {SharedSession.MaxPlayers - bots} · AI {bots}";
+            }
+
             if (room.HasEnded && this.resultPanel == null)
             {
                 ShowResults(room);
@@ -82,7 +92,7 @@ public sealed class GamePlayHud : MonoBehaviour
         }
 
         // 복제된 경기 참가자의 점수를 좌측 상단 순위표에 반영
-        UpdateLeaderboard(isPlaying);
+        UpdateLeaderboard(isPlaying, room);
 
         // 기존 선택창의 중복 연결 방지를 재사용
         this.augmentSelection.Bind(isPlaying && (room == null || !room.HasEnded) ? this.player : null);
@@ -133,12 +143,12 @@ public sealed class GamePlayHud : MonoBehaviour
             this.leaderboardScores[index].fontSizeMax = 18f;
         }
 
-        UpdateLeaderboard(false);
+        UpdateLeaderboard(false, null);
     }
 
 
     // 경기 참가자의 복제 점수를 정렬해 상위 다섯 행 갱신
-    private void UpdateLeaderboard(bool isPlaying)
+    private void UpdateLeaderboard(bool isPlaying, RoomGameState room)
     {
         // 대기실 참가자와 디스폰된 객체를 순위에서 제외
         this.rankedPlayers.Clear();
@@ -161,8 +171,11 @@ public sealed class GamePlayHud : MonoBehaviour
         for (int index = 0; index < LeaderboardRowCount; index++)
         {
             PlayerRoomState ranked = index < this.rankedPlayers.Count ? this.rankedPlayers[index] : null;
-            string nickname = ranked != null ? ranked.Nickname.ToString() : "-";
-            string score = ranked != null ? ranked.Score.ToString() : "-";
+            int botIndex = index - this.rankedPlayers.Count;
+            bool isBotSlot = ranked == null && isPlaying && room != null && room.Object != null &&
+                room.Object.IsValid && botIndex < room.QuickMatchBotCount;
+            string nickname = ranked != null ? ranked.Nickname.ToString() : isBotSlot ? $"AI {botIndex + 1:00}" : "-";
+            string score = ranked != null ? ranked.Score.ToString() : isBotSlot ? "0" : "-";
 
             // 표시값이 달라질 때만 텍스트 메시 갱신 요청
             if (this.leaderboardNames[index].text != nickname)
@@ -190,7 +203,8 @@ public sealed class GamePlayHud : MonoBehaviour
         }
 
         this.results.Sort((left, right) => left.Score != right.Score ? right.Score.CompareTo(left.Score) :
-            left.Player.RawEncoded.CompareTo(right.Player.RawEncoded));
+            left.Player != right.Player ? left.Player.RawEncoded.CompareTo(right.Player.RawEncoded) :
+            string.CompareOrdinal(left.Nickname.ToString(), right.Nickname.ToString()));
         this.resultPanel = new GameObject("MatchResults", typeof(RectTransform), typeof(Image));
         this.resultPanel.transform.SetParent(this.canvas.transform, false);
         RectTransform rect = (RectTransform)this.resultPanel.transform;

@@ -27,7 +27,14 @@ public sealed class SharedSession : MonoBehaviour, INetworkRunnerCallbacks
     private const string GameLoading = "게임을 준비하는 중…";
 
     // 자동 매칭 요청과 MainMenu 표시 상태
-    private const string QuickMatchKind = "shape-quick-10-v2";
+    private const string QuickMatchKind = "shape-quick-10-v3";
+    private const string QuickMatchStartKey = "quickStart";
+    private const string QuickMatchRosterKey = "quickRoster";
+    private const int UnsetQuickMatchStart = int.MinValue;
+    private const float QuickMatchWaitSeconds = 10f;
+    private int[] quickMatchRoster;
+    private int? pendingQuickMatchStartTick;
+    private bool hasPublishedQuickMatchRoster;
     private CancellationTokenSource quickMatchCancellation;
     private double quickMatchStartedAt;
     private bool hasJoinedQuickMatch;
@@ -39,10 +46,16 @@ public sealed class SharedSession : MonoBehaviour, INetworkRunnerCallbacks
     public bool IsQuickMatching => this.quickMatchCancellation != null;
     internal bool CanStartQuickMatch => !this.isDestroyed && !this.isRecoveringExpiredAuth && enabled && HasNickname &&
         CurrentScreen == Screen.Lobby && !IsSceneLoading && (!this.isBusy || this.isOpeningLobby);
-    public bool IsQuickMatchPreparing => IsQuickMatching && (IsSceneLoading || QuickMatchCount == MaxPlayers);
+    public bool IsQuickMatchPreparing => IsQuickMatching &&
+        (IsSceneLoading || this.hasPublishedQuickMatchRoster || HasQuickMatchRoster);
     public bool CanCancelQuickMatch => IsQuickMatching && !IsQuickMatchPreparing &&
         !this.quickMatchCancellation.IsCancellationRequested;
-    public int QuickMatchSeconds => (int)(Time.realtimeSinceStartupAsDouble - this.quickMatchStartedAt);
+    public int QuickMatchSeconds => this.hasJoinedQuickMatch && TryGetQuickMatchStartTick(out int startTick)
+        ? Mathf.Max(0, Mathf.FloorToInt((this.runner.Tick.Raw - startTick) * this.runner.DeltaTime))
+        : (int)(Time.realtimeSinceStartupAsDouble - this.quickMatchStartedAt);
+    private bool HasQuickMatchRoster => IsQuickMatchRoom &&
+        this.runner.SessionInfo.Properties.TryGetValue(QuickMatchRosterKey, out SessionProperty roster) &&
+        roster.IsString && !string.IsNullOrEmpty((string)roster);
     internal int? QuickMatchCount
     {
         get
@@ -427,7 +440,7 @@ public sealed class SharedSession : MonoBehaviour, INetworkRunnerCallbacks
             {
                 GameMode = GameMode.Shared,
                 PlayerCount = MaxPlayers,
-                EnableClientSessionCreation = true,
+                EnableClientSessionCreation = false,
                 SessionProperties = new Dictionary<string, SessionProperty> { { "kind", QuickMatchKind } },
                 Scene = new NetworkSceneInfo(),
                 SceneManager = matching.GetComponent<NetworkSceneManagerDefault>(),
@@ -437,6 +450,21 @@ public sealed class SharedSession : MonoBehaviour, INetworkRunnerCallbacks
 
             StartGameResult result = await matching.StartGame(args);
             cancellation.Token.ThrowIfCancellationRequested();
+
+            // 기존 방 검색은 종류만 사용하고 새 방에서만 갱신할 속성 초기값 등록
+            if (!result.Ok && result.ShutdownReason == ShutdownReason.GameNotFound)
+            {
+                await StopRunnerAsync();
+                cancellation.Token.ThrowIfCancellationRequested();
+                matching = CreateRunner(out settings);
+                args.SceneManager = matching.GetComponent<NetworkSceneManagerDefault>();
+                args.CustomPhotonAppSettings = settings;
+                args.EnableClientSessionCreation = true;
+                args.SessionProperties.Add(QuickMatchStartKey, UnsetQuickMatchStart);
+                args.SessionProperties.Add(QuickMatchRosterKey, "");
+                result = await matching.StartGame(args);
+                cancellation.Token.ThrowIfCancellationRequested();
+            }
 
             if (!result.Ok || matching == null || matching != this.runner || !IsQuickMatchRoom ||
                 matching.SessionInfo.MaxPlayers != MaxPlayers)
@@ -448,45 +476,8 @@ public sealed class SharedSession : MonoBehaviour, INetworkRunnerCallbacks
             this.hasJoinedQuickMatch = true;
             NotifyChanged();
 
-            // GamePlay 씬 등록 완료 이후에만 로컬 플레이어 생성
-            double deadline = double.PositiveInfinity;
-
-            while (!this.isQuickGameSceneReady)
-            {
-                cancellation.Token.ThrowIfCancellationRequested();
-
-                if (matching == null || matching != this.runner || !matching.IsRunning || !HasNickname)
-                {
-                    throw new InvalidOperationException("자동 매칭 연결 종료");
-                }
-
-                // Photon 마스터만 정원을 확정하고 GamePlay 씬으로 직접 전환
-                if (double.IsPositiveInfinity(deadline) && !IsSceneLoading &&
-                    matching.IsSharedModeMasterClient && QuickMatchCount == MaxPlayers)
-                {
-                    matching.SessionInfo.IsOpen = false;
-                    matching.SessionInfo.IsVisible = false;
-                    deadline = Time.realtimeSinceStartupAsDouble + WaitRoomLoadTimeout;
-                    await matching.LoadScene(SceneRef.FromIndex(gameIndex), LoadSceneMode.Single);
-                }
-
-                if (IsSceneLoading && double.IsPositiveInfinity(deadline))
-                {
-                    deadline = Time.realtimeSinceStartupAsDouble + WaitRoomLoadTimeout;
-                }
-
-                if (Time.realtimeSinceStartupAsDouble >= deadline)
-                {
-                    throw new TimeoutException("자동 매칭 GamePlay 씬 동기화 시간 초과");
-                }
-
-                await Awaitable.NextFrameAsync();
-            }
-
-            if (matching == null || matching != this.runner || !matching.IsRunning || !HasNickname)
-            {
-                throw new InvalidOperationException("자동 매칭 입장 중 연결 종료");
-            }
+            // 확정 명단 수신과 GamePlay 씬 등록 이후 로컬 플레이어 생성
+            await PrepareQuickMatchAsync(matching, SceneRef.FromIndex(gameIndex), cancellation.Token);
 
             // 메뉴 연결과 씬 로드가 모두 확정된 참가자 초기화
             cancellation.Token.ThrowIfCancellationRequested();
@@ -539,6 +530,184 @@ public sealed class SharedSession : MonoBehaviour, INetworkRunnerCallbacks
                 EndOperation();
             }
         }
+    }
+
+
+    // 방의 공통 시작 틱 조회
+    private bool TryGetQuickMatchStartTick(out int startTick)
+    {
+        // 마스터 승계 후에도 유지되는 방 속성 사용
+        if (IsQuickMatchRoom &&
+            this.runner.SessionInfo.Properties.TryGetValue(QuickMatchStartKey, out SessionProperty start) &&
+            start.IsInt && (int)start != UnsetQuickMatchStart)
+        {
+            startTick = (int)start;
+            return true;
+        }
+
+        startTick = default;
+        return false;
+    }
+
+
+    // 정원 충족 또는 대기 시간 만료 시 마스터가 참가 명단 확정
+    private void TryFinalizeQuickMatch(NetworkRunner matching)
+    {
+        // 이전 마스터가 확정한 명단 재사용
+        if (!matching.IsSharedModeMasterClient)
+        {
+            this.pendingQuickMatchStartTick = null;
+            this.hasPublishedQuickMatchRoster = false;
+            return;
+        }
+
+        if (this.hasPublishedQuickMatchRoster || HasQuickMatchRoster)
+        {
+            return;
+        }
+
+        // 첫 참가자가 방에 들어온 공통 시각 기록
+        if (!TryGetQuickMatchStartTick(out int startTick))
+        {
+            // 속성 수신까지 첫 시각을 보존하고 동일 요청 반복 방지
+            if (!this.pendingQuickMatchStartTick.HasValue)
+            {
+                int firstTick = matching.Tick.Raw;
+
+                if (matching.SessionInfo.UpdateCustomProperties(new Dictionary<string, SessionProperty>
+                    {
+                        { QuickMatchStartKey, firstTick }
+                    }))
+                {
+                    this.pendingQuickMatchStartTick = firstTick;
+                }
+            }
+
+            startTick = this.pendingQuickMatchStartTick ?? matching.Tick.Raw;
+        }
+
+        int? count = QuickMatchCount;
+
+        if (count == null || count == 0 ||
+            (count < MaxPlayers && matching.Tick.Raw - startTick < Mathf.CeilToInt(QuickMatchWaitSeconds / matching.DeltaTime)))
+        {
+            return;
+        }
+
+        // 퇴장 대기자를 제외하고 실제 입장 식별자 순서로 명단 고정
+        var roster = new List<int>(MaxPlayers);
+
+        foreach (PlayerRef player in matching.CommittedPlayers)
+        {
+            roster.Add(player.RawEncoded);
+        }
+
+        roster.Sort();
+        this.hasPublishedQuickMatchRoster = matching.SessionInfo.UpdateCustomProperties(new Dictionary<string, SessionProperty>
+        {
+            { QuickMatchRosterKey, string.Join(",", roster) }
+        });
+
+        if (this.hasPublishedQuickMatchRoster)
+        {
+            matching.SessionInfo.IsOpen = false;
+            matching.SessionInfo.IsVisible = false;
+        }
+    }
+
+
+    // 확정 참가자 확인 및 게임 씬 동기화 대기
+    private async Task PrepareQuickMatchAsync(NetworkRunner matching, SceneRef gameScene, CancellationToken cancellation)
+    {
+        double deadline = double.PositiveInfinity;
+        NetworkSceneAsyncOp sceneLoad = default;
+
+        while (true)
+        {
+            // 취소와 이전 연결의 비동기 진행 차단
+            cancellation.ThrowIfCancellationRequested();
+
+            if (matching == null || matching != this.runner || !matching.IsRunning || !HasNickname)
+            {
+                throw new InvalidOperationException("자동 매칭 연결 종료");
+            }
+
+            TryFinalizeQuickMatch(matching);
+
+            // 게시 마스터도 방 속성 응답을 무한정 기다리지 않도록 준비 제한 적용
+            if (this.hasPublishedQuickMatchRoster && double.IsPositiveInfinity(deadline))
+            {
+                deadline = Time.realtimeSinceStartupAsDouble + WaitRoomLoadTimeout;
+                NotifyChanged();
+            }
+
+            if (this.quickMatchRoster == null && HasQuickMatchRoster)
+            {
+                // 방 닫기와 경합해 명단 밖으로 들어온 참가자는 로비 복귀
+                string encoded = (string)matching.SessionInfo.Properties[QuickMatchRosterKey];
+                this.quickMatchRoster = Array.ConvertAll(encoded.Split(','), int.Parse);
+
+                if (GetQuickMatchSlot(matching.LocalPlayer) < 0)
+                {
+                    throw new InvalidOperationException("자동 매칭 명단 확정 후 입장");
+                }
+
+                deadline = Time.realtimeSinceStartupAsDouble + WaitRoomLoadTimeout;
+                NotifyChanged();
+            }
+
+            if (this.quickMatchRoster != null)
+            {
+                // 명단 확정 직후 마스터가 이탈해도 새 마스터가 입장 차단 유지
+                if (matching.IsSharedModeMasterClient)
+                {
+                    matching.SessionInfo.IsOpen = false;
+                    matching.SessionInfo.IsVisible = false;
+                }
+
+                if (this.isQuickGameSceneReady)
+                {
+                    return;
+                }
+
+                // 기존 요청이 없으면 승계한 마스터도 씬 전환 가능
+                if (!sceneLoad.IsValid && matching.IsSharedModeMasterClient && !IsSceneLoading &&
+                    matching.IsSceneAuthority &&
+                    (!matching.TryGetSceneInfo(out NetworkSceneInfo sceneInfo) || sceneInfo.SceneCount == 0))
+                {
+                    sceneLoad = matching.LoadScene(gameScene, LoadSceneMode.Single);
+                }
+
+                if (sceneLoad.IsValid && sceneLoad.IsDone && sceneLoad.Error != null)
+                {
+                    throw new InvalidOperationException("자동 매칭 GamePlay 씬 등록 실패", sceneLoad.Error);
+                }
+            }
+
+            if (Time.realtimeSinceStartupAsDouble >= deadline)
+            {
+                throw new TimeoutException("자동 매칭 명단 또는 GamePlay 씬 동기화 시간 초과");
+            }
+
+            await Awaitable.NextFrameAsync();
+        }
+    }
+
+
+    // 확정 명단의 경기 슬롯 조회
+    internal int GetQuickMatchSlot(PlayerRef player)
+    {
+        // 명단을 받기 전과 늦게 들어온 참가자는 미배정 처리
+        return this.quickMatchRoster == null ? -1 : Array.BinarySearch(this.quickMatchRoster, player.RawEncoded);
+    }
+
+
+    // 복제된 AI 슬롯을 게임 맵의 정지 캐릭터로 표시
+    internal void ShowQuickMatchBots(int botSlots)
+    {
+        // 실제 플레이어 외형만 사용해 충돌과 입력이 없는 표시 객체 생성
+        SpriteRenderer appearance = this.playerPrefab.GetComponentInChildren<SpriteRenderer>();
+        CurrentMap.ShowQuickMatchBots(botSlots, appearance);
     }
 
 
@@ -1410,6 +1579,9 @@ public sealed class SharedSession : MonoBehaviour, INetworkRunnerCallbacks
         this.isRoomAccepted = false;
         this.isWaitRoomSceneReady = false;
         this.isQuickGameSceneReady = false;
+        this.quickMatchRoster = null;
+        this.pendingQuickMatchStartTick = null;
+        this.hasPublishedQuickMatchRoster = false;
         CurrentMap = null;
         CurrentBushArea = null;
         WaitRoomFloor = null;
@@ -1670,7 +1842,7 @@ public sealed class SharedSession : MonoBehaviour, INetworkRunnerCallbacks
         if (HasConfiguredGameScene && SceneManager.GetSceneByPath(this.gameScenePath).isLoaded)
         {
             // 자동 매칭은 참가 요청 검증과 씬 로드가 모두 완료된 시점에 스폰
-            if (IsQuickMatching)
+            if (IsQuickMatchRoom)
             {
                 this.isQuickGameSceneReady = true;
             }
@@ -1763,6 +1935,7 @@ public sealed class SharedSession : MonoBehaviour, INetworkRunnerCallbacks
 
         if (spawnInGame)
         {
+            startPosition = CurrentMap.GetStartPosition(GetQuickMatchSlot(runner.LocalPlayer));
             SpawnLocalPlayerAt(runner, startPosition);
         }
 

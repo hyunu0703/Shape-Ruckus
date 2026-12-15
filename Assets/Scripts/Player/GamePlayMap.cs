@@ -118,6 +118,39 @@ public sealed class GamePlayMap : MonoBehaviour
     }
 
 
+    // 확정된 AI 슬롯의 시작 지점에 정지 캐릭터 표시
+    internal void ShowQuickMatchBots(int botSlots, SpriteRenderer appearance)
+    {
+        // 기존 캐릭터 스프라이트 참조 확인
+        if (appearance == null || appearance.sprite == null)
+        {
+            Debug.LogError("빠른 매칭 AI 표시용 플레이어 스프라이트 누락", this);
+            return;
+        }
+
+        // AI 전투 기능 없이 시작 위치에 외형만 생성
+        int botNumber = 0;
+
+        for (int slot = 0; slot < SharedSession.MaxPlayers; slot++)
+        {
+            if ((botSlots & (1 << slot)) == 0)
+            {
+                continue;
+            }
+
+            var bot = new GameObject($"AI {++botNumber:00}");
+            bot.transform.SetParent(transform, true);
+            bot.transform.position = GetStartPosition(slot);
+            bot.transform.localScale = appearance.transform.localScale;
+            var sprite = bot.AddComponent<SpriteRenderer>();
+            sprite.sprite = appearance.sprite;
+            sprite.sortingLayerID = appearance.sortingLayerID;
+            sprite.sortingOrder = appearance.sortingOrder;
+            sprite.color = new Color(0.65f, 0.75f, 0.9f);
+        }
+    }
+
+
     // 이미지에 배치된 부활 지점 중 한 곳 선택
     internal Vector2 GetRespawnPosition()
     {
