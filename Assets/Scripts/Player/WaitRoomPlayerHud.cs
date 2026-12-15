@@ -45,6 +45,10 @@ public sealed class WaitRoomPlayerHud : MonoBehaviour
     // 레벨업 시 HP 숫자의 최대 확대 배율
     private const float HealthPopPeakScale = 1.20f;
 
+    // 예측 피해 취소와 회복 시 체력바가 튀지 않도록 올라가는 방향만 초당 비율로 보정
+    private const float HealthBarRecoverySpeed = 1.5f;
+    private float shownHealthFraction = 1f;
+
     // 탄약 칸 위치와 채움 색상
     private const float AmmoOffset = 0.62f;
     private const float AmmoWidth = 0.34f;
@@ -189,7 +193,7 @@ public sealed class WaitRoomPlayerHud : MonoBehaviour
         // HUD가 표시하는 대상의 피해 통지만 구독
         if (this.experienceBox != null)
         {
-            this.experienceBox.DamageDisplayed += ShowBoxDamage;
+            this.experienceBox.DamageDisplayed += ShowDamage;
         }
         else if (this.health != null)
         {
@@ -204,7 +208,7 @@ public sealed class WaitRoomPlayerHud : MonoBehaviour
         // 비활성화된 HUD에 후속 피해 이벤트 전달 차단
         if (this.experienceBox != null)
         {
-            this.experienceBox.DamageDisplayed -= ShowBoxDamage;
+            this.experienceBox.DamageDisplayed -= ShowDamage;
         }
         else if (this.health != null)
         {
@@ -248,7 +252,8 @@ public sealed class WaitRoomPlayerHud : MonoBehaviour
         UpdateExplosionWarning();
 
         // 몸체와 동일한 은신 조건으로 닉네임과 체력 및 경험치 배지 표시 제어
-        bool showHud = this.health.IsInWaitRoom && !this.health.IsDead && !this.health.IsHiddenInBush;
+        bool showHud = this.health.IsInWaitRoom && !this.health.IsDead && !this.health.IsPredictedDead &&
+            !this.health.IsHiddenInBush;
         bool hasLocalControl = this.shooting != null && this.shooting.HasLocalControl;
         bool showAmmo = showHud && hasLocalControl;
         this.nicknameLabel.enabled = showHud;
@@ -259,8 +264,23 @@ public sealed class WaitRoomPlayerHud : MonoBehaviour
         float healthHeightIncrease = BackgroundHeight * Mathf.Max(0f, healthScale.y - 1f) * 0.5f;
         float ammoHeightIncrease = AmmoHeight * Mathf.Max(0f, ammoScale.y - 1f) * 0.5f;
         float healthOffset = showAmmo ? HealthOffset + healthHeightIncrease + ammoHeightIncrease : RemoteHealthOffset;
+
+        // 숨김 중에는 네트워크 상태를 읽지 않고 가득 찬 값으로 두어 다시 표시할 때 현재 체력까지 즉시 감소
+        if (!showHud)
+        {
+            this.shownHealthFraction = 1f;
+        }
+        else
+        {
+            // 피해는 즉시 줄여 반응성을 유지하고 예측 취소나 회복만 부드럽게 채움
+            float targetFraction = this.health.DisplayHealthFraction;
+            this.shownHealthFraction = targetFraction < this.shownHealthFraction
+                ? targetFraction
+                : Mathf.MoveTowards(this.shownHealthFraction, targetFraction, HealthBarRecoverySpeed * Time.deltaTime);
+        }
+
         UpdateHealthBar(showHud, showHud ? this.health.DisplayHealth : 0,
-            showHud ? this.health.DisplayHealthFraction : 0f, healthOffset, healthScale);
+            showHud ? this.shownHealthFraction : 0f, healthOffset, healthScale);
         UpdateShieldBar(showHud, healthOffset, healthScale);
         this.levelBadge?.SetVisible(showHud);
 
@@ -392,14 +412,6 @@ public sealed class WaitRoomPlayerHud : MonoBehaviour
         this.fill.transform.localPosition = new Vector3((width - fullWidth) * 0.5f, height, 0f);
         this.fill.transform.localScale = new Vector3(width, FillHeight * scale.y, 1f);
         this.healthLabel.SetText("{0:0}", healthValue);
-    }
-
-
-    // 박스의 확정 피해를 공통 팝업에 전달
-    private void ShowBoxDamage(int damage)
-    {
-        // 박스의 상태 권한이 확정해 전달한 숫자 사용
-        ShowDamage(0, damage, false);
     }
 
 

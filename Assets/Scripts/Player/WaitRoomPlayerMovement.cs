@@ -3,7 +3,7 @@ using UnityEngine;
 using UnityEngine.InputSystem;
 
 /// <summary>
-/// WaitRoom 로컬 입력 처리와 사각형 캐릭터 위치 동기화
+/// WaitRoom 로컬 입력 처리와 사각형 캐릭터 위치 동기화 및 명중 검증용 최근 위치 기록
 /// </summary>
 public sealed class WaitRoomPlayerMovement : NetworkBehaviour
 {
@@ -30,6 +30,9 @@ public sealed class WaitRoomPlayerMovement : NetworkBehaviour
     // 전투 조건에 사용할 렌더 보간 이전의 네트워크 위치
     internal Vector2 CombatPosition => Position;
 
+    // 경험치 획득 판정에서 반복 컴포넌트 조회 없이 사용할 같은 캐릭터의 플레이어 상태
+    internal PlayerRoomState Player => this.player;
+
     // 키보드와 터치 이동 입력
     private Vector2 moveInput;
     private Vector2 touchMoveInput;
@@ -41,6 +44,13 @@ public sealed class WaitRoomPlayerMovement : NetworkBehaviour
     // 본인 은신 상태를 표시할 몸체 투명도와 수풀 표시 복구 참조
     internal const float ConcealedAlphaScale = 0.45f;
     private PlayerBushArea localBushArea;
+
+    // 원격 발사자의 명중 검증에 사용할 상태 권한의 최근 틱 위치 기록
+    private const float PositionHistoryDuration = 0.6f;
+    private Vector2[] positionHistory;
+    private int historyCount;
+    private int historyNext;
+    private int lastHistoryTick;
 
 
     // 외형에 필요한 프리팹 참조 확인
@@ -78,18 +88,17 @@ public sealed class WaitRoomPlayerMovement : NetworkBehaviour
 
         // 첫 화면에서 원점으로 보간되지 않도록 현재 스폰 좌표 저장
         this.previousTickPosition = Position;
+
+        // 틱 간격에 맞춘 고정 크기 위치 기록 버퍼 준비
+        this.positionHistory = new Vector2[Mathf.Max(1, Mathf.CeilToInt(PositionHistoryDuration / Runner.DeltaTime))];
+        this.historyCount = 0;
+        this.historyNext = 0;
     }
 
 
-    // Unity 입력 프레임에서 로컬 조이스틱과 WASD 방향을 읽어 틱에 전달
-    private void Update()
+    // 틱 직전에 로컬 조이스틱과 WASD 방향을 읽어 같은 프레임 입력을 즉시 반영
+    private void ReadLocalMoveInput()
     {
-        // 봇의 이동 입력은 Fusion 틱에서만 갱신
-        if (this.botBrain != null)
-        {
-            return;
-        }
-
         // 다른 참가자와 비활성 입력에서 이전 방향이 남지 않도록 초기화
         Keyboard keyboard = Keyboard.current;
 
@@ -134,10 +143,14 @@ public sealed class WaitRoomPlayerMovement : NetworkBehaviour
         // 정지한 틱에도 보간 시작점을 갱신해 마지막 이동 구간 반복 방지
         this.previousTickPosition = Position;
 
-        // 봇의 증강 선택과 행동 평가를 공통 이동 조건 확인 전에 실행
+        // 봇의 증강 선택과 행동 평가를 공통 이동 조건 확인 전에 실행하고 사람은 현재 프레임 입력 사용
         if (this.botBrain != null)
         {
             this.moveInput = this.botBrain.ReadMovement(this.session, this.appearance.bounds.extents);
+        }
+        else
+        {
+            ReadLocalMoveInput();
         }
 
         if (CanMove())
@@ -154,6 +167,52 @@ public sealed class WaitRoomPlayerMovement : NetworkBehaviour
                 ? map.ResolveMovement(Position, displacement, this.appearance.bounds.extents)
                 : ResolveWaitRoomMovement(Position + displacement);
         }
+
+        RecordPosition();
+    }
+
+
+    // 이번 틱의 확정 위치를 원형 버퍼에 저장
+    private void RecordPosition()
+    {
+        // 권한 재획득 등으로 틱이 끊기면 이전 구간과 섞이지 않도록 기록 재시작
+        int tick = Runner.Tick.Raw;
+
+        if (this.historyCount > 0 && tick - this.lastHistoryTick > 1)
+        {
+            this.historyCount = 0;
+            this.historyNext = 0;
+        }
+
+        // 가장 오래된 기록을 덮어쓰며 최근 구간만 유지
+        this.positionHistory[this.historyNext] = Position;
+        this.historyNext = (this.historyNext + 1) % this.positionHistory.Length;
+        this.historyCount = Mathf.Min(this.historyCount + 1, this.positionHistory.Length);
+        this.lastHistoryTick = tick;
+    }
+
+
+    // 원격 발사자가 본 위치가 최근 기록 구간 안의 실제 위치와 가까운지 확인
+    internal bool IsNearRecentPosition(Vector2 point, float tolerance)
+    {
+        // 기록이 검증 구간을 다 채우기 전에는 판단 근거가 부족하므로 명중 허용
+        if (this.positionHistory == null || this.historyCount < this.positionHistory.Length)
+        {
+            return true;
+        }
+
+        // 기록된 틱 위치 중 하나라도 허용 거리 안이면 지연 범위 내 명중으로 인정
+        float limit = tolerance * tolerance;
+
+        for (int index = 0; index < this.historyCount; index++)
+        {
+            if ((this.positionHistory[index] - point).sqrMagnitude <= limit)
+            {
+                return true;
+            }
+        }
+
+        return false;
     }
 
 
@@ -222,6 +281,10 @@ public sealed class WaitRoomPlayerMovement : NetworkBehaviour
         this.touchMoveInput = Vector2.zero;
         transform.position = new Vector3(position.x, position.y, transform.position.z);
         TeleportRevision++;
+
+        // 부활 전 위치 기록으로 새 위치의 명중이 거부되지 않도록 기록 재시작
+        this.historyCount = 0;
+        this.historyNext = 0;
     }
 
 
@@ -256,7 +319,8 @@ public sealed class WaitRoomPlayerMovement : NetworkBehaviour
             }
         }
 
-        this.appearance.enabled = isInWaitRoom && this.health != null && !this.health.IsDead;
+        // 확정 사망과 이 화면에서 처치를 예측한 대상의 몸체 숨김
+        this.appearance.enabled = isInWaitRoom && this.health != null && !this.health.IsDead && !this.health.IsPredictedDead;
 
         if (!this.appearance.enabled)
         {
@@ -272,12 +336,16 @@ public sealed class WaitRoomPlayerMovement : NetworkBehaviour
         color.a = this.baseAlpha * alphaScale;
         this.appearance.color = color;
 
-        // 로컬은 Fusion의 로컬 렌더 시간으로 이전 틱과 현재 틱 사이 보간
+        // 로컬은 한 틱 뒤의 보간 대신 최신 틱 위치에서 마지막 이동량만큼 앞서 표시해 입력 지연 제거
         Vector2 position = Position;
 
         if (Object.HasStateAuthority)
         {
-            position = Vector2.Lerp(this.previousTickPosition, Position, Runner.LocalAlpha);
+            // 이동 입력이 없으면 멈춘 위치를 넘어서 그리지 않도록 최신 위치 그대로 사용
+            if (this.moveInput != Vector2.zero)
+            {
+                position = Position + (Position - this.previousTickPosition) * Runner.LocalAlpha;
+            }
         }
         else if (TryGetSnapshotsBuffers(out var from, out var to, out float alpha))
         {

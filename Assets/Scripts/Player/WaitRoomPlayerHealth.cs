@@ -56,6 +56,9 @@ public sealed class WaitRoomPlayerHealth : NetworkBehaviour
     private int HeartbeatTick { get; set; }
     private SharedSession session;
     private const int RecentHitCapacity = 256;
+
+    // 원격 발사자가 본 대상 위치와 최근 실제 위치 사이의 최대 허용 거리
+    private const float HitReachTolerance = 0.5f;
     private readonly HashSet<(NetworkBehaviourId Shooter, int Shot, int Window)> recentHits = new();
     private readonly Queue<(NetworkBehaviourId Shooter, int Shot, int Window)> hitOrder = new();
 
@@ -128,6 +131,9 @@ public sealed class WaitRoomPlayerHealth : NetworkBehaviour
             this.session.CurrentScreen == SharedSession.Screen.Room) :
             gameObject.activeInHierarchy && this.session.IsCombatActive);
     internal bool IsDead => IsInWaitRoom && State == LifeState.Dead;
+    // 발사자 화면에서 미확정 피해로 체력이 0이 된 원격 플레이어의 처치 예측
+    internal bool IsPredictedDead => IsInWaitRoom && IsPlayer && !Object.HasStateAuthority && this.pendingDamage.Count > 0 &&
+        this.predictedDamageWindow == DamageWindow && DisplayHealth == 0;
     internal int RespawnSeconds => IsDead
         ? Mathf.Max(1, Mathf.CeilToInt(StateTimer.RemainingTime(Runner) ?? 0f))
         : 0;
@@ -693,8 +699,8 @@ public sealed class WaitRoomPlayerHealth : NetworkBehaviour
     // 외형 기준의 현재 피격 범위 조회
     public bool TryGetHitBounds(out Bounds bounds)
     {
-        // 씬 이동 중 표시에서 빠진 캐릭터 제외
-        if (!CanTakeDamage || this.appearance == null)
+        // 씬 이동 중 표시에서 빠진 캐릭터와 이 화면에서 처치를 예측해 숨긴 캐릭터 제외
+        if (!CanTakeDamage || this.appearance == null || IsPredictedDead)
         {
             bounds = default;
             return false;
@@ -751,7 +757,7 @@ public sealed class WaitRoomPlayerHealth : NetworkBehaviour
     // 피격 결과를 현재 체력에 반영
     internal void ApplyDamage(NetworkBehaviourId shooter, int shotId, int damageWindow, int damage,
         PlayerRef attacker, Vector2 hitOffset, Vector2 direction, int attackId = 0, bool isSecondary = false,
-        bool isSkill = false, bool isReflected = false, bool isArea = false)
+        bool isSkill = false, bool isReflected = false, bool isArea = false, Vector2? shooterViewPosition = null)
     {
         // 대기실에 있는 대상의 상태 소유자만 체력 변경
         if (!IsInWaitRoom || !Object.HasStateAuthority || damage <= 0)
@@ -774,8 +780,12 @@ public sealed class WaitRoomPlayerHealth : NetworkBehaviour
             this.recentHits.Remove(this.hitOrder.Dequeue());
         }
 
-        // 통신이나 프레임 지연과 무관하게 현재 생명 구간의 피해만 승인
-        if (!CanTakeDamage || damageWindow != DamageWindow)
+        // 원격 발사자가 본 위치가 최근 실제 위치와 너무 멀면 허용 지연을 넘은 명중으로 보고 거부
+        bool isOutOfReach = shooterViewPosition.HasValue && this.movement != null &&
+            !this.movement.IsNearRecentPosition(shooterViewPosition.Value, HitReachTolerance);
+
+        // 통신이나 프레임 지연과 무관하게 현재 생명 구간의 피해만 승인하고 거부 시 발사자 예측 표시 복구
+        if (!CanTakeDamage || damageWindow != DamageWindow || isOutOfReach)
         {
             RPC_ConfirmDamage(shotId, 0, CurrentHealth, Shield, HealthRevision, DamageWindow,
                 attacker, hitOffset, direction, isSecondary);

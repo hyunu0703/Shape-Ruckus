@@ -95,6 +95,9 @@ public sealed class WaitRoomPlayerShooting : NetworkBehaviour, IStateAuthorityCh
     private readonly List<ExperienceBox> experienceBoxes = new();
     private int shotId;
 
+    // 점사마다 반복 생성과 파괴를 피하기 위해 반납한 총알 표시 객체 재사용
+    private readonly Stack<Transform> bulletVisualPool = new();
+
     // 로컬 조준과 화면 UI 판정용 참조
     private Camera aimCamera;
     private EventSystem eventSystem;
@@ -130,8 +133,8 @@ public sealed class WaitRoomPlayerShooting : NetworkBehaviour, IStateAuthorityCh
         public float Size;
         public bool UsesTriangle;
         public float RemainingDistance;
-        public int LastTick;
         public int FireTick;
+        public double FireTime;
         public Vector2 Origin;
         public float Range;
         public Transform Visual;
@@ -846,21 +849,14 @@ public sealed class WaitRoomPlayerShooting : NetworkBehaviour, IStateAuthorityCh
             return;
         }
 
-        // 발사자 아래에 표시 수명을 묶되 월드 좌표로 궤적 갱신
-        var visual = new GameObject("Bullet");
-        visual.transform.SetParent(transform, false);
-        // 캡슐의 긴 축을 발사 방향으로 회전
+        // 발사자 아래의 반납된 표시를 재사용하고 캡슐의 긴 축을 발사 방향으로 회전
+        Transform visual = RentBulletVisual();
         float angle = Mathf.Atan2(direction.y, direction.x) * Mathf.Rad2Deg - 90f;
-        visual.transform.SetPositionAndRotation(origin, Quaternion.Euler(0f, 0f, angle));
-        Sprite shotSprite = this.bulletSprite;
-        Vector3 spriteSize = shotSprite.bounds.size;
-        visual.transform.localScale = new Vector3(size / spriteSize.x, size * BulletLengthToWidth / spriteSize.y, 1f);
-        var sprite = visual.AddComponent<SpriteRenderer>();
-        sprite.sprite = shotSprite;
-        sprite.color = new Color(1f, 0.78f, 0.27f);
-        sprite.sortingOrder = 1;
+        visual.SetPositionAndRotation(origin, Quaternion.Euler(0f, 0f, angle));
+        Vector3 spriteSize = this.bulletSprite.bounds.size;
+        visual.localScale = new Vector3(size / spriteSize.x, size * BulletLengthToWidth / spriteSize.y, 1f);
 
-        // 발사 이벤트의 크기를 이동 중 명중 판정에 재사용
+        // 발사 이벤트의 크기를 이동 중 명중 판정에 재사용하고 발사자 화면의 경과 시간 기준 기록
         this.bullets.Add(new Bullet
         {
             Id = id,
@@ -873,12 +869,34 @@ public sealed class WaitRoomPlayerShooting : NetworkBehaviour, IStateAuthorityCh
             Speed = speed,
             Size = size,
             RemainingDistance = range,
-            LastTick = fireTick,
             FireTick = fireTick,
+            FireTime = Time.timeAsDouble,
             Origin = origin,
             Range = range,
-            Visual = visual.transform
+            Visual = visual
         });
+    }
+
+
+    // 반납된 총알 표시를 꺼내거나 처음 한 번만 생성
+    private Transform RentBulletVisual()
+    {
+        // 이전 총알의 표시 객체를 다시 활성화해 GC 할당 없이 사용
+        if (this.bulletVisualPool.Count > 0)
+        {
+            Transform pooled = this.bulletVisualPool.Pop();
+            pooled.gameObject.SetActive(true);
+            return pooled;
+        }
+
+        // 발사자 아래에 표시 수명을 묶고 고정 외형은 생성 시 한 번만 설정
+        var visual = new GameObject("Bullet");
+        visual.transform.SetParent(transform, false);
+        var sprite = visual.AddComponent<SpriteRenderer>();
+        sprite.sprite = this.bulletSprite;
+        sprite.color = new Color(1f, 0.78f, 0.27f);
+        sprite.sortingOrder = 1;
+        return visual.transform;
     }
 
 
@@ -952,64 +970,67 @@ public sealed class WaitRoomPlayerShooting : NetworkBehaviour, IStateAuthorityCh
             Runner.GetAllBehaviours(this.experienceBoxes);
         }
 
-        // 같은 틱의 중복 판정 방지와 제거 순서 유지를 위한 역순 처리
-        int currentTick = Runner.Tick.Raw;
+        // 명중 시 RPC가 목록에서 제거하므로 제거 순서 유지를 위한 역순 처리
+        double now = Time.timeAsDouble;
 
         for (int index = this.bullets.Count - 1; index >= 0; index--)
         {
             Bullet bullet = this.bullets[index];
-            int elapsedTicks = currentTick - bullet.LastTick;
-
-            // 원격 위치 보간과 같은 시간축으로 탄환을 매 렌더 프레임 표시
-            double renderTime = isShooter ? Runner.LocalRenderTime : Runner.RemoteRenderTime;
-            float renderDistance = Mathf.Clamp((float)(renderTime - (double)bullet.FireTick * Runner.DeltaTime) *
-                bullet.Speed, 0f, bullet.Range);
 
             if (!isShooter)
             {
-                // 원격 표시는 로컬 시뮬레이션 틱보다 앞서 만료시키지 않는 수명 처리
-                if (renderDistance >= bullet.Range)
+                // 원격 표시는 발사자 위치 보간과 같은 원격 렌더 시간축을 쓰고 로컬 틱보다 앞서 만료하지 않음
+                float remoteDistance = Mathf.Clamp((float)(Runner.RemoteRenderTime - (double)bullet.FireTick * Runner.DeltaTime) *
+                    bullet.Speed, 0f, bullet.Range);
+
+                if (remoteDistance >= bullet.Range)
                 {
                     RemoveBullet(index);
                     continue;
                 }
 
-                Vector2 remotePosition = bullet.Origin + bullet.Direction * renderDistance;
-                bullet.Visual.position = new Vector3(remotePosition.x, remotePosition.y, transform.position.z);
+                SetBulletVisualPosition(bullet, remoteDistance);
                 continue;
             }
 
-            if (elapsedTicks <= 0)
+            // 발사자 화면은 발사 순간부터 흐른 시간으로 표시와 명중 구간을 함께 진행해 첫 프레임부터 이동
+            float traveled = Mathf.Min((float)(now - bullet.FireTime) * bullet.Speed, bullet.Range);
+            float step = traveled >= bullet.Range
+                ? bullet.RemainingDistance
+                : traveled - (bullet.Range - bullet.RemainingDistance);
+
+            if (step > 0f)
             {
-                Vector2 localPosition = bullet.Origin + bullet.Direction * renderDistance;
-                bullet.Visual.position = new Vector3(localPosition.x, localPosition.y, transform.position.z);
-                continue;
+                // 낮은 프레임에서도 지난 경로 전체를 판정하고 가장 먼저 닿은 대상에만 피해 전달
+                if (TryApplyHit(bullet, step))
+                {
+                    continue;
+                }
+
+                // 다음 프레임 판정 시작점 갱신과 사거리 끝 도달 시 제거
+                bullet.Position += bullet.Direction * step;
+                bullet.RemainingDistance -= step;
+
+                if (bullet.RemainingDistance <= 0f)
+                {
+                    RemoveBullet(index);
+                    continue;
+                }
+
+                this.bullets[index] = bullet;
             }
 
-            // 낮은 프레임에서도 경과한 모든 로컬 탄환 경로 판정
-            bullet.LastTick = currentTick;
-            float step = Mathf.Min(bullet.Speed * Runner.DeltaTime * elapsedTicks, bullet.RemainingDistance);
-
-            // 가장 먼저 닿은 대상에만 피해를 주고 기존 캐릭터 피격 연출 유지
-            if (isShooter && TryApplyHit(bullet, step))
-            {
-                continue;
-            }
-
-            // 다음 프레임 판정 시작점과 표시 좌표 갱신
-            bullet.Position += bullet.Direction * step;
-            bullet.RemainingDistance -= step;
-
-            if (bullet.RemainingDistance <= 0f)
-            {
-                RemoveBullet(index);
-                continue;
-            }
-
-            Vector2 renderPosition = bullet.Origin + bullet.Direction * renderDistance;
-            bullet.Visual.position = new Vector3(renderPosition.x, renderPosition.y, transform.position.z);
-            this.bullets[index] = bullet;
+            SetBulletVisualPosition(bullet, traveled);
         }
+    }
+
+
+    // 발사 지점에서 이동 거리만큼 떨어진 월드 좌표에 총알 표시
+    private void SetBulletVisualPosition(Bullet bullet, float distance)
+    {
+        // 판정 좌표와 같은 직선 궤적을 발사자 깊이에 배치
+        Vector2 position = bullet.Origin + bullet.Direction * distance;
+        bullet.Visual.position = new Vector3(position.x, position.y, transform.position.z);
     }
 
 
@@ -1037,7 +1058,14 @@ public sealed class WaitRoomPlayerShooting : NetworkBehaviour, IStateAuthorityCh
 
         if (TryFindBoxHit(bullet, hitDistance, out ExperienceBox box))
         {
-            RPC_Hit(bullet.Id, bullet.AttackId, box.Id, 0, bullet.Damage, Vector2.zero, bullet.Direction, bullet.UsesTriangle);
+            // 사람 발사자 화면에서 상자 피해 숫자와 파괴를 확정 전에 먼저 표시
+            if (this.botBrain == null)
+            {
+                box.PreviewDamage(bullet.Id, bullet.Damage);
+            }
+
+            RPC_Hit(bullet.Id, bullet.AttackId, box.Id, 0, bullet.Damage, Vector2.zero, bullet.Direction, bullet.UsesTriangle,
+                Vector2.zero);
             return true;
         }
 
@@ -1045,15 +1073,17 @@ public sealed class WaitRoomPlayerShooting : NetworkBehaviour, IStateAuthorityCh
         {
             if (hitRock)
             {
-                RPC_Hit(bullet.Id, bullet.AttackId, default, 0, 0, Vector2.zero, bullet.Direction, bullet.UsesTriangle);
+                RPC_Hit(bullet.Id, bullet.AttackId, default, 0, 0, Vector2.zero, bullet.Direction, bullet.UsesTriangle,
+                    Vector2.zero);
             }
 
             return hitRock;
         }
 
-        // 기존 피해 표시와 대상의 상태 버전을 사용한 명중 요청
+        // 기존 피해 표시와 대상의 상태 버전 및 이 화면에 보인 대상 위치를 사용한 명중 요청
         Vector2 hitPoint = bullet.Position + bullet.Direction * hitDistance;
-        Vector2 hitOffset = hitPoint - (Vector2)target.transform.position;
+        Vector2 targetViewPosition = target.transform.position;
+        Vector2 hitOffset = hitPoint - targetViewPosition;
         int damage = target.Id == bullet.FocusTarget ? Mathf.RoundToInt(bullet.Damage * (1f + bullet.FocusBonus)) : bullet.Damage;
         // 사람의 예측 표시에는 해당 사람의 탄환만 사용
         if (this.botBrain == null)
@@ -1061,7 +1091,8 @@ public sealed class WaitRoomPlayerShooting : NetworkBehaviour, IStateAuthorityCh
             target.PreviewDamage(bullet.Id, target.PreviewIncomingDamage(damage, this.health), hitOffset, bullet.Direction);
         }
 
-        RPC_Hit(bullet.Id, bullet.AttackId, target.Id, target.DamageWindow, damage, hitOffset, bullet.Direction, bullet.UsesTriangle);
+        RPC_Hit(bullet.Id, bullet.AttackId, target.Id, target.DamageWindow, damage, hitOffset, bullet.Direction, bullet.UsesTriangle,
+            targetViewPosition);
         return true;
     }
 
@@ -1227,7 +1258,7 @@ public sealed class WaitRoomPlayerShooting : NetworkBehaviour, IStateAuthorityCh
     // 각 화면의 총알을 제거하고 대상에게 피해 확정 요청
     [Rpc(RpcSources.StateAuthority, RpcTargets.All, TickAligned = false)]
     private void RPC_Hit(int id, int attackId, NetworkBehaviourId targetId, int damageWindow, int damage,
-        Vector2 hitOffset, Vector2 direction, bool isArea, RpcInfo info = default)
+        Vector2 hitOffset, Vector2 direction, bool isArea, Vector2 targetViewPosition, RpcInfo info = default)
     {
         // 표시 수명과 피해 적용을 독립 처리해 이미 사라진 원격 총알도 판정 반영
         for (int index = this.bullets.Count - 1; index >= 0; index--)
@@ -1245,26 +1276,31 @@ public sealed class WaitRoomPlayerShooting : NetworkBehaviour, IStateAuthorityCh
             return;
         }
 
+        // 예측 숫자를 보정할 사람 발사자 식별
+        PlayerRef attacker = this.player.IsBot ? PlayerRef.None : info.IsInvokeLocal ? Runner.LocalPlayer : info.Source;
+
         if (hitTarget is ExperienceBox box && box != null)
         {
-            box.ApplyDamage(damage);
+            box.ApplyDamage(damage, attacker, id);
         }
         else if (hitTarget is WaitRoomPlayerHealth target && target != null && target != this.health)
         {
-            // 대상의 상태 권한에서 피해와 피격 연출 승인
-            PlayerRef attacker = this.player.IsBot ? PlayerRef.None : info.IsInvokeLocal ? Runner.LocalPlayer : info.Source;
-            target.ApplyDamage(Id, id, damageWindow, damage, attacker, hitOffset, direction, attackId, isArea: isArea);
+            // 대상의 상태 권한에서 피해와 피격 연출 승인하고 다른 화면에서 온 명중만 지연 허용 범위 검증
+            Vector2? shooterView = info.IsInvokeLocal ? (Vector2?)null : targetViewPosition;
+            target.ApplyDamage(Id, id, damageWindow, damage, attacker, hitOffset, direction, attackId, isArea: isArea,
+                shooterViewPosition: shooterView);
         }
     }
 
 
-    // 총알 표시 제거와 이동 목록 갱신
+    // 총알 표시 반납과 이동 목록 갱신
     private void RemoveBullet(int index)
     {
-        // 목록에서 떼어 낸 표시 객체의 수명 종료
+        // 목록에서 떼어 낸 표시 객체를 숨겨 다음 발사에서 재사용
         Transform visual = this.bullets[index].Visual;
         this.bullets.RemoveAt(index);
-        Destroy(visual.gameObject);
+        visual.gameObject.SetActive(false);
+        this.bulletVisualPool.Push(visual);
     }
 
 

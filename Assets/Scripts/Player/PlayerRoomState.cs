@@ -32,6 +32,15 @@ public sealed class PlayerRoomState : NetworkBehaviour
     [Networked]
     public int Experience { get; private set; }
 
+    // 획득 요청 직후 확정 전까지 경험치 게이지에만 먼저 반영하는 예측 획득량
+    private const double ExperiencePredictionTimeout = 1.5;
+    private int predictedExperienceBase;
+    private int predictedExperience;
+    private double experiencePredictionExpiresAt;
+    private int DisplayExperience => Time.unscaledTimeAsDouble < this.experiencePredictionExpiresAt
+        ? Mathf.Max(Experience, this.predictedExperienceBase + this.predictedExperience)
+        : Experience;
+
     // 누적 경험치에서 파생되는 획득 점수
     private const int ScorePerExperience = 500;
     public int Score => (int)System.Math.Min((long)Experience * ScorePerExperience, int.MaxValue);
@@ -308,6 +317,23 @@ public sealed class PlayerRoomState : NetworkBehaviour
         // 경험치를 먼저 쌓고 다음 레벨 기준을 충족하면 연출 시간 확보
         Experience++;
         TryScheduleLevelUp();
+    }
+
+
+    // 이 화면에서 경험치 획득을 요청한 직후 게이지 표시만 먼저 증가
+    internal void PredictExperience()
+    {
+        // 상태 권한의 확정값을 바꾸지 않고 만료되었거나 이미 확정된 이전 예측은 새 기준으로 다시 시작
+        if (Time.unscaledTimeAsDouble >= this.experiencePredictionExpiresAt ||
+            Experience >= this.predictedExperienceBase + this.predictedExperience)
+        {
+            this.predictedExperienceBase = Experience;
+            this.predictedExperience = 0;
+        }
+
+        // 획득 요청마다 한 개씩 누적하고 응답이 없으면 기한 후 확정값으로 복귀
+        this.predictedExperience++;
+        this.experiencePredictionExpiresAt = Time.unscaledTimeAsDouble + ExperiencePredictionTimeout;
     }
 
 
@@ -798,11 +824,11 @@ public sealed class PlayerRoomState : NetworkBehaviour
     // 확정 레벨과 경험치 진행률 및 레벨업까지 남은 시간 조회
     internal void GetLevelProgress(out int level, out float progress, out float? levelUpRemaining)
     {
-        // 확정 레벨 기준으로 경험치 표시를 계산하고 배지에 공통 타이머 전달
+        // 확정 레벨 기준으로 확정 전 획득 예측을 포함한 경험치 표시를 계산하고 배지에 공통 타이머 전달
         int levelIndex = ConfirmedLevelIndex;
         level = levelIndex + 1;
         progress = levelIndex == LevelThresholds.Length - 1 ? 1f :
-            Mathf.Clamp01((Experience - LevelThresholds[levelIndex]) /
+            Mathf.Clamp01((DisplayExperience - LevelThresholds[levelIndex]) /
                 (float)(LevelThresholds[levelIndex + 1] - LevelThresholds[levelIndex]));
         levelUpRemaining = LevelUpTimer.IsRunning ? (LevelUpTimer.RemainingTime(Runner) ?? 0f) : null;
     }

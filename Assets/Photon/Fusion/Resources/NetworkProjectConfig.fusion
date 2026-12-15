@@ -33,7 +33,7 @@
         "SimulationUpdateTimeMode": 0,
         "PlayerCount": 10,
         "TickRateSelection": {
-            "Client": 32,
+            "Client": 64,
             "ClientSendInterval": 1,
             "ServerTickInterval": 1,
             "ServerSendInterval": 1,

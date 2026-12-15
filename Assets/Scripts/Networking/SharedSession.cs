@@ -1297,8 +1297,8 @@ public sealed class SharedSession : MonoBehaviour, INetworkRunnerCallbacks
         // KR 리전의 별도 영속 Runner를 생성하고 Scene 관리자와 콜백 연결
         settings.FixedRegion = "kr";
 
-        // 네트워크 상태 레이아웃이 다른 구버전과의 매칭 분리
-        settings.AppVersion = $"{settings.AppVersion}-bot2";
+        // 네트워크 상태 레이아웃과 틱레이트가 다른 구버전과의 매칭 분리
+        settings.AppVersion = $"{settings.AppVersion}-bot4";
         var runnerObject = new GameObject("Shared NetworkRunner");
         DontDestroyOnLoad(runnerObject);
         this.runner = runnerObject.AddComponent<NetworkRunner>();

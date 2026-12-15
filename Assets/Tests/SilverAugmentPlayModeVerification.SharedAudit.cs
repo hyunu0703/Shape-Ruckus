@@ -301,7 +301,7 @@ public static partial class SilverAugmentPlayModeVerification
             target.PreviewDamage(hit, 10, Vector2.zero, Vector2.right);
             Check(impacts == 1, "상대 승인 전 발사자 화면의 명중 연출 즉시 재생");
             Invoke(shooting, "RPC_Hit", hit, hit, target.Id, target.DamageWindow, 10,
-                Vector2.zero, Vector2.right, false, default(RpcInfo));
+                Vector2.zero, Vector2.right, false, (Vector2)target.transform.position, default(RpcInfo));
             await WaitUntil(() => ownedTarget.CurrentHealth == before - 10 &&
                 source.GetComponent<WaitRoomPlayerHealth>().CurrentHealth < reflectedBefore &&
                 ((System.Collections.ICollection)GetField(target, "pendingDamage")).Count == 0, 5f);
@@ -310,13 +310,13 @@ public static partial class SilverAugmentPlayModeVerification
 
             // 같은 명중 재전송은 피해를 늘리지 않고 서로 다른 세 공격만 둔화 발동
             Invoke(shooting, "RPC_Hit", hit, hit, target.Id, target.DamageWindow, 10,
-                Vector2.zero, Vector2.right, false, default(RpcInfo));
+                Vector2.zero, Vector2.right, false, (Vector2)target.transform.position, default(RpcInfo));
 
             for (int index = 0; index < 2; index++)
             {
                 hit = ++shotId;
                 Invoke(shooting, "RPC_Hit", hit, hit, target.Id, target.DamageWindow, 10,
-                    Vector2.zero, Vector2.right, false, default(RpcInfo));
+                    Vector2.zero, Vector2.right, false, (Vector2)target.transform.position, default(RpcInfo));
             }
 
             await WaitUntil(() => ownedTarget.SlowMultiplier < 1f, 5f);

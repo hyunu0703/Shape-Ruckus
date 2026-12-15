@@ -126,7 +126,7 @@ public static partial class SilverAugmentPlayModeVerification
         SetProperty(source, "IsInGame", (NetworkBool)true);
         before = target.CurrentHealth;
         Invoke(shooting, "RPC_Hit", ++shotId, shotId, target.Id, target.DamageWindow, 10,
-            Vector2.zero, Vector2.right, false, default(RpcInfo));
+            Vector2.zero, Vector2.right, false, (Vector2)target.transform.position, default(RpcInfo));
         Check(target.CurrentHealth == before, "전투 비활성 발신자의 지연 일반 피해 차단");
         ClearPlayers();
     }
