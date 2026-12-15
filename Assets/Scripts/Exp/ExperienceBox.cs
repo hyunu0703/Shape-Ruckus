@@ -82,6 +82,13 @@ public sealed class ExperienceBox : NetworkBehaviour
     internal int CurrentHealth => IsAvailable ? MaxHealth - DisplayDamageTaken : 0;
     internal event Action<int, int, bool> DamageDisplayed;
 
+    // HUD가 읽는 재생성까지 남은 초, 확정 전 예측 파괴는 전체 대기 시간으로 표시
+    internal int RespawnSeconds => !IsAvailable || this.isDeathDrop || DisplayDamageTaken < MaxHealth
+        ? 0
+        : Mathf.CeilToInt(IsBroken
+            ? Mathf.Min(RespawnTimer.RemainingTime(Runner) ?? 0f, this.respawnDelay)
+            : this.respawnDelay);
+
     // 명중 위치와 탄환 방향을 흔들림 연출에 전달하는 통지
     internal event Action<Vector2, Vector2> Impact;
 

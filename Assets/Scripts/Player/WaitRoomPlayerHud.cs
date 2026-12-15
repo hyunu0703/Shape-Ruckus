@@ -3,7 +3,7 @@ using TMPro;
 using UnityEngine;
 
 /// <summary>
-/// 대기실 캐릭터와 경험치 박스의 체력과 피해 수치 및 캐릭터 정보 표시
+/// 대기실 캐릭터와 경험치 박스의 체력과 피해 수치 및 캐릭터 정보와 박스 재생성 타이머 표시
 /// </summary>
 [DefaultExecutionOrder(20)]
 public sealed class WaitRoomPlayerHud : MonoBehaviour
@@ -63,7 +63,7 @@ public sealed class WaitRoomPlayerHud : MonoBehaviour
 
     // 닉네임 위치와 최대 글자 크기
     private const float NicknameOffset = 1.35f;
-    private const float NicknameFontSize = 3.6f;
+    private const float NicknameFontSize = 2.8f;
 
     // 닉네임 위 피해 수치 표시 간격과 수명
     private const int MaxDamageLabels = 5;
@@ -171,9 +171,8 @@ public sealed class WaitRoomPlayerHud : MonoBehaviour
             return;
         }
 
-        // 체력 수치와 같은 폰트와 검은 외곽선의 흰색 굵은 닉네임 표시
+        // 닉네임 전용 폰트와 체력 수치와 같은 두께의 검은 외곽선 적용
         this.nicknameLabel = CreateLabel("Player Nickname", NicknameOffset, NicknameFontSize);
-        this.nicknameLabel.font = this.healthFont;
         this.nicknameLabel.fontSharedMaterial = this.nicknameMaterialPreset;
         this.nicknameLabel.color = Color.white;
         this.nicknameLabel.fontStyle = FontStyles.Bold;
@@ -244,12 +243,21 @@ public sealed class WaitRoomPlayerHud : MonoBehaviour
         // 모든 대상의 체력바에 인스펙터 배율 적용
         var healthScale = Vector2.Max(this.healthBarScale, Vector2.one * MinimumGaugeScale);
 
-        // 파괴된 박스의 체력바를 숨긴 뒤에도 마지막 피해 숫자는 수명만큼 표시
+        // 파괴된 박스는 체력바 대신 재생성 타이머를 표시하고 마지막 피해 숫자는 수명만큼 유지
         if (this.experienceBox != null)
         {
             int currentHealth = this.experienceBox.CurrentHealth;
-            UpdateHealthBar(currentHealth > 0, currentHealth, currentHealth / (float)ExperienceBox.MaxHealth,
-                RemoteHealthOffset, healthScale);
+
+            if (currentHealth > 0)
+            {
+                UpdateHealthBar(true, currentHealth, currentHealth / (float)ExperienceBox.MaxHealth,
+                    RemoteHealthOffset, healthScale);
+            }
+            else
+            {
+                UpdateRespawnTimer(this.experienceBox.RespawnSeconds);
+            }
+
             UpdateDamageLabels(this.experienceBox.IsAvailable, this.damageAnchor);
             return;
         }
@@ -418,6 +426,25 @@ public sealed class WaitRoomPlayerHud : MonoBehaviour
         this.fill.transform.localPosition = new Vector3((width - fullWidth) * 0.5f, height, 0f);
         this.fill.transform.localScale = new Vector3(width, FillHeight * scale.y, 1f);
         this.healthLabel.SetText("{0:0}", healthValue);
+    }
+
+
+    // 파괴된 박스 자리에 재생성까지 남은 초 표시
+    private void UpdateRespawnTimer(int seconds)
+    {
+        // 체력바를 숨기고 같은 폰트와 크기를 위해 체력 숫자 텍스트 재사용
+        this.background.enabled = false;
+        this.fill.enabled = false;
+        this.healthLabel.enabled = seconds > 0;
+
+        if (seconds <= 0)
+        {
+            return;
+        }
+
+        // 박스 중심에 남은 초 배치
+        this.healthLabel.transform.localPosition = Vector3.zero;
+        this.healthLabel.SetText("{0:0}", seconds);
     }
 
 
