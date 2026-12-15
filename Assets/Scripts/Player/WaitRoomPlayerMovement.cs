@@ -153,11 +153,11 @@ public sealed class WaitRoomPlayerMovement : NetworkBehaviour
 
         if (CanMove())
         {
-            // 도형 이동 속도와 상태 권한의 증강 이동 배율을 기존 입력과 위치 동기화에 반영
+            // 현재 레벨의 도형 이동 속도와 상태 권한의 증강 이동 배율을 기존 입력과 위치 동기화에 반영
             float multiplier = (this.player.SilverAugments.GetMovementMultiplier(Runner.SimulationTime) +
                 this.player.GoldAugments.GetMovementBonus(Runner.SimulationTime) +
                 this.player.DiamondAugments.GetMovementBonus(Runner.SimulationTime)) * this.health.SlowMultiplier;
-            Vector2 displacement = this.moveInput * (this.player.SelectedShape.MoveSpeed * multiplier * Runner.DeltaTime);
+            Vector2 displacement = this.moveInput * (this.player.GetBaseMoveSpeed() * multiplier * Runner.DeltaTime);
             GamePlayMap map = this.session.CurrentMap;
 
             // 맵 연결 전 이동을 막고 게임 맵 충돌에 플레이어 크기를 반영한 이동 제한 적용

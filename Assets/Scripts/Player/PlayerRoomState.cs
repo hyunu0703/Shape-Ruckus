@@ -51,12 +51,15 @@ public sealed class PlayerRoomState : NetworkBehaviour
     [Networked]
     private TickTimer LevelUpTimer { get; set; }
 
-    // 도감의 원과 삼각형 및 사각형 순서에 대응하는 기본 전투 수치
+    // 도감의 원과 삼각형 및 사각형 순서에 대응하는 1레벨 전투 수치와 레벨당 성장률
     private static readonly CharacterShape[] Shapes =
     {
-        new CharacterShape(health: 2700, bulletCount: 3, damage: 290, moveSpeed: 4.8f, range: 4f, bulletSpeed: 14f, bulletSize: 0.5f),
-        new CharacterShape(health: 1600, bulletCount: 1, damage: 1100, moveSpeed: 3.4f, range: 7f, bulletSpeed: 16f, bulletSize: 0.3f),
-        new CharacterShape(health: 3100, bulletCount: 2, damage: 480, moveSpeed: 4f, range: 4f, bulletSpeed: 12f, bulletSize: 1f)
+        new CharacterShape(health: 2700, bulletCount: 3, damage: 290, moveSpeed: 4.8f, range: 4f, bulletSpeed: 14f, bulletSize: 0.5f,
+            healthGrowth: 0.03f, damageGrowth: 0.03f, moveSpeedGrowth: 0.005f),
+        new CharacterShape(health: 1600, bulletCount: 1, damage: 1100, moveSpeed: 3.4f, range: 7f, bulletSpeed: 16f, bulletSize: 0.3f,
+            healthGrowth: 0.02f, damageGrowth: 0.04f, moveSpeedGrowth: 0f),
+        new CharacterShape(health: 3100, bulletCount: 2, damage: 480, moveSpeed: 4f, range: 4f, bulletSpeed: 12f, bulletSize: 1f,
+            healthGrowth: 0.04f, damageGrowth: 0.02f, moveSpeedGrowth: 0f)
     };
 
     // 스폰 시 확정하는 1부터 시작하는 도형 번호와 도감 표정 순서
@@ -153,10 +156,16 @@ public sealed class PlayerRoomState : NetworkBehaviour
         internal readonly bool UsesTriangleBullet;
         internal readonly float CameraSizeOverride;
 
+        // 1레벨 값에 레벨당 합산하는 성장 비율
+        internal readonly float HealthGrowth;
+        internal readonly float DamageGrowth;
+        internal readonly float MoveSpeedGrowth;
+
 
         // 도형 정의 구성
         internal CharacterShape(int health, int bulletCount, int damage, float moveSpeed, float range, float bulletSpeed,
-            float bulletSize, float cameraSizeOverride = 0f, float bulletSpreadAngle = 0f, bool usesTriangleBullet = false)
+            float bulletSize, float healthGrowth, float damageGrowth, float moveSpeedGrowth,
+            float cameraSizeOverride = 0f, float bulletSpreadAngle = 0f, bool usesTriangleBullet = false)
         {
             // 도감 순서에 대응하는 기본 값 보관
             Health = health;
@@ -169,6 +178,9 @@ public sealed class PlayerRoomState : NetworkBehaviour
             BulletSpreadAngle = bulletSpreadAngle;
             UsesTriangleBullet = usesTriangleBullet;
             CameraSizeOverride = cameraSizeOverride;
+            HealthGrowth = healthGrowth;
+            DamageGrowth = damageGrowth;
+            MoveSpeedGrowth = moveSpeedGrowth;
         }
     }
 
@@ -356,9 +368,15 @@ public sealed class PlayerRoomState : NetworkBehaviour
             return;
         }
 
-        // 능력치 변화 없이 다음 증강 선택 기준에만 확정 레벨 반영
+        // 확정 레벨을 능력치 성장과 다음 증강 선택 기준에 반영
         LevelUpTimer = TickTimer.None;
         ConfirmedLevelIndex++;
+
+        // 공격력과 이동속도는 조회 시 계산하고 저장된 최대 체력만 갱신
+        if (this.health != null)
+        {
+            RefreshMaxHealth();
+        }
 
         // 연출 중 쌓인 경험치가 다음 레벨 기준도 충족하면 이어서 예약
         TryScheduleLevelUp();
@@ -630,11 +648,27 @@ public sealed class PlayerRoomState : NetworkBehaviour
     }
 
 
-    // 증강 증가분을 제외한 도형 최대 체력 조회
+    // 1레벨 값에 확정 레벨까지의 성장률을 합산한 능력치 계산
+    private float ApplyLevelGrowth(float baseValue, float growthPerLevel)
+    {
+        // 복리 없이 레벨업 횟수에 비례하는 증가
+        return baseValue * (1f + growthPerLevel * ConfirmedLevelIndex);
+    }
+
+
+    // 증강 증가분을 제외한 현재 레벨의 도형 최대 체력 조회
     internal int GetBaseMaxHealth()
     {
-        // 포식 성장 기준을 선택 시점 체력이 아닌 도형 원본에 고정
-        return SelectedShape.Health;
+        // 포식 성장을 포함한 체력 증강의 공통 기준
+        return Mathf.RoundToInt(ApplyLevelGrowth(SelectedShape.Health, SelectedShape.HealthGrowth));
+    }
+
+
+    // 증강 배율을 제외한 현재 레벨의 도형 이동속도 조회
+    internal float GetBaseMoveSpeed()
+    {
+        // 이동 처리에서 증강과 둔화 배율을 별도로 적용
+        return ApplyLevelGrowth(SelectedShape.MoveSpeed, SelectedShape.MoveSpeedGrowth);
     }
 
 
@@ -725,11 +759,12 @@ public sealed class PlayerRoomState : NetworkBehaviour
     }
 
 
-    // 도형 탄환 피해에 전투 적응의 증가분 적용
+    // 도형 탄환 피해에 레벨 성장과 전투 적응의 증가분 적용
     internal int GetAttackDamage(int baseDamage)
     {
-        // 레벨과 무관한 기본 공격력 기준의 증강 성장 계산
-        return Mathf.RoundToInt(baseDamage * (1f + AdaptationStacks * DiamondAugmentCatalog.AdaptationPerStack));
+        // 현재 레벨의 기본 공격력 기준의 증강 성장 계산
+        int levelDamage = Mathf.RoundToInt(ApplyLevelGrowth(baseDamage, SelectedShape.DamageGrowth));
+        return Mathf.RoundToInt(levelDamage * (1f + AdaptationStacks * DiamondAugmentCatalog.AdaptationPerStack));
     }
 
 
