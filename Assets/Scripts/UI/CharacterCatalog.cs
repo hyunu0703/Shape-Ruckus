@@ -26,8 +26,9 @@ public sealed class CharacterCatalog : MonoBehaviour
 
         public Image Portrait => this.portrait;
         public GameObject Information => this.information;
-        public bool HasExpressionOverlay => this.expressionOverlay != null;
+        public Image ExpressionOverlay => this.expressionOverlay;
         public string ExpressionPreferenceKey => this.expressionPreferenceKey;
+        public int ExpressionIndex => this.expressionIndex;
 
 
         // 도형에 저장된 표정 복원
@@ -41,11 +42,17 @@ public sealed class CharacterCatalog : MonoBehaviour
         }
 
 
-        // 현재 캐릭터의 미리보기 표정을 다음 표정으로 전환
-        public void CycleExpression(Sprite[] expressions)
+        // 고른 표정을 미리보기와 도형별 저장값에 적용
+        public void SelectExpression(Sprite[] expressions, int index)
         {
-            // 순환한 표정을 해당 도형의 오버레이와 저장 키에 반영
-            this.expressionIndex = (this.expressionIndex + 1) % expressions.Length;
+            // 이미 적용한 표정의 중복 저장 방지
+            if (this.expressionIndex == index)
+            {
+                return;
+            }
+
+            // 선택한 스프라이트를 해당 도형의 오버레이와 저장 키에 반영
+            this.expressionIndex = index;
             Sprite expression = expressions[this.expressionIndex];
             this.expressionOverlay.sprite = expression;
             PlayerPrefs.SetString(this.expressionPreferenceKey, expression.name);
@@ -68,6 +75,7 @@ public sealed class CharacterCatalog : MonoBehaviour
     [SerializeField] private Image selectButtonDepth;
     [SerializeField] private Color selectedDepthColor;
     [SerializeField] private PressFeedbackButton expressionButton;
+    [SerializeField] private ExpressionPicker expressionPicker;
     [SerializeField] private Sprite[] expressions;
     private Color unselectedCharacterColor;
     private Color unselectedDepthColor;
@@ -97,7 +105,8 @@ public sealed class CharacterCatalog : MonoBehaviour
         if (this.viewport == null || this.layout == null || this.portraitViewport == null ||
             this.previousButton == null || this.nextButton == null ||
             this.selectButton == null || this.selectButton.targetGraphic == null ||
-            this.selectButtonLabel == null || this.selectButtonDepth == null || this.expressionButton == null ||
+            this.selectButtonLabel == null || this.selectButtonDepth == null ||
+            this.expressionButton == null || this.expressionPicker == null ||
             this.entries == null || this.entries.Length == 0 ||
             this.expressions == null || this.expressions.Length == 0)
         {
@@ -124,7 +133,7 @@ public sealed class CharacterCatalog : MonoBehaviour
         foreach (var entry in this.entries)
         {
             if (entry == null || entry.Portrait == null || entry.Portrait.sprite == null ||
-                entry.Information == null || !entry.HasExpressionOverlay ||
+                entry.Information == null || entry.ExpressionOverlay == null ||
                 string.IsNullOrWhiteSpace(entry.ExpressionPreferenceKey) ||
                 !preferenceKeys.Add(entry.ExpressionPreferenceKey))
             {
@@ -138,6 +147,13 @@ public sealed class CharacterCatalog : MonoBehaviour
         foreach (var entry in this.entries)
         {
             entry.RestoreExpression(this.expressions);
+        }
+
+        // 보유 표정 목록에서 선택 요청을 받을 패널 구성
+        if (!this.expressionPicker.Initialize(this.expressions, SelectExpression))
+        {
+            enabled = false;
+            return;
         }
 
         // 눌림 효과를 유지하며 입력 시점에 보던 캐릭터에 동작 적용
@@ -172,7 +188,7 @@ public sealed class CharacterCatalog : MonoBehaviour
         this.previousButton.onClick.AddListener(SelectPrevious);
         this.nextButton.onClick.AddListener(SelectNext);
         this.selectButton.onClick.AddListener(SelectCharacter);
-        this.expressionButton.onClick.AddListener(ChangeExpression);
+        this.expressionButton.onClick.AddListener(ToggleExpressionPicker);
     }
 
 
@@ -202,7 +218,13 @@ public sealed class CharacterCatalog : MonoBehaviour
 
         if (this.expressionButton != null)
         {
-            this.expressionButton.onClick.RemoveListener(ChangeExpression);
+            this.expressionButton.onClick.RemoveListener(ToggleExpressionPicker);
+        }
+
+        // 메뉴가 다시 열릴 때 표정 패널을 닫힌 상태로 복원
+        if (this.expressionPicker != null)
+        {
+            this.expressionPicker.HideImmediately();
         }
     }
 
@@ -302,6 +324,11 @@ public sealed class CharacterCatalog : MonoBehaviour
         this.previewIndex = (this.previewIndex + direction + count) % count;
         this.entries[this.previewIndex].Information.SetActive(true);
         RenderSelection();
+
+        if (this.expressionPicker.IsOpen)
+        {
+            RefreshExpressionPicker();
+        }
     }
 
 
@@ -314,11 +341,35 @@ public sealed class CharacterCatalog : MonoBehaviour
     }
 
 
-    // 현재 미리보기 캐릭터의 표정 전환
-    private void ChangeExpression()
+    // 표정 변경 버튼으로 선택 패널 열기 또는 닫기
+    private void ToggleExpressionPicker()
     {
-        // 해당 초상화의 오버레이만 변경
-        this.entries[this.previewIndex].CycleExpression(this.expressions);
+        // 열기 직전에 현재 도형과 저장 표정을 목록에 반영
+        if (!this.expressionPicker.IsOpen)
+        {
+            RefreshExpressionPicker();
+        }
+
+        this.expressionPicker.Toggle();
+    }
+
+
+    // 패널의 선택 요청을 현재 도형에 적용
+    private void SelectExpression(int index)
+    {
+        // 미리보기 도형의 저장값을 갱신한 뒤 선택 테두리에 반영
+        var entry = this.entries[this.previewIndex];
+        entry.SelectExpression(this.expressions, index);
+        this.expressionPicker.MarkSelected(entry.ExpressionIndex);
+    }
+
+
+    // 패널용 도형과 현재 저장 표정 전달
+    private void RefreshExpressionPicker()
+    {
+        // 캐러셀이 보유한 현재 도형의 아트와 오버레이 배치 재사용
+        var entry = this.entries[this.previewIndex];
+        this.expressionPicker.SetPreview(entry.Portrait, entry.ExpressionOverlay, entry.ExpressionIndex);
     }
 
 
