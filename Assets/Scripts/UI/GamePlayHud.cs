@@ -5,7 +5,7 @@ using TMPro;
 using UnityEngine;
 
 /// <summary>
-/// 게임 씬의 증강 선택과 부활 대기 및 경기 순위와 결과 표시
+/// 게임 씬의 시작 안내와 증강 선택 및 부활 대기와 경기 순위 및 결과 표시
 /// </summary>
 public sealed class GamePlayHud : MonoBehaviour
 {
@@ -33,6 +33,16 @@ public sealed class GamePlayHud : MonoBehaviour
     private SharedSession session;
     private PlayerRoomState player;
     private WaitRoomPlayerHealth health;
+
+    // 경기 시작 안내의 글꼴과 외곽선 및 표시 시간
+    [SerializeField] private TMP_FontAsset openingPromptFont;
+    [SerializeField] private Material openingPromptMaterial;
+    private const float OpeningPromptFontSize = 56f;
+    private const float OpeningPromptHoldSeconds = 2f;
+    private const float OpeningPromptFadeSeconds = 0.8f;
+    private TMP_Text openingPrompt;
+    private bool hasShownOpeningPrompt;
+    private double openingPromptFadeStart;
 
     // 경기 시간과 종료 결과 표시
     private TMP_Text timerLabel;
@@ -130,7 +140,10 @@ public sealed class GamePlayHud : MonoBehaviour
         // 네트워크 종료 시각에서 표시 시간을 계산하고 확정 결과 한 번 생성
         RoomGameState room = this.session != null ? this.session.RoomState : null;
 
-        if (isPlaying && room != null && room.Object != null && room.Object.IsValid)
+        bool hasActiveRoom = isPlaying && room != null && room.Object != null && room.Object.IsValid;
+        UpdateOpeningPrompt(hasActiveRoom && room.IsMatchRunning);
+
+        if (hasActiveRoom)
         {
             int remaining = room.RemainingSeconds;
             this.timerLabel.text = $"{remaining / 60:00}:{remaining % 60:00}";
@@ -154,6 +167,52 @@ public sealed class GamePlayHud : MonoBehaviour
             this.respawnCountdown.SetText("{0:0}", seconds);
             PlaceRespawnCountdown();
         }
+    }
+
+
+    // 경기 시작 안내를 한 번 표시하고 서서히 숨김
+    private void UpdateOpeningPrompt(bool isMatchRunning)
+    {
+        // 씬 로딩이 끝나고 경기 타이머가 시작된 뒤 안내 생성
+        if (!this.hasShownOpeningPrompt && isMatchRunning)
+        {
+            this.hasShownOpeningPrompt = true;
+
+            // 안내 전용 글꼴과 외곽선 설정 누락 시 안내 생성만 중단
+            if (this.openingPromptFont == null || this.openingPromptMaterial == null)
+            {
+                Debug.LogError("GamePlayHud의 시작 안내 글꼴 또는 외곽선 머티리얼 참조 누락", this);
+                return;
+            }
+
+            this.openingPrompt = CreateLabel(this.canvas.transform, "OpeningPrompt", new Vector2(0.5f, 0.5f),
+                Vector2.zero, new Vector2(1000f, 140f), OpeningPromptFontSize);
+            this.openingPrompt.text = "별을 모아, 점수를 획득하세요.";
+            this.openingPrompt.font = this.openingPromptFont;
+            this.openingPrompt.fontSharedMaterial = this.openingPromptMaterial;
+            this.openingPrompt.color = Color.white;
+            this.openingPrompt.fontStyle = FontStyles.Bold;
+            this.openingPrompt.extraPadding = true;
+            this.openingPromptFadeStart = Time.unscaledTimeAsDouble + OpeningPromptHoldSeconds;
+        }
+
+        // 실제 경과 시간으로 투명도를 갱신하고 경기 종료 또는 페이드 완료 시 제거
+        if (this.openingPrompt == null)
+        {
+            return;
+        }
+
+        var fadeProgress = Mathf.Clamp01((float)((Time.unscaledTimeAsDouble - this.openingPromptFadeStart) /
+            OpeningPromptFadeSeconds));
+
+        if (!isMatchRunning || fadeProgress >= 1f)
+        {
+            Destroy(this.openingPrompt.gameObject);
+            this.openingPrompt = null;
+            return;
+        }
+
+        this.openingPrompt.alpha = 1f - fadeProgress;
     }
 
 

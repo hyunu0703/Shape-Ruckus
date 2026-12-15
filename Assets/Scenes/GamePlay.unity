@@ -12033,6 +12033,8 @@ MonoBehaviour:
   m_Script: {fileID: 11500000, guid: bd5f578d15ad44c47b469c85c9e52f33, type: 3}
   m_Name: 
   m_EditorClassIdentifier: Assembly-CSharp::GamePlayHud
+  openingPromptFont: {fileID: 11400000, guid: 148cd754b68449d0bd9e7738b213b770, type: 2}
+  openingPromptMaterial: {fileID: 2100000, guid: 136d12942a544578a6891e9fa07c64a0, type: 2}
   canvas: {fileID: 976564387}
   font: {fileID: 11400000, guid: 8cdfa53debc964344af7f40348e66f4b, type: 2}
   respawnCountdown: {fileID: 563470313}

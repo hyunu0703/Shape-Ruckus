@@ -22,6 +22,12 @@ public sealed class WaitRoomPlayerMovement : NetworkBehaviour
     private PropertyReader<Vector2> positionReader;
     private SharedSession session;
 
+    // 원격 보간에 사용할 마지막 표시 좌표와 생명 구간 및 보간 시점
+    private Vector2 lastRenderedPosition;
+    private int renderedTeleportRevision;
+    private double lastInterpolationTick;
+    private bool hasRenderedRemotePosition;
+
     // 빠른 매칭 봇의 이동 판단 입력
     private QuickMatchBotBrain botBrain;
 
@@ -86,6 +92,10 @@ public sealed class WaitRoomPlayerMovement : NetworkBehaviour
 
         // 첫 화면에서 원점으로 보간되지 않도록 현재 스폰 좌표 저장
         this.previousTickPosition = Position;
+        this.lastRenderedPosition = Position;
+        this.renderedTeleportRevision = TeleportRevision;
+        this.lastInterpolationTick = double.NegativeInfinity;
+        this.hasRenderedRemotePosition = false;
 
         // 틱 간격에 맞춘 고정 크기 위치 기록 버퍼 준비
         this.positionHistory = new Vector2[Mathf.Max(1, Mathf.CeilToInt(PositionHistoryDuration / Runner.DeltaTime))];
@@ -310,26 +320,55 @@ public sealed class WaitRoomPlayerMovement : NetworkBehaviour
         color.a = this.baseAlpha * alphaScale;
         this.appearance.color = color;
 
-        // 로컬은 한 틱 뒤의 보간 대신 최신 틱 위치에서 마지막 이동량만큼 앞서 표시해 입력 지연 제거
-        Vector2 position = Position;
+        Vector2 position = this.lastRenderedPosition;
+        int teleportRevision = TeleportRevision;
 
         if (Object.HasStateAuthority)
         {
+            // 로컬 입력 지연을 줄이기 위해 마지막 이동량만큼 앞서 표시
+            position = Position;
+
             // 이동 입력이 없으면 멈춘 위치를 넘어서 그리지 않도록 최신 위치 그대로 사용
             if (this.moveInput != Vector2.zero)
             {
                 position = Position + (Position - this.previousTickPosition) * Runner.LocalAlpha;
             }
+
+            // 권한을 넘긴 첫 프레임에 이 화면 좌표부터 이어 가도록 원격 보간 기록 초기화
+            this.renderedTeleportRevision = teleportRevision;
+            this.lastInterpolationTick = double.NegativeInfinity;
+            this.hasRenderedRemotePosition = false;
         }
-        else if (TryGetSnapshotsBuffers(out var from, out var to, out float alpha))
+        else
         {
-            // 부활 전 좌표와 현재 부활 좌표 사이의 보간 차단
-            if (this.teleportReader.Read(from) == TeleportRevision)
+            // 새 부활 구간의 최신 좌표를 한 번 표시하고 이전 시점 폐기
+            if (teleportRevision != this.renderedTeleportRevision)
             {
-                position = Vector2.Lerp(this.positionReader.Read(from), this.positionReader.Read(to), alpha);
+                position = Position;
+                this.renderedTeleportRevision = teleportRevision;
+                this.lastInterpolationTick = double.NegativeInfinity;
             }
+            else if (this.hasRenderedRemotePosition && TryGetSnapshotsBuffers(out var from, out var to, out float alpha))
+            {
+                // 양쪽 스냅샷의 부활 번호와 alpha가 반영된 틱 시점을 확인해 이전 화면으로 되감기는 현상 차단
+                int fromRevision = this.teleportReader.Read(from);
+                int toRevision = this.teleportReader.Read(to);
+                double interpolationTick = from.Tick.Raw + ((double)to.Tick.Raw - from.Tick.Raw) * alpha;
+
+                if (fromRevision == this.renderedTeleportRevision && toRevision == this.renderedTeleportRevision &&
+                    interpolationTick >= this.lastInterpolationTick)
+                {
+                    position = Vector2.Lerp(this.positionReader.Read(from), this.positionReader.Read(to), alpha);
+                    this.lastInterpolationTick = interpolationTick;
+                }
+            }
+
+            // 최초 스폰과 권한 전환 직후에는 저장한 좌표 유지
+            this.hasRenderedRemotePosition = true;
         }
 
+        // 다음 프레임의 원격 보간 실패나 권한 전환에 대비해 표시 좌표 보관
+        this.lastRenderedPosition = position;
         transform.position = new Vector3(position.x, position.y, transform.position.z);
     }
 
