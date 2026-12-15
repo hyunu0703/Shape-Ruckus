@@ -15,6 +15,7 @@ public sealed class PressFeedbackButton : Button
     [SerializeField] private float pressDuration = 0.05f;
     [Min(0f)]
     [SerializeField] private float releaseDuration = 0.08f;
+    [SerializeField] private RectTransform visualRoot;
 
     // 표시 영역과 입력 완료 상태
     private RectTransform visual;
@@ -30,15 +31,19 @@ public sealed class PressFeedbackButton : Button
     {
         base.Awake();
 
-        // 버튼 자신을 축소하는 잘못된 참조 차단
-        if (targetGraphic != null && targetGraphic.transform.parent == transform)
+        // 색상 대상과 별도의 표시 루트를 지정한 버튼의 계층 확인
+        if (targetGraphic != null)
         {
-            this.visual = targetGraphic.rectTransform;
+            var scaleTarget = this.visualRoot != null ? this.visualRoot : targetGraphic.rectTransform;
+
+            if (scaleTarget.parent == transform && targetGraphic.transform.IsChildOf(scaleTarget))
+            {
+                this.visual = scaleTarget;
+                return;
+            }
         }
-        else
-        {
-            Debug.LogError("PressFeedbackButton의 자식 Target Graphic 참조 누락", this);
-        }
+
+        Debug.LogError("PressFeedbackButton의 자식 표시 영역 또는 Target Graphic 참조 누락", this);
     }
 
 
@@ -118,11 +123,19 @@ public sealed class PressFeedbackButton : Button
     public override void OnSubmit(BaseEventData eventData)
     {
         // 포인터를 사용하지 않는 제출에는 축소와 복귀 모두 재생
+        ActivateWithFeedback();
+    }
+
+
+    // 단축키 입력에 제출과 동일한 표시 효과 적용
+    internal void ActivateWithFeedback()
+    {
+        // 버튼 설정에 맞춰 눌림 효과와 클릭 동작 요청
         QueueActivation(true);
     }
 
 
-    // 중복 동작을 차단하고 전환 완료 대기 시작
+    // 버튼 설정에 따라 입력을 즉시 전달하거나 효과 완료 후 전달
     private void QueueActivation(bool animatePress)
     {
         // 사용할 수 없는 버튼과 이미 예약된 버튼 입력 차단
@@ -134,6 +147,12 @@ public sealed class PressFeedbackButton : Button
         // 지연 없이 처리해야 하는 클릭은 눌림 효과 대기 없이 전달
         if (InvokeImmediately)
         {
+            // 키보드 제출의 눌림 효과는 클릭 동작과 함께 재생
+            if (animatePress && !this.isSubmitPressed)
+            {
+                StartCoroutine(PlaySubmitFeedback());
+            }
+
             onClick.Invoke();
             return;
         }
@@ -149,11 +168,7 @@ public sealed class PressFeedbackButton : Button
         // 제출 입력에서 키를 뗄 포인터 이벤트 대신 눌림 구간 재생
         if (animatePress)
         {
-            this.isSubmitPressed = true;
-            DoStateTransition(currentSelectionState, false);
-            yield return WaitForFeedback();
-            this.isSubmitPressed = false;
-            DoStateTransition(currentSelectionState, false);
+            yield return PlaySubmitFeedback();
         }
 
         // 패널 닫기와 씬 이동을 포함한 기존 클릭 동작은 복귀 이후 실행
@@ -164,6 +179,18 @@ public sealed class PressFeedbackButton : Button
         {
             onClick.Invoke();
         }
+    }
+
+
+    // 키보드 제출의 눌림과 복귀 재생
+    private IEnumerator PlaySubmitFeedback()
+    {
+        // 포인터를 떼는 이벤트가 없는 제출 입력의 눌림 상태 직접 관리
+        this.isSubmitPressed = true;
+        DoStateTransition(currentSelectionState, false);
+        yield return WaitForFeedback();
+        this.isSubmitPressed = false;
+        DoStateTransition(currentSelectionState, false);
     }
 
 
