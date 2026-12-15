@@ -1,34 +1,23 @@
 using System.Collections;
-using TMPro;
 using UnityEngine;
 using UnityEngine.EventSystems;
 using UnityEngine.UI;
 
 /// <summary>
-/// 로컬 플레이어의 증강 선택창 표시와 카드 선택 및 리롤 연출
+/// 로컬 플레이어의 증강 카드 배치와 선택 및 리롤 연출
 /// </summary>
 internal sealed class AugmentSelectionView
 {
-    // 참고 이미지 기준 카드 비율과 행 배치 및 색상
+    // 참고 화면 기준 행 배치와 카드 밖 장식을 고려한 간격
     private static readonly Vector2 ReferenceSize = new Vector2(1018f, 529f);
     private const float LayoutScale = 0.8f;
-    private const int CardWidth = 249;
-    private const int CardHeight = 343;
-    private const float CornerRadius = 43f;
-    private const float RowLeft = 107f;
-    private const float RowWidth = 819f;
+    private const float RowLeft = 77f;
+    private const float RowWidth = 879f;
     private const float RowCenterY = 255.5f;
-    private const float CardGap = 36f;
-    private const float RerollButtonSize = 32f;
-    private const float RerollButtonGap = 9f;
-    private const float CandidateFontSize = 45f;
-    private const float CandidateMinimumFontSize = 27f;
-    private const float CandidateMargin = 21f;
+    private const float CardGap = 66f;
+    private const float RerollButtonSize = 56f;
+    private const float RerollButtonGap = 18f;
     private static readonly Color BackdropColor = new Color32(0, 0, 0, 153);
-    private static readonly Color CardColor = new Color32(238, 238, 238, 255);
-    private static readonly Color HighlightColor = new Color32(228, 228, 228, 255);
-    private static readonly Color PressedColor = new Color32(215, 215, 215, 255);
-    private static Sprite roundedCardSprite;
 
     // 증강 카드 등장과 선택 눌림
     private const float EntranceDuration = 0.25f;
@@ -48,9 +37,9 @@ internal sealed class AugmentSelectionView
 
     // 생성한 표시 요소와 현재 연결된 선택 요청
     private readonly GameObject overlay;
-    private readonly RectTransform[] cards;
+    private readonly AugmentCardView[] cards;
     private readonly RectTransform[] rerollButtons;
-    private readonly TextMeshProUGUI[] candidateLabels;
+    private readonly Sprite rerollIcon;
     private PlayerRoomState player;
     private int displayedLevel;
 
@@ -60,8 +49,11 @@ internal sealed class AugmentSelectionView
 
 
     // 대기실 Canvas에 전체 화면 증강 선택창 구성
-    internal AugmentSelectionView(Transform canvas, MonoBehaviour animationHost, TMP_FontAsset font)
+    internal AugmentSelectionView(Transform canvas, MonoBehaviour animationHost, AugmentCardLibrary library, Sprite rerollIcon = null)
     {
+        // 리롤 버튼 생성에 사용할 아이콘 보관
+        this.rerollIcon = rerollIcon;
+
         // 증강 카드 연출을 대기실 컴포넌트에서 실행
         this.animationHost = animationHost;
 
@@ -79,15 +71,15 @@ internal sealed class AugmentSelectionView
         row.aspectRatio = ReferenceSize.x / ReferenceSize.y;
         row.aspectMode = AspectRatioFitter.AspectMode.FitInParent;
         row.transform.localScale = new Vector3(LayoutScale, LayoutScale, 1f);
-        this.cards = new RectTransform[PlayerRoomState.AugmentOptionCount];
+        this.cards = new AugmentCardView[PlayerRoomState.AugmentOptionCount];
         this.rerollButtons = new RectTransform[this.cards.Length];
-        this.candidateLabels = new TextMeshProUGUI[this.cards.Length];
 
         for (int index = 0; index < this.cards.Length; index++)
         {
-            this.cards[index] = CreateCard(row.transform, index + 1);
-            this.candidateLabels[index] = CreateCandidateLabel(this.cards[index], font);
-            this.rerollButtons[index] = CreateRerollButton(row.transform, index + 1);
+            // 카드 번호를 선택과 리롤 요청에 전달
+            int option = index + 1;
+            this.cards[index] = new AugmentCardView(row.transform, $"증강 {option}", library, () => SelectCard(option));
+            this.rerollButtons[index] = CreateRerollButton(row.transform, option);
         }
     }
 
@@ -161,9 +153,9 @@ internal sealed class AugmentSelectionView
     // 행 넓이 안에서 동일한 비율로 카드와 리롤 버튼 배치
     private void LayoutCards(int level)
     {
-        // 기존 세로 비율과 카드 간격 유지
+        // 카드 이미지의 원본 비율과 카드 간격 유지
         float width = (RowWidth - CardGap * (this.cards.Length - 1)) / this.cards.Length;
-        float height = width * CardHeight / CardWidth;
+        float height = width * AugmentCardView.TemplateSize.y / AugmentCardView.TemplateSize.x;
         float bottom = (RowCenterY - height * 0.5f) / ReferenceSize.y;
         float top = (RowCenterY + height * 0.5f) / ReferenceSize.y;
         float rerollHalfWidth = RerollButtonSize * 0.5f / ReferenceSize.x;
@@ -172,79 +164,37 @@ internal sealed class AugmentSelectionView
 
         for (int index = 0; index < this.cards.Length; index++)
         {
-            RectTransform card = this.cards[index];
-            TextMeshProUGUI label = this.candidateLabels[index];
+            AugmentCardView cardView = this.cards[index];
+            RectTransform card = cardView.Root;
             RectTransform rerollButton = this.rerollButtons[index];
             float left = RowLeft + index * (width + CardGap);
             SetAnchors(card, new Vector2(left / ReferenceSize.x, bottom),
                 new Vector2((left + width) / ReferenceSize.x, top));
             card.localRotation = Quaternion.identity;
             card.localScale = Vector3.one;
-            label.rectTransform.localScale = Vector3.one;
+            cardView.Face.localScale = Vector3.one;
 
             // 카드 가운데 바로 아래에 행 비율과 함께 크기가 바뀌는 사각 버튼 배치
             float center = (left + width * 0.5f) / ReferenceSize.x;
             SetAnchors(rerollButton, new Vector2(center - rerollHalfWidth, rerollBottom),
                 new Vector2(center + rerollHalfWidth, rerollTop));
             rerollButton.localScale = Vector3.one;
-            SetCandidateLabel(label, this.player.GetAugmentOption(level, index + 1));
+            cardView.Show(this.player.GetAugmentOption(level, index + 1));
 
-            // 다시 연결된 화면에서도 소모된 카드의 버튼 숨김
-            rerollButton.gameObject.SetActive(!this.player.HasRerolledAugment(level, index + 1));
+            // 이미 사용했거나 교체할 후보가 없는 카드의 버튼 숨김
+            rerollButton.gameObject.SetActive(this.player.CanRerollAugment(level, index + 1));
         }
     }
 
 
-    // 카드 전체를 선택 버튼으로 구성
-    private RectTransform CreateCard(Transform row, int option)
-    {
-        // 빈 카드의 전체 영역을 버튼으로 사용하고 둥근 스프라이트 공유
-        var card = new GameObject($"증강 {option}", typeof(Image), typeof(Button));
-        card.transform.SetParent(row, false);
-        var graphic = card.GetComponent<Image>();
-        graphic.sprite = GetRoundedCardSprite();
-        var button = card.GetComponent<Button>();
-        button.targetGraphic = graphic;
-        button.navigation = new Navigation { mode = Navigation.Mode.None };
-        ColorBlock colors = button.colors;
-        colors.normalColor = CardColor;
-        colors.highlightedColor = HighlightColor;
-        colors.pressedColor = PressedColor;
-        button.colors = colors;
-
-        // 카드 번호와 표시 중인 레벨을 플레이어의 선택 검증에 전달
-        button.onClick.AddListener(() => SelectCard(option));
-        return graphic.rectTransform;
-    }
-
-
-    // 카드에서 현재 후보를 구분하는 텍스트 생성
-    private static TextMeshProUGUI CreateCandidateLabel(RectTransform card, TMP_FontAsset font)
-    {
-        // 카드 클릭은 배경의 버튼에서 처리
-        var label = new GameObject("증강 이름", typeof(TextMeshProUGUI)).GetComponent<TextMeshProUGUI>();
-        label.transform.SetParent(card, false);
-        SetAnchors(label.rectTransform, Vector2.zero, Vector2.one);
-        label.font = font;
-        label.fontSize = CandidateFontSize;
-        label.enableAutoSizing = true;
-        label.fontSizeMin = CandidateMinimumFontSize;
-        label.fontSizeMax = CandidateFontSize;
-        label.margin = Vector4.one * CandidateMargin;
-        label.alignment = TextAlignmentOptions.Center;
-        label.color = Color.black;
-        label.raycastTarget = false;
-        return label;
-    }
-
-
-    // 카드 아래에 리롤 클릭을 받을 Unity 기본 사각 이미지 생성
+    // 카드 아래에 리롤 클릭을 받을 카드 교체 아이콘 버튼 생성
     private RectTransform CreateRerollButton(Transform row, int option)
     {
         // 카드와 별도 버튼으로 두어 리롤 클릭이 선택으로 처리되는 상황 방지
         var square = new GameObject($"증강 {option} 리롤", typeof(Image), typeof(Button));
         square.transform.SetParent(row, false);
         var image = square.GetComponent<Image>();
+        image.sprite = this.rerollIcon;
         var button = square.GetComponent<Button>();
         button.targetGraphic = image;
         button.navigation = new Navigation { mode = Navigation.Mode.None };
@@ -256,7 +206,7 @@ internal sealed class AugmentSelectionView
     // 카드와 리롤 버튼을 화면 중앙에서 각 카드 자리로 이동
     private IEnumerator AnimateEntrance()
     {
-        var row = (RectTransform)this.cards[0].parent;
+        var row = (RectTransform)this.cards[0].Root.parent;
         var center = new Vector2(0.5f, 0.5f);
 
         // 화면 비율에 맞춘 현재 행 크기로 중앙과 카드 자리 사이의 거리 계산
@@ -267,7 +217,7 @@ internal sealed class AugmentSelectionView
 
             for (int index = 0; index < this.cards.Length; index++)
             {
-                RectTransform card = this.cards[index];
+                RectTransform card = this.cards[index].Root;
                 RectTransform rerollButton = this.rerollButtons[index];
                 Vector2 cardCenter = (card.anchorMin + card.anchorMax) * 0.5f;
                 Vector2 offset = Vector2.Scale(center - cardCenter, row.rect.size) * (1f - progress);
@@ -283,8 +233,8 @@ internal sealed class AugmentSelectionView
         // 최종 배치와 크기를 정확히 복구한 뒤 입력 허용
         for (int index = 0; index < this.cards.Length; index++)
         {
-            this.cards[index].anchoredPosition = Vector2.zero;
-            this.cards[index].localScale = Vector3.one;
+            this.cards[index].Root.anchoredPosition = Vector2.zero;
+            this.cards[index].Root.localScale = Vector3.one;
             this.rerollButtons[index].anchoredPosition = Vector2.zero;
             this.rerollButtons[index].localScale = Vector3.one;
         }
@@ -307,7 +257,7 @@ internal sealed class AugmentSelectionView
     // 선택한 카드의 눌림과 반동을 표시한 뒤 현재 증강 확정
     private IEnumerator AnimateSelection(int level, int option)
     {
-        RectTransform card = this.cards[option - 1];
+        RectTransform card = this.cards[option - 1].Root;
         float elapsed = 0f;
 
         // 원래 크기에서 눌린 크기까지 축소
@@ -356,13 +306,14 @@ internal sealed class AugmentSelectionView
         // 사용한 버튼과 교체 후보를 같은 연출에 전달
         int index = option - 1;
         this.cardAnimation = this.animationHost.StartCoroutine(AnimateReroll(
-            this.cards[index], this.candidateLabels[index], this.rerollButtons[index], candidate));
+            this.cards[index], this.rerollButtons[index], candidate));
     }
 
 
     // 사용한 리롤 버튼의 눌림과 해당 카드의 제자리 회전 및 착지 연출
-    private IEnumerator AnimateReroll(RectTransform card, TextMeshProUGUI label, RectTransform rerollButton, int candidate)
+    private IEnumerator AnimateReroll(AugmentCardView cardView, RectTransform rerollButton, int candidate)
     {
+        RectTransform card = cardView.Root;
         // 클릭한 버튼을 즉시 눌린 크기로 줄이고 소모 표시
         float elapsed = 0f;
 
@@ -384,11 +335,11 @@ internal sealed class AugmentSelectionView
             float angle = elapsed / FlipDuration * FlipDegrees;
             card.localRotation = Quaternion.Euler(0f, angle, 0f);
 
-            // 옆면을 지난 카드에 새 후보를 표시하고 뒤집힌 글자 방향 보정
+            // 옆면을 지난 카드에 새 후보를 표시하고 뒤집힌 앞면 방향 보정
             if (!showsReplacement && angle >= RevealDegrees)
             {
-                SetCandidateLabel(label, candidate);
-                label.rectTransform.localScale = new Vector3(-1f, 1f, 1f);
+                cardView.Show(candidate);
+                cardView.Face.localScale = new Vector3(-1f, 1f, 1f);
                 showsReplacement = true;
             }
 
@@ -398,12 +349,12 @@ internal sealed class AugmentSelectionView
         // 프레임 지연으로 공개 구간을 건너뛴 경우에도 교체 후보 표시
         if (!showsReplacement)
         {
-            SetCandidateLabel(label, candidate);
+            cardView.Show(candidate);
         }
 
         // 앞면 방향 복구 후 기본 크기에서 살짝 커졌다 돌아오는 착지
         card.localRotation = Quaternion.identity;
-        label.rectTransform.localScale = Vector3.one;
+        cardView.Face.localScale = Vector3.one;
         elapsed -= FlipDuration;
 
         for (; elapsed < LandingDuration; elapsed += Time.unscaledDeltaTime)
@@ -417,58 +368,6 @@ internal sealed class AugmentSelectionView
         // 기본 크기 복구 후 카드 클릭 재허용
         card.localScale = Vector3.one;
         this.cardAnimation = null;
-    }
-
-
-    // 실버와 골드 카드에 등급과 이름 및 실제 효과 표시
-    private static void SetCandidateLabel(TextMeshProUGUI label, int candidate)
-    {
-        // 전투 규칙과 같은 카탈로그 원본에서 이름과 수치 설명 조회
-        bool isGold = GoldAugmentCatalog.IsValid(candidate);
-        bool isDiamond = DiamondAugmentCatalog.IsValid(candidate);
-        var definition = isDiamond ? DiamondAugmentCatalog.Get(candidate) :
-            isGold ? GoldAugmentCatalog.Get(candidate) : SilverAugmentCatalog.Get(candidate);
-        string grade = isDiamond ? "<color=#006B9E>다이아</color>" :
-            isGold ? "<color=#956500>골드</color>" : "<color=#666666>실버</color>";
-        label.SetText($"<size=60%>{grade}</size>\n\n{definition.Name}\n\n<size=50%>{definition.Description}</size>");
-    }
-
-
-    // 모든 대기실 카드가 공유하는 둥근 사각형 스프라이트 확보
-    private static Sprite GetRoundedCardSprite()
-    {
-        // 카드마다 텍스처를 생성하지 않도록 재사용
-        if (roundedCardSprite != null)
-        {
-            return roundedCardSprite;
-        }
-
-        // 모서리 원호까지의 거리로 경계 픽셀의 투명도 계산
-        var pixels = new Color32[CardWidth * CardHeight];
-
-        for (int y = 0; y < CardHeight; y++)
-        {
-            float pixelY = y + 0.5f;
-            float cornerY = pixelY - Mathf.Clamp(pixelY, CornerRadius, CardHeight - CornerRadius);
-
-            for (int x = 0; x < CardWidth; x++)
-            {
-                float pixelX = x + 0.5f;
-                float cornerX = pixelX - Mathf.Clamp(pixelX, CornerRadius, CardWidth - CornerRadius);
-                float edgeDistance = CornerRadius - Mathf.Sqrt(cornerX * cornerX + cornerY * cornerY);
-                byte alpha = (byte)Mathf.RoundToInt(Mathf.Clamp01(edgeDistance + 0.5f) * byte.MaxValue);
-                pixels[y * CardWidth + x] = new Color32(255, 255, 255, alpha);
-            }
-        }
-
-        // 텍스처 업로드 후 CPU 쪽 텍스처 데이터 해제
-        var texture = new Texture2D(CardWidth, CardHeight, TextureFormat.RGBA32, false);
-        texture.wrapMode = TextureWrapMode.Clamp;
-        texture.SetPixels32(pixels);
-        texture.Apply(updateMipmaps: false, makeNoLongerReadable: true);
-        roundedCardSprite = Sprite.Create(texture, new Rect(0f, 0f, CardWidth, CardHeight),
-            new Vector2(0.5f, 0.5f), 100f, 0, SpriteMeshType.FullRect);
-        return roundedCardSprite;
     }
 
 

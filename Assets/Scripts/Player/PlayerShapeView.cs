@@ -13,6 +13,10 @@ public sealed class PlayerShapeView : MonoBehaviour
     [SerializeField] private SpriteRenderer body;
     [SerializeField] private SpriteRenderer expression;
 
+    // 거인화 배율을 적용할 프리팹의 원래 표시 크기
+    private Vector2 bodySize;
+    private Vector2 expressionSize;
+
 
     // 외형 표시에 필요한 프리팹 참조 확인
     private void Awake()
@@ -22,7 +26,11 @@ public sealed class PlayerShapeView : MonoBehaviour
         {
             Debug.LogError("PlayerShapeView의 도감, 몸체 또는 표정 참조 누락", this);
             enabled = false;
+            return;
         }
+
+        this.bodySize = this.body.size;
+        this.expressionSize = this.expression.size;
     }
 
 
@@ -34,10 +42,14 @@ public sealed class PlayerShapeView : MonoBehaviour
     }
 
 
-    // 동기화된 도형과 표정을 몸체와 얼굴에 적용
-    internal void Show(int shapeIndex, int expressionIndex)
+    // 동기화된 도형과 표정 및 몸 크기를 몸체와 얼굴에 적용
+    internal void Show(int shapeIndex, int expressionIndex, float scale)
     {
-        // 몸체 표시 크기를 유지한 채 이미지와 도형별 얼굴 위치 교체
+        // 피격 범위를 겸하는 몸체와 표정을 같은 비율로 조정
+        this.body.size = this.bodySize * scale;
+        this.expression.size = this.expressionSize * scale;
+
+        // 이미지와 도형별 얼굴 위치 교체
         this.body.sprite = this.catalog.GetShapeSprite(shapeIndex);
         this.expression.sprite = this.catalog.GetExpressionSprite(expressionIndex);
         Vector3 position = this.expression.transform.localPosition;

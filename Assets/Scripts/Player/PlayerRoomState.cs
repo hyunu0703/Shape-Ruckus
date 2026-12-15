@@ -71,35 +71,25 @@ public sealed class PlayerRoomState : NetworkBehaviour
     internal const int AugmentOptionCount = 3;
     private const int AugmentSlotCount = 6;
     private static readonly int[] AugmentLevels = new int[AugmentSlotCount] { 3, 6, 9, 12, 15, 18 };
-    [Networked, Capacity(AugmentSlotCount)]
+    [Networked, Capacity(AugmentSlotCount), OnChangedRender(nameof(ShowAppearance))]
     private NetworkArray<int> SelectedAugments => default;
     private readonly int[] rerollOptions = new int[AugmentOptionCount];
     private readonly bool[] usedRerolls = new bool[AugmentOptionCount];
-    private readonly int[] availableCandidates = new int[SilverAugmentCatalog.Count + GoldAugmentCatalog.Count + DiamondAugmentCatalog.Count];
+    private readonly int[] availableCandidates = new int[AugmentCatalog.Count];
     private int rerollLevel;
     private int lastAugmentSelectionFrame = -1;
 
     internal bool BlocksCombatInput => this.lastAugmentSelectionFrame == Time.frameCount || GetPendingAugmentLevel() != 0;
     internal event System.Action AugmentSelectionChanged;
 
-    // 선택 원본에서 파생되는 실버 일시 효과 소유자
-    internal SilverAugmentState SilverAugments { get; private set; }
+    // 선택 원본에서 파생되는 증강 일시 효과 소유자
+    internal AugmentState Augments { get; private set; }
 
-    // 골드 일시 효과와 경기 중 영구 체력 성장 중첩
-    internal GoldAugmentState GoldAugments { get; private set; }
+    // 포식의 경기 중 영구 체력 중첩과 피해 계산에 공유할 현재 피해 감소율
     [Networked]
-    internal int FeastStacks { get; private set; }
-
-    // 다이아 일시 효과와 영구 공격 성장 및 상대별 방어 상태
-    internal DiamondAugmentState DiamondAugments { get; private set; }
+    internal int PredationStacks { get; private set; }
     [Networked]
-    internal int AdaptationStacks { get; private set; }
-    [Networked]
-    internal NetworkBehaviourId DuelTarget { get; private set; }
-    [Networked]
-    private TickTimer DuelTimer { get; set; }
-    [Networked]
-    internal NetworkBool IsSurrounded { get; private set; }
+    internal float DamageReduction { get; private set; }
 
     // 상태 권한 승계 후에도 이어지는 캐릭터 단위 증강 발동 시각
     [Networked, Capacity((int)AugmentCooldown.Count)]
@@ -118,23 +108,11 @@ public sealed class PlayerRoomState : NetworkBehaviour
     /// </summary>
     internal enum AugmentCooldown
     {
-        FirstAid,
+        EmergencyRecovery,
+        UndyingSpin,
+        CrisisEscape,
         CyclicBarrier,
-        ShieldAfterglow,
-        AbsorptionEmber,
-        Riposte,
-        SwitchFire,
-        EmergencyBarrier,
-        EmergencyReload,
-        ShieldBreaker,
-        ShieldRetaliation,
-        SkillBarrier,
-        GoldCombatCycle,
-        FinalRound,
-        ShieldCapacitor,
-        SecondWind,
-        DiamondCombatCycle,
-        HuntingChain,
+        LastWall,
         Count
     }
 
@@ -191,9 +169,7 @@ public sealed class PlayerRoomState : NetworkBehaviour
         // 로비 전용 플레이어는 체력과 전투 증강 상태 생성 제외
         if (TryGetComponent(out this.health))
         {
-            SilverAugments = new SilverAugmentState(this, this.health);
-            GoldAugments = new GoldAugmentState(this, this.health, GetComponent<WaitRoomPlayerShooting>());
-            DiamondAugments = new DiamondAugmentState(this, this.health, GetComponent<WaitRoomPlayerShooting>());
+            Augments = new AugmentState(this, this.health, GetComponent<WaitRoomPlayerShooting>());
         }
     }
 
@@ -262,11 +238,8 @@ public sealed class PlayerRoomState : NetworkBehaviour
         Experience = 0;
         ConfirmedLevelIndex = 0;
         LevelUpTimer = TickTimer.None;
-        FeastStacks = 0;
-        AdaptationStacks = 0;
-        DuelTarget = default;
-        DuelTimer = TickTimer.None;
-        IsSurrounded = false;
+        PredationStacks = 0;
+        DamageReduction = 0f;
         IsInGame = isInGame;
         // 새 경기 경계에서만 이전 증강의 발동 제한 만료
         AugmentReadyTimes.Clear();
@@ -280,9 +253,7 @@ public sealed class PlayerRoomState : NetworkBehaviour
         // 이전 후보와 일시 효과를 새 경기 기준으로 재생성
         this.rerollLevel = 0;
         this.lastAugmentSelectionFrame = -1;
-        SilverAugments = new SilverAugmentState(this, this.health);
-        GoldAugments = new GoldAugmentState(this, this.health, GetComponent<WaitRoomPlayerShooting>());
-        DiamondAugments = new DiamondAugmentState(this, this.health, GetComponent<WaitRoomPlayerShooting>());
+        Augments = new AugmentState(this, this.health, GetComponent<WaitRoomPlayerShooting>());
         this.health.ResetForMatch();
         GetComponent<WaitRoomPlayerShooting>().ResetForMatch();
         AugmentSelectionChanged?.Invoke();
@@ -410,7 +381,7 @@ public sealed class PlayerRoomState : NetworkBehaviour
     // 현재 선택창의 카드 위치에 해당하는 후보 번호 조회
     internal int GetAugmentOption(int level, int option)
     {
-        // 선택 레벨에 지정된 같은 등급의 무작위 후보 제공
+        // 도형과 선택 레벨에 맞는 무작위 후보 제공
         EnsureAugmentOptions(level);
         return this.rerollOptions[option - 1];
     }
@@ -421,6 +392,15 @@ public sealed class PlayerRoomState : NetworkBehaviour
     {
         // 무작위 초기 후보와 별개로 카드별 한 번 사용 여부 확인
         return level == this.rerollLevel && this.usedRerolls[option - 1];
+    }
+
+
+    // 아직 사용하지 않았고 교체할 후보가 남은 카드의 리롤 가능 여부 조회
+    internal bool CanRerollAugment(int level, int option)
+    {
+        // 3레벨처럼 모든 후보를 이미 표시한 선택창의 리롤 제외
+        EnsureAugmentOptions(level);
+        return !HasRerolledAugment(level, option) && CollectAugmentCandidates(level) > 0;
     }
 
 
@@ -435,7 +415,7 @@ public sealed class PlayerRoomState : NetworkBehaviour
             return false;
         }
 
-        // 현재 선택창의 등급을 유지하며 표시 중인 카드와 기보유 증강 제외
+        // 현재 도형과 레벨의 후보에서 표시 중인 카드와 기보유 증강 제외
         EnsureAugmentOptions(level);
         candidate = DrawAugmentCandidate(level);
 
@@ -450,7 +430,7 @@ public sealed class PlayerRoomState : NetworkBehaviour
     }
 
 
-    // 새 선택 레벨에 지정된 등급의 후보 세 장을 한 번만 추첨
+    // 새 선택 레벨의 후보 세 장을 한 번만 추첨
     private void EnsureAugmentOptions(int level)
     {
         // UI 재연결과 일반 갱신에서 기존 후보 및 리롤 사용 상태 유지
@@ -465,175 +445,87 @@ public sealed class PlayerRoomState : NetworkBehaviour
 
         for (int index = 0; index < this.rerollOptions.Length; index++)
         {
-            // 레벨별 고정 등급에서 각 카드 추첨
+            // 앞서 뽑은 카드와 겹치지 않는 후보 추첨
             this.rerollOptions[index] = DrawAugmentCandidate(level);
         }
     }
 
 
-    // 레벨별 등급과 보유 여부 및 공격 방식 조건을 반영한 후보 균등 추첨
+    // 현재 선택창에 표시하지 않은 유효 후보 중 하나를 균등 추첨
     private int DrawAugmentCandidate(int level)
     {
-        // 이미 보이는 카드와 선택한 증강 및 즉발 공격의 투사체 속도 증강 제외
-        int count = 0;
-
-        for (int index = 0; index < this.availableCandidates.Length; index++)
-        {
-            int candidate = index < SilverAugmentCatalog.Count ? index + 1 :
-                index < SilverAugmentCatalog.Count + GoldAugmentCatalog.Count
-                    ? GoldAugmentCatalog.FirstId + index - SilverAugmentCatalog.Count
-                    : DiamondAugmentCatalog.FirstId + index - SilverAugmentCatalog.Count - GoldAugmentCatalog.Count;
-
-            // 최초 추첨과 리롤 모두 레벨에 지정된 등급만 허용
-            bool matchesGrade = level switch
-            {
-                3 or 6 => SilverAugmentCatalog.IsValid(candidate),
-                9 or 15 => GoldAugmentCatalog.IsValid(candidate),
-                12 or 18 => DiamondAugmentCatalog.IsValid(candidate),
-                _ => false
-            };
-
-            if (!matchesGrade)
-            {
-                continue;
-            }
-
-            if (!IsSelectableAugment(candidate) || HasAugment(candidate) ||
-                System.Array.IndexOf(this.rerollOptions, candidate) >= 0)
-            {
-                continue;
-            }
-
-            this.availableCandidates[count++] = candidate;
-        }
-
+        // 최초 추첨과 리롤에서 같은 후보 조건 사용
+        int count = CollectAugmentCandidates(level);
         return count > 0 ? this.availableCandidates[Random.Range(0, count)] : 0;
     }
 
 
-    // 실버 보유 여부를 공통 선택 원본에서 조회
-    internal bool HasSilverAugment(SilverAugmentCatalog.Id id)
+    // 자신의 도형과 선택 레벨에 속한 미보유 및 미표시 후보 수집
+    private int CollectAugmentCandidates(int level)
     {
-        // 등급별 식별자를 공통 보유 원본으로 전달
-        return SilverAugmentCatalog.IsValid((int)id) && HasAugment((int)id);
-    }
+        // 추첨용 버퍼를 앞에서부터 채우고 유효 개수 반환
+        int count = 0;
 
-
-    // 골드 보유 여부를 공통 선택 원본에서 조회
-    internal bool HasGoldAugment(GoldAugmentCatalog.Id id)
-    {
-        // 실버와 겹치지 않는 골드 식별자 범위 확인
-        return GoldAugmentCatalog.IsValid((int)id) && HasAugment((int)id);
-    }
-
-
-    // 다이아 보유 여부를 공통 선택 원본에서 조회
-    internal bool HasDiamondAugment(DiamondAugmentCatalog.Id id)
-    {
-        // 다른 등급과 겹치지 않는 식별자 범위 확인
-        return DiamondAugmentCatalog.IsValid((int)id) && HasAugment((int)id);
-    }
-
-
-    // 공격 방식과 구현 상태에 따른 실제 선택 가능 여부 조회
-    internal bool IsSelectableAugment(int candidate)
-    {
-        // 즉발 공격의 무효 효과와 최대 게이지가 충돌하는 조합 제외
-        if (SilverAugmentCatalog.IsValid(candidate))
+        for (int candidate = 1; candidate <= AugmentCatalog.Count; candidate++)
         {
-            // 도달할 수 없는 거리 조건의 카드 제외와 장거리 사격 조합 반영
-            if (candidate == (int)SilverAugmentCatalog.Id.DistanceAdvantage)
+            if (CanOwnAugment(candidate, level) && System.Array.IndexOf(this.rerollOptions, candidate) < 0)
             {
-                float range = SelectedShape.Range +
-                    (HasGoldAugment(GoldAugmentCatalog.Id.LongRange) ? GoldAugmentCatalog.RangeBonus : 0f);
-                return range >= SilverAugmentCatalog.FarRange;
+                this.availableCandidates[count++] = candidate;
             }
-
-            return candidate != (int)SilverAugmentCatalog.Id.SteadyAim || !SelectedShape.UsesTriangleBullet;
         }
 
-        if (GoldAugmentCatalog.IsValid(candidate))
-        {
-            return GoldAugmentCatalog.IsSelectable(candidate) &&
-                (candidate != (int)GoldAugmentCatalog.Id.ReserveMagazine || !HasDiamondAugment(DiamondAugmentCatalog.Id.SingleRound));
-        }
-
-        if (!DiamondAugmentCatalog.IsSelectable(candidate))
-        {
-            return false;
-        }
-
-        if (candidate == (int)DiamondAugmentCatalog.Id.SingleRound && HasGoldAugment(GoldAugmentCatalog.Id.ReserveMagazine))
-        {
-            return false;
-        }
-
-        if (candidate == (int)DiamondAugmentCatalog.Id.TwinProjectiles && SelectedShape.UsesTriangleBullet)
-        {
-            return false;
-        }
-
-        // 최대 두 명의 대전 설정에서는 다인전 전용 효과 제외
-        return candidate != (int)DiamondAugmentCatalog.Id.BreakEncirclement || Runner.GameMode == GameMode.Single || Runner.SessionInfo == null ||
-            Runner.SessionInfo.MaxPlayers <= 0 || Runner.SessionInfo.MaxPlayers > DiamondAugmentCatalog.EncirclementEnemies;
+        return count;
     }
 
 
-    // 승인된 일반 공격 명중의 영구 공격 성장 적용
-    internal void AddAdaptationStack()
+    // 추첨과 선택 확정에 공통 적용할 도형과 레벨 및 중복 조건 확인
+    private bool CanOwnAugment(int candidate, int level)
     {
-        // 경기 중 최대 30회까지 기본 공격력 기준의 증가분 누적
-        if (Object.HasStateAuthority && HasDiamondAugment(DiamondAugmentCatalog.Id.CombatAdaptation))
+        // 다른 도형과 다른 단계 및 이미 보유한 증강 차단
+        return AugmentCatalog.IsAvailable(candidate, ShapeNumber, level) && !HasAugment(candidate);
+    }
+
+
+    // 전투 규칙에서 사용하는 식별자의 보유 여부 조회
+    internal bool HasAugment(AugmentCatalog.Id id)
+    {
+        // 저장 번호와 같은 값으로 선택 원본 조회
+        return HasAugment((int)id);
+    }
+
+
+    // 이번 틱의 피해 감소율을 피격 계산과 원격 예측에 공유
+    internal void SetDamageReduction(float reduction)
+    {
+        // 현재 상태 권한에서만 동기화 값 변경
+        if (Object.HasStateAuthority)
         {
-            AdaptationStacks = Mathf.Min(DiamondAugmentCatalog.AdaptationMaxStacks, AdaptationStacks + 1);
+            DamageReduction = reduction;
         }
     }
 
 
-    // 승인된 결투 대상을 일정 시간 복제
-    internal void StartDuel(NetworkBehaviourId target)
+    // 한 공격의 피해 증가 합계를 도형별 상한으로 제한
+    internal float LimitDamageBonus(float bonus)
     {
-        // 피해 대상의 상태 권한도 읽을 수 있는 결투 원본 생성
-        if (Object.HasStateAuthority && HasDiamondAugment(DiamondAugmentCatalog.Id.DuelDeclaration))
+        // 삼각형의 큰 조건부 피해와 다른 도형의 다탄 피해를 구분
+        float limit = ShapeNumber == (int)AugmentCatalog.Shape.Triangle
+            ? AugmentCatalog.TriangleDamageLimit : AugmentCatalog.DefaultDamageLimit;
+
+        if (HasAugment(AugmentCatalog.Id.FourthBullet))
         {
-            DuelTarget = target;
-            DuelTimer = TickTimer.CreateFromSeconds(Runner, DiamondAugmentCatalog.DuelDuration);
+            // 추가 탄환까지 모두 맞힌 공격 전체 피해를 같은 상한 안으로 조정
+            float bulletCount = SelectedShape.BulletCount;
+            limit = (1f + limit) * bulletCount / (bulletCount + AugmentCatalog.FourthBulletScale) - 1f;
         }
+
+        return Mathf.Min(limit, bonus);
     }
 
 
-    // 다른 플레이어 공격과 사망 시 결투 해제
-    internal void ClearDuel()
-    {
-        // 상태 권한에서만 네트워크 결투 원본 변경
-        if (Object != null && Object.IsValid && Object.HasStateAuthority)
-        {
-            DuelTarget = default;
-            DuelTimer = TickTimer.None;
-        }
-    }
 
 
-    // 현재 상대에 대한 유효한 결투 여부 조회
-    internal bool IsDuelAgainst(NetworkBehaviourId target)
-    {
-        // 만료된 결투가 원격 피해 계산에 남지 않도록 타이머까지 확인
-        return Object != null && Object.IsValid && DuelTarget == target && DuelTimer.IsRunning && !DuelTimer.Expired(Runner);
-    }
-
-
-    // 포위 조건을 피해 계산과 이동 및 자원 상태에 공유
-    internal void SetSurrounded(bool surrounded)
-    {
-        // 현재 플레이어의 상태 권한에서만 조건 원본 변경
-        if (Object != null && Object.IsValid && Object.HasStateAuthority)
-        {
-            IsSurrounded = surrounded;
-        }
-    }
-
-
-    // 등급과 무관한 증강 보유 여부 조회
+    // 저장 번호의 증강 보유 여부 조회
     internal bool HasAugment(int candidate)
     {
         // 초기화 전과 미선택 번호의 네트워크 배열 접근 차단
@@ -678,27 +570,30 @@ public sealed class PlayerRoomState : NetworkBehaviour
     }
 
 
-    // 도형 기본 체력과 실버 및 골드 체력 보너스 합산
+    // 도형 기본 체력에 증강의 최대 체력 보너스 합산
     internal void RefreshMaxHealth()
     {
         // 체력 원본 변경은 기존 체력 API에서 잃은 체력량을 유지하며 처리
-        float bonus = HasSilverAugment(SilverAugmentCatalog.Id.SturdyFoundation) ? SilverAugmentCatalog.MaxHealthBonus : 0f;
-        bonus += FeastStacks * GoldAugmentCatalog.FeastHealthPerStack;
+        float bonus = HasAugment(AugmentCatalog.Id.SturdyRim) || HasAugment(AugmentCatalog.Id.SolidSide)
+            ? AugmentCatalog.BasicHealth : 0f;
+        bonus += HasAugment(AugmentCatalog.Id.ThickWall) ? AugmentCatalog.SquareHealth : 0f;
+        bonus += HasAugment(AugmentCatalog.Id.Gigantism) ? AugmentCatalog.GigantismHealth : 0f;
+        bonus += PredationStacks * AugmentCatalog.PredationHealth;
         this.health.SetMaxHealth(Mathf.RoundToInt(GetBaseMaxHealth() * (1f + bonus)));
     }
 
 
-    // 승인된 처치의 영구 체력 중첩을 상한 이내로 적용
-    internal void AddFeastStack()
+    // 승인된 처치의 포식 중첩을 상한 이내로 적용
+    internal void AddPredationStack()
     {
         // 상태 권한과 실제 보유 여부 및 최대 중첩 확인
-        if (!Object.HasStateAuthority || !HasGoldAugment(GoldAugmentCatalog.Id.FeastGrowth) ||
-            FeastStacks >= GoldAugmentCatalog.FeastMaxStacks)
+        if (!Object.HasStateAuthority || !HasAugment(AugmentCatalog.Id.Predation) ||
+            PredationStacks >= AugmentCatalog.PredationMaxStacks)
         {
             return;
         }
 
-        FeastStacks++;
+        PredationStacks++;
         RefreshMaxHealth();
     }
 
@@ -712,11 +607,10 @@ public sealed class PlayerRoomState : NetworkBehaviour
             return false;
         }
 
-        // 미보유이면서 현재 구현된 후보만 확정
+        // 화면에 표시된 후보도 자신의 도형과 레벨 조건을 다시 만족할 때만 확정
         int candidate = GetAugmentOption(level, option);
 
-        if (SilverAugments == null || GoldAugments == null || DiamondAugments == null ||
-            !IsSelectableAugment(candidate) || HasAugment(candidate))
+        if (Augments == null || !CanOwnAugment(candidate, level))
         {
             return false;
         }
@@ -724,19 +618,7 @@ public sealed class PlayerRoomState : NetworkBehaviour
         // 카드 위치의 최신 후보 번호를 동기화하고 같은 프레임의 추가 입력 차단
         var selectedAugments = SelectedAugments;
         selectedAugments.Set(System.Array.IndexOf(AugmentLevels, level), candidate);
-
-        if (SilverAugmentCatalog.IsValid(candidate))
-        {
-            SilverAugments.OnSelected((SilverAugmentCatalog.Id)candidate, Runner.SimulationTime);
-        }
-        else if (GoldAugmentCatalog.IsValid(candidate))
-        {
-            GoldAugments.OnSelected((GoldAugmentCatalog.Id)candidate);
-        }
-        else
-        {
-            DiamondAugments.OnSelected((DiamondAugmentCatalog.Id)candidate, Runner.SimulationTime);
-        }
+        Augments.OnSelected((AugmentCatalog.Id)candidate, Runner.SimulationTime);
 
         this.lastAugmentSelectionFrame = Time.frameCount;
         AugmentSelectionChanged?.Invoke();
@@ -773,12 +655,11 @@ public sealed class PlayerRoomState : NetworkBehaviour
     }
 
 
-    // 도형 탄환 피해에 레벨 성장과 전투 적응의 증가분 적용
+    // 도형 탄환 피해에 레벨 성장 증가분 적용
     internal int GetAttackDamage(int baseDamage)
     {
-        // 현재 레벨의 기본 공격력 기준의 증강 성장 계산
-        int levelDamage = Mathf.RoundToInt(ApplyLevelGrowth(baseDamage, SelectedShape.DamageGrowth));
-        return Mathf.RoundToInt(levelDamage * (1f + AdaptationStacks * DiamondAugmentCatalog.AdaptationPerStack));
+        // 증강 피해 보너스의 공통 기준이 되는 현재 레벨의 공격력 계산
+        return Mathf.RoundToInt(ApplyLevelGrowth(baseDamage, SelectedShape.DamageGrowth));
     }
 
 
@@ -795,6 +676,18 @@ public sealed class PlayerRoomState : NetworkBehaviour
     }
 
 
+    // 확정된 도형과 표정 및 거인화 크기를 각 화면의 외형에 적용
+    private void ShowAppearance()
+    {
+        // 로비 전용 플레이어처럼 외형이 없는 객체 제외
+        if (TryGetComponent(out PlayerShapeView view))
+        {
+            view.Show(ShapeNumber - 1, ExpressionIndex,
+                HasAugment(AugmentCatalog.Id.Gigantism) ? AugmentCatalog.GigantismScale : 1f);
+        }
+    }
+
+
     // 네트워크 부착 완료 후 플레이어 사전에 등록
     public override void Spawned()
     {
@@ -804,11 +697,8 @@ public sealed class PlayerRoomState : NetworkBehaviour
         // 디스폰 이후에도 등록을 해제할 수 있도록 세션과 플레이어 식별자 보관
         this.session = SharedSession.Instance;
 
-        // 생성 시 확정된 도형과 표정을 각 화면의 외형에 적용
-        if (TryGetComponent(out PlayerShapeView view))
-        {
-            view.Show(ShapeNumber - 1, ExpressionIndex);
-        }
+        // 이미 선택된 증강을 포함한 외형을 늦게 참가한 화면에도 적용
+        ShowAppearance();
 
         if (!IsBot)
         {

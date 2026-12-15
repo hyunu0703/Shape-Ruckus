@@ -131,6 +131,13 @@ public sealed class WaitRoomHitFeedback : MonoBehaviour
         this.playingImpact = true;
         this.playingBody = true;
         this.body.sprite = this.appearance.sprite;
+
+        // 증강으로 바뀐 현재 몸 크기를 피격 표시에도 적용
+        if (this.appearance.drawMode != SpriteDrawMode.Simple)
+        {
+            this.body.size = this.appearance.size;
+        }
+
         this.squash = Mathf.Abs(direction.x) >= Mathf.Abs(direction.y)
             ? new Vector3(0.82f, 1.09f, 1f)
             : new Vector3(1.09f, 0.82f, 1f);

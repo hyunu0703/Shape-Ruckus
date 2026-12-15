@@ -378,6 +378,10 @@ public static class GamePlayMapBuilder
         settings.FindProperty("canvas").objectReferenceValue = canvas;
         settings.FindProperty("font").objectReferenceValue = font;
         settings.FindProperty("respawnCountdown").objectReferenceValue = countdown;
+        settings.FindProperty("rerollIcon").objectReferenceValue =
+            AssetDatabase.LoadAssetAtPath<Sprite>("Assets/Art/Augment/Reroll.png");
+        settings.FindProperty("augmentCardLibrary").objectReferenceValue =
+            AssetDatabase.LoadAssetAtPath<AugmentCardLibrary>("Assets/Settings/AugmentCardLibrary.asset");
         settings.ApplyModifiedPropertiesWithoutUndo();
     }
 

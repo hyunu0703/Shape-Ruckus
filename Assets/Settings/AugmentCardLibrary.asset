@@ -1,0 +1,52 @@
+%YAML 1.1
+%TAG !u! tag:unity3d.com,2011:
+--- !u!114 &11400000
+MonoBehaviour:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 0}
+  m_Enabled: 1
+  m_EditorHideFlags: 0
+  m_Script: {fileID: 11500000, guid: 9f1864fbae5341cba49bf1331f7623e2, type: 3}
+  m_Name: AugmentCardLibrary
+  m_EditorClassIdentifier: Assembly-CSharp::AugmentCardLibrary
+  nameFont: {fileID: 11400000, guid: 148cd754b68449d0bd9e7738b213b770, type: 2}
+  nameMaterial: {fileID: 2100000, guid: 28f276e64ebb4b88a90acb8da96f5ab5, type: 2}
+  descriptionFont: {fileID: 11400000, guid: 8cdfa53debc964344af7f40348e66f4b, type: 2}
+  descriptionMaterial: {fileID: 2100000, guid: 7c106d16f5bf4a95bf5103b841ba4c22, type: 2}
+  designs:
+  - theme: 1
+    sprite: {fileID: 21300000, guid: 5343f507eafb4183a94c4c02035c7411, type: 3}
+    emphasisColor: {r: 0.8117647, g: 0.14117648, b: 0.2509804, a: 1}
+  - theme: 2
+    sprite: {fileID: 21300000, guid: a951cb0b08e042e5a608d212631deaa3, type: 3}
+    emphasisColor: {r: 0.8117647, g: 0.14117648, b: 0.2509804, a: 1}
+  - theme: 3
+    sprite: {fileID: 21300000, guid: 87603288dc2447ccb623f2a31c920b4d, type: 3}
+    emphasisColor: {r: 0.8117647, g: 0.14117648, b: 0.2509804, a: 1}
+  - theme: 4
+    sprite: {fileID: 21300000, guid: 8524dca5d494458cadf219aeed701146, type: 3}
+    emphasisColor: {r: 0.8117647, g: 0.14117648, b: 0.2509804, a: 1}
+  - theme: 5
+    sprite: {fileID: 21300000, guid: 19c21051a1914162a201ea4aa5abd9c8, type: 3}
+    emphasisColor: {r: 0.043137256, g: 0.43529412, b: 0.6509804, a: 1}
+  - theme: 6
+    sprite: {fileID: 21300000, guid: 61bbfedaba084b9fb729d01dad939090, type: 3}
+    emphasisColor: {r: 0.043137256, g: 0.43529412, b: 0.6509804, a: 1}
+  - theme: 7
+    sprite: {fileID: 21300000, guid: dcc50e77cbfc4a9db23e132a1ac2ecea, type: 3}
+    emphasisColor: {r: 0.043137256, g: 0.43529412, b: 0.6509804, a: 1}
+  - theme: 8
+    sprite: {fileID: 21300000, guid: 4e7d4ac5160d4905b29465450d06e09c, type: 3}
+    emphasisColor: {r: 0.043137256, g: 0.43529412, b: 0.6509804, a: 1}
+  - theme: 9
+    sprite: {fileID: 21300000, guid: 96f58ddd6d414fe59ee5999b8d99c795, type: 3}
+    emphasisColor: {r: 0.043137256, g: 0.43529412, b: 0.6509804, a: 1}
+  - theme: 10
+    sprite: {fileID: 21300000, guid: 363f2d43a0c94bb7847bc41bd5ab389b, type: 3}
+    emphasisColor: {r: 0.047058824, g: 0.49803922, b: 0.3137255, a: 1}
+  - theme: 11
+    sprite: {fileID: 21300000, guid: 24351422ddc0475f8d4774fc203c58b5, type: 3}
+    emphasisColor: {r: 0.047058824, g: 0.49803922, b: 0.3137255, a: 1}

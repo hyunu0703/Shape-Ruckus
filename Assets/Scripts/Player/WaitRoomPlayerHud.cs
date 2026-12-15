@@ -81,13 +81,14 @@ public sealed class WaitRoomPlayerHud : MonoBehaviour
     private SpriteRenderer background;
     private SpriteRenderer fill;
 
-    // 체력바 위 보호막과 사망 폭발 예고의 월드 표시
-    private const int ExplosionSegments = 48;
-    private const float ExplosionLineWidth = 0.045f;
+    // 체력바 위 보호막과 충격파 범위의 월드 표시
+    private const int ShockwaveSegments = 48;
+    private const float ShockwaveLineWidth = 0.045f;
+    private static readonly Color ShockwaveColor = new(1f, 0.65f, 0.1f);
     private SpriteRenderer shieldFill;
-    private LineRenderer explosionRing;
-    private readonly SpriteRenderer[] ammoParts = new SpriteRenderer[WaitRoomPlayerShooting.MaxSupportedAmmo];
-    private readonly SpriteRenderer[] ammoFills = new SpriteRenderer[WaitRoomPlayerShooting.MaxSupportedAmmo];
+    private LineRenderer shockwaveRing;
+    private readonly SpriteRenderer[] ammoParts = new SpriteRenderer[WaitRoomPlayerShooting.MaxAmmo];
+    private readonly SpriteRenderer[] ammoFills = new SpriteRenderer[WaitRoomPlayerShooting.MaxAmmo];
     private TextMeshPro nicknameLabel;
     private TextMeshPro healthLabel;
     private NetworkString<_32> displayedNickname;
@@ -133,24 +134,22 @@ public sealed class WaitRoomPlayerHud : MonoBehaviour
             // 초록 체력 위에 흰 보호막을 겹치도록 표시 순서 설정
             this.shieldFill = CreateBarPart("Shield Fill", Color.white, 4);
             this.shieldFill.enabled = false;
-            var warning = new GameObject("Explosion Warning");
-            warning.transform.SetParent(transform, false);
-            this.explosionRing = warning.AddComponent<LineRenderer>();
-            this.explosionRing.sharedMaterial = this.fill.sharedMaterial;
-            this.explosionRing.useWorldSpace = false;
-            this.explosionRing.loop = true;
-            this.explosionRing.widthMultiplier = ExplosionLineWidth;
-            this.explosionRing.positionCount = ExplosionSegments;
-            this.explosionRing.sortingOrder = 5;
-            this.explosionRing.startColor = new Color(1f, 0.35f, 0.1f);
-            this.explosionRing.endColor = this.explosionRing.startColor;
-            this.explosionRing.enabled = false;
+            var shockwave = new GameObject("Shockwave Range");
+            shockwave.transform.SetParent(transform, false);
+            this.shockwaveRing = shockwave.AddComponent<LineRenderer>();
+            this.shockwaveRing.sharedMaterial = this.fill.sharedMaterial;
+            this.shockwaveRing.useWorldSpace = false;
+            this.shockwaveRing.loop = true;
+            this.shockwaveRing.widthMultiplier = ShockwaveLineWidth;
+            this.shockwaveRing.positionCount = ShockwaveSegments;
+            this.shockwaveRing.sortingOrder = 5;
+            this.shockwaveRing.enabled = false;
 
-            for (int index = 0; index < ExplosionSegments; index++)
+            for (int index = 0; index < ShockwaveSegments; index++)
             {
-                float angle = index * Mathf.PI * 2f / ExplosionSegments;
-                this.explosionRing.SetPosition(index, new Vector3(Mathf.Cos(angle), Mathf.Sin(angle), 0f) *
-                    SilverAugmentCatalog.ExplosionRadius);
+                float angle = index * Mathf.PI * 2f / ShockwaveSegments;
+                this.shockwaveRing.SetPosition(index, new Vector3(Mathf.Cos(angle), Mathf.Sin(angle), 0f) *
+                    AugmentCatalog.ShockwaveRadius);
             }
         }
 
@@ -226,7 +225,7 @@ public sealed class WaitRoomPlayerHud : MonoBehaviour
         if (this.shieldFill != null)
         {
             this.shieldFill.enabled = false;
-            this.explosionRing.enabled = false;
+            this.shockwaveRing.enabled = false;
         }
 
         // 비활성화 시 진행 중이던 숫자 확대 초기화
@@ -262,8 +261,8 @@ public sealed class WaitRoomPlayerHud : MonoBehaviour
             return;
         }
 
-        // 전투 씬의 사망 폭발 예고와 플레이어 HUD 갱신
-        UpdateExplosionWarning();
+        // 충격파 범위와 플레이어 HUD 갱신
+        UpdateShockwave();
 
         // 몸체와 동일한 은신 조건으로 닉네임과 체력 및 경험치 배지 표시 제어
         bool showHud = this.health.IsInWaitRoom && !this.health.IsDead && !this.health.IsPredictedDead &&
@@ -382,23 +381,23 @@ public sealed class WaitRoomPlayerHud : MonoBehaviour
     }
 
 
-    // 사망 중에도 폭발 범위와 예고 진행 표시
-    private void UpdateExplosionWarning()
+    // 발동 위치에서 점점 흐려지는 충격파 범위 표시
+    private void UpdateShockwave()
     {
-        // 네트워크 예고 시간이 남아 있는 동안 사망 위치에 원형 경고 유지
-        float? remaining = this.health.ExplosionRemaining;
-        this.explosionRing.enabled = remaining.HasValue && remaining.Value > 0f;
+        // 짧은 표시 시간이 남은 동안만 원형 범위 유지
+        float remaining = this.health.ShockwaveRemaining;
+        this.shockwaveRing.enabled = remaining > 0f;
 
-        if (!this.explosionRing.enabled)
+        if (!this.shockwaveRing.enabled)
         {
             return;
         }
 
-        this.explosionRing.transform.position = this.health.ExplosionPosition;
-        float progress = 1f - Mathf.Clamp01(remaining.Value / SilverAugmentCatalog.ExplosionDelay);
-        Color color = Color.Lerp(new Color(1f, 0.65f, 0.1f), Color.red, progress);
-        this.explosionRing.startColor = color;
-        this.explosionRing.endColor = color;
+        this.shockwaveRing.transform.position = this.health.ShockwavePosition;
+        Color color = ShockwaveColor;
+        color.a = remaining;
+        this.shockwaveRing.startColor = color;
+        this.shockwaveRing.endColor = color;
     }
 
 

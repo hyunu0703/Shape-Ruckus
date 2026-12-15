@@ -19,7 +19,7 @@ public sealed class SharedSession : MonoBehaviour, INetworkRunnerCallbacks
     private const string LobbyReturning = "로비로 돌아오는 중…";
 
     // 자동 매칭 요청과 MainMenu 표시 상태
-    private const string QuickMatchKind = "shape-quick-10-v4";
+    private const string QuickMatchKind = "shape-quick-10-v5";
     private const string QuickMatchStartKey = "quickStart";
     private const string QuickMatchRosterKey = "quickRoster";
     private const int UnsetQuickMatchStart = int.MinValue;
@@ -1057,7 +1057,7 @@ public sealed class SharedSession : MonoBehaviour, INetworkRunnerCallbacks
         settings.FixedRegion = "kr";
 
         // 네트워크 상태 레이아웃과 씬 빌드 번호가 다른 구버전과의 매칭 분리
-        settings.AppVersion = $"{settings.AppVersion}-bot5";
+        settings.AppVersion = $"{settings.AppVersion}-bot6";
         var runnerObject = new GameObject("Shared NetworkRunner");
         DontDestroyOnLoad(runnerObject);
         this.runner = runnerObject.AddComponent<NetworkRunner>();

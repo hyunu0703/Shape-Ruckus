@@ -9,10 +9,12 @@ using UnityEngine;
 /// </summary>
 public sealed class GamePlayHud : MonoBehaviour
 {
-    // 씬 Canvas와 기존 한글 폰트 및 부활 표시
+    // 씬 Canvas와 기존 한글 폰트 및 부활 표시와 증강 카드 디자인 및 리롤 아이콘
     [SerializeField] private Canvas canvas;
     [SerializeField] private TMP_FontAsset font;
     [SerializeField] private TMP_Text respawnCountdown;
+    [SerializeField] private AugmentCardLibrary augmentCardLibrary;
+    [SerializeField] private Sprite rerollIcon;
     private AugmentSelectionView augmentSelection;
     private SharedSession session;
     private PlayerRoomState player;
@@ -45,8 +47,22 @@ public sealed class GamePlayHud : MonoBehaviour
             return;
         }
 
+        // 카드 디자인이 모두 등록되지 않은 선택창 생성 중단
+        if (this.augmentCardLibrary == null || !this.augmentCardLibrary.Validate())
+        {
+            Debug.LogError("GamePlayHud의 증강 카드 디자인 참조 누락", this);
+            enabled = false;
+            return;
+        }
+
+        // 아이콘 누락 시 원인을 알리고 기본 사각 버튼으로 리롤 유지
+        if (this.rerollIcon == null)
+        {
+            Debug.LogWarning("GamePlayHud의 리롤 아이콘 참조 누락", this);
+        }
+
         this.session = SharedSession.Instance;
-        this.augmentSelection = new AugmentSelectionView(this.canvas.transform, this, this.font);
+        this.augmentSelection = new AugmentSelectionView(this.canvas.transform, this, this.augmentCardLibrary, this.rerollIcon);
         this.timerLabel = CreateLabel(this.canvas.transform, "MatchTimer", new Vector2(0.5f, 1f),
             new Vector2(0f, -36f), new Vector2(200f, 60f), 40f);
         this.timerLabel.text = "04:59";

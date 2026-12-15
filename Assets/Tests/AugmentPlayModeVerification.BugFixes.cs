@@ -1,0 +1,180 @@
+#if UNITY_EDITOR
+using System.Collections;
+using System.Threading.Tasks;
+using Fusion;
+using UnityEngine;
+using UnityEngine.SceneManagement;
+
+/// <summary>
+/// 경기 경계의 카메라와 피해 식별자 및 점사와 입력 보관 회귀 검증
+/// </summary>
+public static partial class AugmentPlayModeVerification
+{
+    // 열린 에디터에서 시작한 네트워크 검증 상태
+    private const string NetworkFixesKey = "AugmentVerification.NetworkFixes";
+    private const string NetworkPreviousSceneKey = "AugmentVerification.NetworkPreviousScene";
+
+
+    // 열린 에디터를 종료하지 않고 네트워크 전투 회귀 검증 실행
+    [UnityEditor.MenuItem("Tools/Shape Ruckus/Verify Network Combat")]
+    public static void RunNetworkCombat()
+    {
+        // 저장되지 않은 사용자 장면과 진행 중인 플레이 보호
+        Scene current = SceneManager.GetActiveScene();
+
+        if (UnityEditor.EditorApplication.isPlayingOrWillChangePlaymode || current.isDirty ||
+            SceneManager.sceneCount != 1 || string.IsNullOrEmpty(current.path))
+        {
+            Debug.LogWarning("네트워크 검증 전 저장된 단일 장면과 편집 모드 필요");
+            return;
+        }
+
+        UnityEditor.SessionState.SetString(NetworkPreviousSceneKey, current.path);
+        UnityEditor.SessionState.SetBool(NetworkFixesKey, true);
+        UnityEditor.SceneManagement.EditorSceneManager.NewScene(
+            UnityEditor.SceneManagement.NewSceneSetup.EmptyScene,
+            UnityEditor.SceneManagement.NewSceneMode.Single);
+        UnityEditor.SessionState.SetBool(PendingKey, true);
+        UnityEditor.EditorApplication.EnterPlaymode();
+    }
+
+
+    // 실제 프리팹과 기존 공격 경로를 사용하는 버그 수정 검증
+    private static async Task VerifyBugFixes()
+    {
+        // 카메라 수명과 전투 상태 변경을 독립 시나리오로 확인
+        await VerifyAimCameraReplacement();
+        VerifyDamageWindowReuse();
+        VerifyBurstSnapshot();
+    }
+
+
+    // 비활성 카메라와 이전 씬의 캐시를 현재 카메라로 교체 검증
+    private static async Task VerifyAimCameraReplacement()
+    {
+        PlayerRoomState player = SpawnPlayer();
+        var shooting = player.GetComponent<WaitRoomPlayerShooting>();
+        var oldCamera = new GameObject("Previous Aim Camera").AddComponent<Camera>();
+        var currentCamera = new GameObject("Current Aim Camera").AddComponent<Camera>();
+        Scene previousScene = SceneManager.CreateScene("Previous Aim Scene");
+
+        try
+        {
+            // 다른 씬의 카메라를 캐시한 상태에서 현재 씬의 MainCamera 선택 확인
+            SceneManager.MoveGameObjectToScene(oldCamera.gameObject, previousScene);
+            currentCamera.tag = "MainCamera";
+            SetField(shooting, "aimCamera", oldCamera);
+            var pointerPosition = new Vector2(Screen.width * 0.75f, Screen.height * 0.5f);
+            Invoke(shooting, "ReadPointerDirection", pointerPosition);
+            Check((Camera)GetField(shooting, "aimCamera") == currentCamera, "이전 씬의 조준 카메라 교체");
+            oldCamera.enabled = false;
+            SetField(shooting, "aimCamera", oldCamera);
+            Invoke(shooting, "ReadPointerDirection", pointerPosition);
+            Check((Camera)GetField(shooting, "aimCamera") == currentCamera, "비활성 조준 카메라 교체");
+
+            // 실제 경기 초기화에서 카메라 캐시 정리 확인
+            player.ResetProgress(false);
+            Check((Camera)GetField(shooting, "aimCamera") == null, "경기 초기화의 조준 카메라 캐시 제거");
+        }
+        finally
+        {
+            // 다음 검증에 카메라와 추가 씬이 남지 않도록 정리
+            UnityEngine.Object.Destroy(currentCamera.gameObject);
+            ClearPlayers();
+            await SceneManager.UnloadSceneAsync(previousScene);
+        }
+    }
+
+
+    // 재경기와 부활 구간에서 같은 피해 번호의 정상 승인 및 중복 거절 검증
+    private static void VerifyDamageWindowReuse()
+    {
+        PlayerRoomState source = SpawnPlayer();
+        PlayerRoomState victim = SpawnPlayer();
+        var shooting = source.GetComponent<WaitRoomPlayerShooting>();
+        var target = victim.GetComponent<WaitRoomPlayerHealth>();
+        int id = -++shotId;
+        int oldWindow = target.DamageWindow;
+        target.ApplyDamage(shooting.Id, id, oldWindow, 10, runner.LocalPlayer, Vector2.zero, Vector2.right);
+        victim.ResetProgress(false);
+        Check(((ICollection)GetField(target, "hitOrder")).Count == 0, "재경기의 이전 피해 기록 제거");
+        int before = target.CurrentHealth;
+        target.ApplyDamage(shooting.Id, id, target.DamageWindow, 10, runner.LocalPlayer, Vector2.zero, Vector2.right);
+        Check(target.CurrentHealth == before - 10, "재경기에서 재사용한 추가 피해 번호 승인");
+
+        // 부활 뒤 늦게 도착한 이전 구간의 동일 번호가 현재 명중을 막지 않는지 확인
+        oldWindow = target.DamageWindow;
+        SetProperty(target, "DamageWindow", oldWindow + 1);
+        before = target.CurrentHealth;
+        target.ApplyDamage(shooting.Id, id, oldWindow, 10, runner.LocalPlayer, Vector2.zero, Vector2.right);
+        target.ApplyDamage(shooting.Id, id, target.DamageWindow, 10, runner.LocalPlayer, Vector2.zero, Vector2.right);
+        target.ApplyDamage(shooting.Id, id, target.DamageWindow, 10, runner.LocalPlayer, Vector2.zero, Vector2.right);
+        Check(target.CurrentHealth == before - 10, "생존 구간별 피해 구분과 같은 구간의 중복 차단");
+
+        // 전투를 떠난 발신자의 늦은 일반 피해 요청 거절 확인
+        SetProperty(source, "IsInGame", (NetworkBool)true);
+        before = target.CurrentHealth;
+        Invoke(shooting, "RPC_Hit", ++shotId, shotId, target.Id, target.DamageWindow, 10, 0f,
+            Vector2.zero, Vector2.right, (Vector2)target.transform.position, false, default(RpcInfo));
+        Check(target.CurrentHealth == before, "전투 비활성 발신자의 지연 일반 피해 차단");
+        ClearPlayers();
+    }
+
+
+    // 점사 중 증강 선택이 이미 예약된 탄환의 능력치를 바꾸지 않는지 검증
+    private static void VerifyBurstSnapshot()
+    {
+        PlayerRoomState source = SpawnPlayer(1);
+        var shooting = source.GetComponent<WaitRoomPlayerShooting>();
+        float range = source.SelectedShape.Range;
+        float speed = source.SelectedShape.BulletSpeed;
+        double now = Time.timeAsDouble;
+        Invoke(shooting, "TryStartBurst", now, Vector2.right);
+
+        // 첫 탄 이후 사거리와 투사체 속도 증강 추가
+        Own(source, AugmentCatalog.Id.LongRange, AugmentCatalog.Id.SwiftBullet);
+        Invoke(shooting, "AdvanceBurst", now + 1.0);
+        var bullets = (IList)GetField(shooting, "bullets");
+        Check(bullets.Count == 3, "증강 선택 뒤 기존 원 점사 세 발 완료");
+
+        foreach (object bullet in bullets)
+        {
+            // 실제 생성된 모든 탄환의 이동 상태를 발사 시작 시점과 비교
+            var type = bullet.GetType();
+            Check(Mathf.Approximately((float)type.GetField("Speed").GetValue(bullet), speed) &&
+                Mathf.Approximately((float)type.GetField("RemainingDistance").GetValue(bullet), range),
+                "점사 중 증강 선택에도 탄속과 사거리 유지");
+        }
+
+        ClearPlayers();
+    }
+
+
+    // 공격 제한 직전 입력의 단일 소비와 만료 및 취소 검증
+    private static void VerifyBufferedAttackInput(PlayerRoomState source)
+    {
+        // 실제 프리팹의 입력 보관부터 첫 발 생성까지 같은 경로 사용
+        var shooting = source.GetComponent<WaitRoomPlayerShooting>();
+        double now = Time.timeAsDouble;
+        SetField(shooting, "nextBurstTime", now + 0.05);
+        Invoke(shooting, "BufferShot", now, Vector2.right);
+        Invoke(shooting, "ConsumeBufferedShot", now);
+        Check((int)GetField(shooting, "attackId") == 0, "입력 보관 중 공격 간격 유지");
+        Invoke(shooting, "ConsumeBufferedShot", now + 0.06);
+        Invoke(shooting, "ConsumeBufferedShot", now + 0.07);
+        Check((int)GetField(shooting, "attackId") == 1 && shooting.AmmoCount == shooting.AmmoCapacity - 1,
+            "공격 제한 해제 직후 보관 입력 한 번만 발사");
+
+        // 오래된 입력과 조작 취소 입력은 나중에 발사되지 않는지 확인
+        shooting.ResetForMatch();
+        Invoke(shooting, "BufferShot", now, Vector2.up);
+        Invoke(shooting, "ConsumeBufferedShot", now + 0.16);
+        Check((int)GetField(shooting, "attackId") == 1, "만료된 공격 입력의 뒤늦은 발사 차단");
+        Invoke(shooting, "BufferShot", now, Vector2.up);
+        Invoke(shooting, "ClearAimInput");
+        Invoke(shooting, "ConsumeBufferedShot", now);
+        Check((int)GetField(shooting, "attackId") == 1, "취소된 공격 입력의 재발사 차단");
+        shooting.ResetForMatch();
+    }
+}
+#endif
