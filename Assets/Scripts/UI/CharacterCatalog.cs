@@ -77,6 +77,7 @@ public sealed class CharacterCatalog : MonoBehaviour
     [SerializeField] private PressFeedbackButton expressionButton;
     [SerializeField] private ExpressionPicker expressionPicker;
     [SerializeField] private Sprite[] expressions;
+    internal int ExpressionCount => this.expressions?.Length ?? 0;
     private Color unselectedCharacterColor;
     private Color unselectedDepthColor;
     private int selectedIndex = NoCharacterSelected;
@@ -94,6 +95,14 @@ public sealed class CharacterCatalog : MonoBehaviour
     private float slideOrigin;
     private float slideDestination;
     private float transitionTime;
+
+
+    // 상점과 도감에서 공유하는 표정 원본 조회
+    internal Sprite GetExpressionSprite(int index)
+    {
+        // 도감의 직렬화 순서 그대로 상점 진열에 전달
+        return this.expressions[index];
+    }
 
 
     // 화면을 열기 전에 도감 연결 확인
