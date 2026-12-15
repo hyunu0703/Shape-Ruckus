@@ -405,9 +405,44 @@ public static class GamePlayMapBuilder
                 AssetDatabase.LoadAssetAtPath<Sprite>($"Assets/Art/GamePlay/Hud/RankMedal{index + 1}.png");
         }
 
+        settings.FindProperty("resultView").objectReferenceValue = CreateResultView(canvasObject, font, countdown, medals);
         settings.FindProperty("augmentCardLibrary").objectReferenceValue =
             AssetDatabase.LoadAssetAtPath<AugmentCardLibrary>("Assets/Settings/AugmentCardLibrary.asset");
         settings.ApplyModifiedPropertiesWithoutUndo();
+    }
+
+
+    // 경기 종료 결과창의 도감과 글자 및 아트 참조 연결
+    private static MatchResultView CreateResultView(GameObject canvas, TMP_FontAsset font, TMP_Text numbers, SerializedProperty medals)
+    {
+        // HUD와 같은 Canvas에 두고 숫자 글꼴과 메달 공유
+        MatchResultView view = canvas.AddComponent<MatchResultView>();
+        var settings = new SerializedObject(view);
+        settings.FindProperty("canvas").objectReferenceValue = canvas.transform;
+        settings.FindProperty("font").objectReferenceValue = font;
+        settings.FindProperty("numberFont").objectReferenceValue = numbers.font;
+        settings.FindProperty("catalog").objectReferenceValue =
+            AssetDatabase.LoadAssetAtPath<CharacterCatalog>("Assets/Prefabs/CharacterCatalog.prefab");
+
+        foreach ((string property, string file) in new[] { ("tablePlate", "ResultTable"), ("podiumPlate", "ResultPodium"),
+            ("fill", "ResultFill"), ("localRow", "ResultLocalRow"), ("lobbyButton", "LobbyButton") })
+        {
+            settings.FindProperty(property).objectReferenceValue =
+                AssetDatabase.LoadAssetAtPath<Sprite>($"Assets/Art/GamePlay/Hud/{file}.png");
+        }
+
+        // HUD에 연결한 메달 순서를 결과창에도 동일하게 적용
+        SerializedProperty resultMedals = settings.FindProperty("rankMedals");
+        resultMedals.arraySize = medals.arraySize;
+
+        for (int index = 0; index < medals.arraySize; index++)
+        {
+            resultMedals.GetArrayElementAtIndex(index).objectReferenceValue =
+                medals.GetArrayElementAtIndex(index).objectReferenceValue;
+        }
+
+        settings.ApplyModifiedPropertiesWithoutUndo();
+        return view;
     }
 
 

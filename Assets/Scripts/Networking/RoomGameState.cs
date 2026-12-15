@@ -214,7 +214,7 @@ public sealed class RoomGameState : NetworkBehaviour, IStateAuthorityChanged
     }
 
 
-    // 종료 틱의 닉네임과 누적 점수를 결과 원본으로 고정
+    // 종료 틱의 참가자 정보와 전투 기록을 결과 원본으로 고정
     private void CaptureResults()
     {
         // 결과 확인 중 퇴장과 초기화가 발생해도 점수 보존
@@ -228,7 +228,7 @@ public sealed class RoomGameState : NetworkBehaviour, IStateAuthorityChanged
                 continue;
             }
 
-            results.Set(count++, new MatchResult { Player = player.Player, Nickname = player.Nickname, Score = player.Score });
+            results.Set(count++, player.CreateMatchResult());
         }
 
         // 실제 전투 참가자의 획득 점수를 같은 결과에 보존
@@ -238,7 +238,7 @@ public sealed class RoomGameState : NetworkBehaviour, IStateAuthorityChanged
 
             if (bot != null)
             {
-                results.Set(count++, new MatchResult { Nickname = bot.Nickname, Score = bot.Score });
+                results.Set(count++, bot.CreateMatchResult());
             }
         }
 
@@ -260,7 +260,7 @@ public sealed class RoomGameState : NetworkBehaviour, IStateAuthorityChanged
 }
 
 /// <summary>
-/// 경기 종료 시 참가자 식별자와 닉네임 및 점수 스냅샷
+/// 경기 종료 시 참가자 식별 정보와 외형 및 전투 기록 스냅샷
 /// </summary>
 public struct MatchResult : INetworkStruct
 {
@@ -268,4 +268,10 @@ public struct MatchResult : INetworkStruct
     public PlayerRef Player;
     public NetworkString<_32> Nickname;
     public int Score;
+    public int Kills;
+    public int Deaths;
+
+    // 시상대에 표시할 도감의 도형과 표정 순서
+    public int ShapeIndex;
+    public int ExpressionIndex;
 }

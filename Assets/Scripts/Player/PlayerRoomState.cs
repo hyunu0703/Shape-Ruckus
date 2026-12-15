@@ -41,6 +41,10 @@ public sealed class PlayerRoomState : NetworkBehaviour
     private const int ScorePerExperience = 500;
     public int Score => (int)System.Math.Min((long)Experience * ScorePerExperience, int.MaxValue);
 
+    // 결과창에 표시할 경기 중 누적 처치와 사망 횟수
+    [Networked] internal int Kills { get; private set; }
+    [Networked] internal int Deaths { get; private set; }
+
     // 레벨업 게이지 완주와 숫자 연출이 끝나는 네트워크 시점
     internal const float LevelUpFillDuration = 0.45f;
     internal const float LevelUpHoldDuration = 0.18f;
@@ -236,6 +240,8 @@ public sealed class PlayerRoomState : NetworkBehaviour
         }
 
         Experience = 0;
+        Kills = 0;
+        Deaths = 0;
         ConfirmedLevelIndex = 0;
         LevelUpTimer = TickTimer.None;
         PredationStacks = 0;
@@ -292,6 +298,45 @@ public sealed class PlayerRoomState : NetworkBehaviour
         // 경험치를 먼저 쌓고 다음 레벨 기준을 충족하면 연출 시간 확보
         Experience++;
         TryScheduleLevelUp();
+    }
+
+
+    // 피격자가 확정한 처치를 공격자의 기록에 누적
+    internal void RecordKill()
+    {
+        // 공격자의 상태 권한에서만 횟수 변경
+        if (Object.HasStateAuthority)
+        {
+            Kills++;
+        }
+    }
+
+
+    // 체력이 소진된 생명 구간마다 사망 횟수 누적
+    internal void RecordDeath()
+    {
+        // 사망자의 상태 권한에서만 횟수 변경
+        if (Object.HasStateAuthority)
+        {
+            Deaths++;
+        }
+    }
+
+
+    // 현재 식별 정보와 외형 및 전투 기록의 결과 스냅샷 생성
+    internal MatchResult CreateMatchResult()
+    {
+        // 봇은 접속 번호가 없는 기본값을 그대로 전달
+        return new MatchResult
+        {
+            Player = Player,
+            Nickname = Nickname,
+            Score = Score,
+            Kills = Kills,
+            Deaths = Deaths,
+            ShapeIndex = ShapeNumber - 1,
+            ExpressionIndex = ExpressionIndex
+        };
     }
 
 

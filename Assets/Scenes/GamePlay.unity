@@ -12013,6 +12013,7 @@ GameObject:
   - component: {fileID: 976564386}
   - component: {fileID: 976564385}
   - component: {fileID: 976564384}
+  - component: {fileID: 976564399}
   m_Layer: 0
   m_Name: GamePlayCanvas
   m_TagString: Untagged
@@ -12045,6 +12046,32 @@ MonoBehaviour:
   - {fileID: 21300000, guid: 060421d2e23f4d49af3031874f3eca5c, type: 3}
   timerPlate: {fileID: 21300000, guid: 86372ab8008343fbb5709bb1e9110213, type: 3}
   numberFont: {fileID: 11400000, guid: 148cd754b68449d0bd9e7738b213b770, type: 2}
+  resultView: {fileID: 976564399}
+--- !u!114 &976564399
+MonoBehaviour:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 976564383}
+  m_Enabled: 1
+  m_EditorHideFlags: 0
+  m_Script: {fileID: 11500000, guid: 203b91924fb54d9d92bd3416994dc53a, type: 3}
+  m_Name: 
+  m_EditorClassIdentifier: Assembly-CSharp::MatchResultView
+  canvas: {fileID: 976564388}
+  font: {fileID: 11400000, guid: 8cdfa53debc964344af7f40348e66f4b, type: 2}
+  numberFont: {fileID: 11400000, guid: 148cd754b68449d0bd9e7738b213b770, type: 2}
+  catalog: {fileID: 7731758396193462729, guid: b0216a1ba9e18054fbacdfb7a2b04db4, type: 3}
+  tablePlate: {fileID: 21300000, guid: 407442fe6bcc4eb48b9c36e9a5e8ca67, type: 3}
+  podiumPlate: {fileID: 21300000, guid: bb8b00e5111b48e38421a23e188e0668, type: 3}
+  fill: {fileID: 21300000, guid: c54b4cde2b5f47a99d59ea1879e24987, type: 3}
+  localRow: {fileID: 21300000, guid: 978ed8fee75f4c3d8fa857cf75d712a9, type: 3}
+  lobbyButton: {fileID: 21300000, guid: 5725921c84064023b577e7a8dcebdd14, type: 3}
+  rankMedals:
+  - {fileID: 21300000, guid: f36b840936c240e7858cc527fdb2e703, type: 3}
+  - {fileID: 21300000, guid: 1ed12bb8376a486bbe4752cb854b95d4, type: 3}
+  - {fileID: 21300000, guid: 060421d2e23f4d49af3031874f3eca5c, type: 3}
 --- !u!114 &976564385
 MonoBehaviour:
   m_ObjectHideFlags: 0

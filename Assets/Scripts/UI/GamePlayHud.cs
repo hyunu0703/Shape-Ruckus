@@ -34,12 +34,10 @@ public sealed class GamePlayHud : MonoBehaviour
     private PlayerRoomState player;
     private WaitRoomPlayerHealth health;
 
-
     // 경기 시간과 종료 결과 표시
-    private const float ResultRowSpacing = 26f;
     private TMP_Text timerLabel;
-    private GameObject resultPanel;
-    private readonly List<MatchResult> results = new(SharedSession.MaxPlayers);
+    [SerializeField] private MatchResultView resultView;
+    private bool hasShownResults;
 
     // 좌측 상단 상위 다섯 명과 내 순위의 좁은 패널 배치
     private const int LeaderboardRowCount = 5;
@@ -64,9 +62,9 @@ public sealed class GamePlayHud : MonoBehaviour
     private void Start()
     {
         // 필수 표시 참조 누락 시 불완전한 UI 생성 중단
-        if (this.canvas == null || this.font == null || this.respawnCountdown == null)
+        if (this.canvas == null || this.font == null || this.respawnCountdown == null || this.resultView == null)
         {
-            Debug.LogError("GamePlayHud의 Canvas, 폰트 또는 부활 숫자 참조 누락", this);
+            Debug.LogError("GamePlayHud의 Canvas, 폰트, 부활 숫자 또는 결과창 참조 누락", this);
             enabled = false;
             return;
         }
@@ -137,7 +135,7 @@ public sealed class GamePlayHud : MonoBehaviour
             int remaining = room.RemainingSeconds;
             this.timerLabel.text = $"{remaining / 60:00}:{remaining % 60:00}";
 
-            if (room.HasEnded && this.resultPanel == null)
+            if (room.HasEnded && !this.hasShownResults)
             {
                 ShowResults(room);
             }
@@ -309,53 +307,14 @@ public sealed class GamePlayHud : MonoBehaviour
     }
 
 
-    // 확정 결과를 점수 내림차순과 식별자 순서로 표시
+    // 확정 결과를 결과창에 전달하고 진행 중 표시 정리
     private void ShowResults(RoomGameState room)
     {
-        // 동점 순위는 공유하고 표시 순서만 입장 식별자로 고정
-        this.results.Clear();
-
-        for (int index = 0; index < room.ResultCount; index++)
-        {
-            this.results.Add(room.Results[index]);
-        }
-
-        this.results.Sort((left, right) => left.Score != right.Score ? right.Score.CompareTo(left.Score) :
-            left.Player != right.Player ? left.Player.RawEncoded.CompareTo(right.Player.RawEncoded) :
-            string.CompareOrdinal(left.Nickname.ToString(), right.Nickname.ToString()));
-        this.resultPanel = new GameObject("MatchResults", typeof(RectTransform), typeof(Image));
-        this.resultPanel.transform.SetParent(this.canvas.transform, false);
-        RectTransform rect = (RectTransform)this.resultPanel.transform;
-        rect.anchorMin = Vector2.zero;
-        rect.anchorMax = Vector2.one;
-        rect.offsetMin = Vector2.zero;
-        rect.offsetMax = Vector2.zero;
-        this.resultPanel.GetComponent<Image>().color = new Color(0.02f, 0.03f, 0.06f, 0.96f);
-        CreateLabel(rect, "Title", new Vector2(0.5f, 0.5f), new Vector2(0, 270), new Vector2(700, 60), 36).text = "게임 종료";
-        // 결과 행과 동일한 열 중심 좌표에 제목 정렬
-        CreateLabel(rect, "RankHeader", new Vector2(0.5f, 0.5f), new Vector2(-265, 220), new Vector2(80, 36), 24).text = "순위";
-        CreateLabel(rect, "NicknameHeader", new Vector2(0.5f, 0.5f), new Vector2(0, 220), new Vector2(390, 36), 24).text = "닉네임";
-        CreateLabel(rect, "ScoreHeader", new Vector2(0.5f, 0.5f), new Vector2(265, 220), new Vector2(100, 36), 24).text = "점수";
-        int rank = 0;
-
-        for (int index = 0; index < this.results.Count; index++)
-        {
-            if (index == 0 || this.results[index].Score != this.results[index - 1].Score)
-            {
-                rank = index + 1;
-            }
-
-            float y = 180 - index * ResultRowSpacing;
-            MatchResult result = this.results[index];
-            CreateLabel(rect, "Rank", new Vector2(0.5f, 0.5f), new Vector2(-265, y), new Vector2(80, 26), 20).text = rank.ToString();
-            TMP_Text name = CreateLabel(rect, "Nickname", new Vector2(0.5f, 0.5f), new Vector2(0, y), new Vector2(390, 26), 20);
-            name.richText = false;
-            name.text = result.Nickname.ToString();
-            CreateLabel(rect, "Score", new Vector2(0.5f, 0.5f), new Vector2(265, y), new Vector2(100, 26), 20).text = result.Score.ToString();
-        }
-
-        // 경기 결과에서 MainMenu 복귀 제공
-        CreateButton(rect, "메인 메뉴로 돌아가기", new Vector2(0, -250), LeaveRoom);
+        // 결과창과 겹치는 경기 타이머와 순위표 숨김
+        this.hasShownResults = true;
+        this.timerLabel.transform.parent.gameObject.SetActive(false);
+        this.localRankLabel.transform.parent.gameObject.SetActive(false);
+        this.resultView.Show(room, this.session.Runner.LocalPlayer, LeaveRoom);
     }
 
 
@@ -367,23 +326,8 @@ public sealed class GamePlayHud : MonoBehaviour
     }
 
 
-    // 결과 패널 하단의 버튼과 입력 연결
-    private void CreateButton(Transform parent, string label, Vector2 position, UnityEngine.Events.UnityAction action)
-    {
-        // 기존 한글 폰트와 Canvas 좌표 사용
-        GameObject buttonObject = new GameObject(label, typeof(RectTransform), typeof(Image), typeof(Button));
-        buttonObject.transform.SetParent(parent, false);
-        RectTransform rect = (RectTransform)buttonObject.transform;
-        rect.sizeDelta = new Vector2(280, 60);
-        rect.anchoredPosition = position;
-        buttonObject.GetComponent<Image>().color = new Color(0.15f, 0.25f, 0.4f);
-        buttonObject.GetComponent<Button>().onClick.AddListener(action);
-        CreateLabel(rect, "Label", new Vector2(0.5f, 0.5f), Vector2.zero, rect.sizeDelta, 23).text = label;
-    }
-
-
     // 입력을 막지 않는 HUD 이미지 생성
-    private static Image CreateImage(Transform parent, string objectName, Sprite sprite, Vector2 anchor, Vector2 position, Vector2 size)
+    internal static Image CreateImage(Transform parent, string objectName, Sprite sprite, Vector2 anchor, Vector2 position, Vector2 size)
     {
         // 원본 비율에 맞춘 크기로 지정한 앵커에 배치
         Image image = new GameObject(objectName, typeof(RectTransform), typeof(Image)).GetComponent<Image>();

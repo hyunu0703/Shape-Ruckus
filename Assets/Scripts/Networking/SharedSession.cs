@@ -23,7 +23,7 @@ public sealed class SharedSession : MonoBehaviour, INetworkRunnerCallbacks
     private const string QuickMatchStartKey = "quickStart";
     private const string QuickMatchRosterKey = "quickRoster";
     private const int UnsetQuickMatchStart = int.MinValue;
-    private const float QuickMatchWaitSeconds = 10f;
+    private const float QuickMatchWaitSeconds = 100f;
     private const float QuickMatchPrepareTimeout = 30f;
     private int[] quickMatchRoster;
     private int? pendingQuickMatchStartTick;

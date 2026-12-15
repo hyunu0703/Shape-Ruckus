@@ -793,6 +793,7 @@ public sealed class WaitRoomPlayerHealth : NetworkBehaviour
         if (CurrentHealth == 0 && this.movement != null)
         {
             State = LifeState.Dead;
+            this.player.RecordDeath();
             DropDeathExperience();
             StateTimer = TickTimer.CreateFromSeconds(Runner, RespawnDelay);
             RecoveryTimer = TickTimer.None;
@@ -914,6 +915,12 @@ public sealed class WaitRoomPlayerHealth : NetworkBehaviour
         if (!IsInWaitRoom || source == null || !source.IsPlayer || !source.Object.HasStateAuthority || !source.IsInWaitRoom)
         {
             return;
+        }
+
+        // 한 생명 구간에 한 번만 전달되는 처치를 공격자 기록에 반영
+        if (killed)
+        {
+            source.player.RecordKill();
         }
 
         source.player.Augments.OnPlayerHit(Id, attackId, killed, isNormalAttack, actualDamage, isReflected, Runner.SimulationTime);
