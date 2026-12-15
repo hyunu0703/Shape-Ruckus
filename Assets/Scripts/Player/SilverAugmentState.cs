@@ -13,16 +13,14 @@ internal sealed class SilverAugmentState
 
     // 틱 기반 회복과 비전투 및 보호막 주기
     private double lastCombatAt;
-    private double firstAidReadyAt;
-    private double nextBarrierAt = double.PositiveInfinity;
+
+
     private float firstAidRemaining;
     private float recoveryRemainder;
 
     // 일시 이동 효과와 보호막 반응 재사용 제한
     private double pursuitUntil;
     private double afterglowUntil;
-    private double afterglowReadyAt;
-    private double absorptionReadyAt;
 
     // 다탄과 늦게 도착한 명중 승인에 대한 공격 단위 중복 방지
     private const int RecentAttackCapacity = 256;
@@ -33,12 +31,10 @@ internal sealed class SilverAugmentState
     private Vector2 stationaryPosition;
     private double lastMovedAt;
     private double riposteUntil;
-    private double riposteReadyAt;
     private double fervorUntil;
 
     // 승인된 공격별 대상 전환과 추가 피해의 소수 누적
     private NetworkBehaviourId previousTarget;
-    private double switchReadyAt;
     private readonly Dictionary<int, SwitchHit> switchHits = new();
     private readonly Queue<int> switchOrder = new();
 
@@ -97,7 +93,7 @@ internal sealed class SilverAugmentState
         }
         else if (id == SilverAugmentCatalog.Id.CyclicBarrier)
         {
-            this.nextBarrierAt = now + SilverAugmentCatalog.BarrierInterval;
+            this.player.SetAugmentReadyAt(PlayerRoomState.AugmentCooldown.CyclicBarrier, now + SilverAugmentCatalog.BarrierInterval);
         }
         else if (id == SilverAugmentCatalog.Id.Sentry)
         {
@@ -129,9 +125,9 @@ internal sealed class SilverAugmentState
         RefreshStationary(now);
 
         // 낮은 체력의 응급 회복 재발동과 남은 회복 시간 계산
-        if (Has(SilverAugmentCatalog.Id.FirstAid) && IsLowHealth() && now >= this.firstAidReadyAt)
+        if (Has(SilverAugmentCatalog.Id.FirstAid) && IsLowHealth() && now >= this.player.GetAugmentReadyAt(PlayerRoomState.AugmentCooldown.FirstAid))
         {
-            this.firstAidReadyAt = now + SilverAugmentCatalog.FirstAidCooldown;
+            this.player.SetAugmentReadyAt(PlayerRoomState.AugmentCooldown.FirstAid, now + SilverAugmentCatalog.FirstAidCooldown);
             this.firstAidRemaining = SilverAugmentCatalog.FirstAidDuration;
         }
 
@@ -157,9 +153,9 @@ internal sealed class SilverAugmentState
         this.health.Heal(wholeRecovery);
 
         // 보호막 생성량은 발동 시점 최대 체력 기준으로 계산
-        if (Has(SilverAugmentCatalog.Id.CyclicBarrier) && now >= this.nextBarrierAt)
+        if (Has(SilverAugmentCatalog.Id.CyclicBarrier) && now >= this.player.GetAugmentReadyAt(PlayerRoomState.AugmentCooldown.CyclicBarrier))
         {
-            this.nextBarrierAt = now + SilverAugmentCatalog.BarrierInterval;
+            this.player.SetAugmentReadyAt(PlayerRoomState.AugmentCooldown.CyclicBarrier, now + SilverAugmentCatalog.BarrierInterval);
             this.health.GrantShield(SilverAugmentCatalog.HealthAmount(
                 this.health.MaxHealth, SilverAugmentCatalog.BarrierFraction), SilverAugmentCatalog.BarrierDuration);
         }
@@ -247,10 +243,10 @@ internal sealed class SilverAugmentState
     internal void OnDamaged(double now)
     {
         // 재사용 중 피격은 강화 유지시간을 갱신하지 않는 제한
-        if (this.health.CanUseAugments && Has(SilverAugmentCatalog.Id.Riposte) && now >= this.riposteReadyAt)
+        if (this.health.CanUseAugments && Has(SilverAugmentCatalog.Id.Riposte) && now >= this.player.GetAugmentReadyAt(PlayerRoomState.AugmentCooldown.Riposte))
         {
             this.riposteUntil = now + SilverAugmentCatalog.RiposteDuration;
-            this.riposteReadyAt = now + SilverAugmentCatalog.RiposteCooldown;
+            this.player.SetAugmentReadyAt(PlayerRoomState.AugmentCooldown.Riposte, now + SilverAugmentCatalog.RiposteCooldown);
         }
     }
 
@@ -356,13 +352,13 @@ internal sealed class SilverAugmentState
         {
             // 첫 명중은 비교 대상만 기록하고 새로운 공격의 첫 승인 대상으로 전환 판정
             bool canSwitch = Has(SilverAugmentCatalog.Id.SwitchFire) && this.previousTarget != default &&
-                this.previousTarget != target && now >= this.switchReadyAt;
+                this.previousTarget != target && now >= this.player.GetAugmentReadyAt(PlayerRoomState.AugmentCooldown.SwitchFire);
             hit.Target = canSwitch ? target : default;
             this.previousTarget = target;
 
             if (canSwitch)
             {
-                this.switchReadyAt = now + SilverAugmentCatalog.SwitchCooldown;
+                this.player.SetAugmentReadyAt(PlayerRoomState.AugmentCooldown.SwitchFire, now + SilverAugmentCatalog.SwitchCooldown);
             }
 
             this.switchOrder.Enqueue(attackId);
@@ -544,15 +540,15 @@ internal sealed class SilverAugmentState
             return;
         }
 
-        if (Has(SilverAugmentCatalog.Id.AbsorptionEmber) && now >= this.absorptionReadyAt)
+        if (Has(SilverAugmentCatalog.Id.AbsorptionEmber) && now >= this.player.GetAugmentReadyAt(PlayerRoomState.AugmentCooldown.AbsorptionEmber))
         {
-            this.absorptionReadyAt = now + SilverAugmentCatalog.AbsorptionCooldown;
+            this.player.SetAugmentReadyAt(PlayerRoomState.AugmentCooldown.AbsorptionEmber, now + SilverAugmentCatalog.AbsorptionCooldown);
             this.health.Heal(SilverAugmentCatalog.HealthAmount(this.health.MaxHealth, SilverAugmentCatalog.AbsorptionRecovery));
         }
 
-        if (broken && Has(SilverAugmentCatalog.Id.ShieldAfterglow) && now >= this.afterglowReadyAt)
+        if (broken && Has(SilverAugmentCatalog.Id.ShieldAfterglow) && now >= this.player.GetAugmentReadyAt(PlayerRoomState.AugmentCooldown.ShieldAfterglow))
         {
-            this.afterglowReadyAt = now + SilverAugmentCatalog.AfterglowCooldown;
+            this.player.SetAugmentReadyAt(PlayerRoomState.AugmentCooldown.ShieldAfterglow, now + SilverAugmentCatalog.AfterglowCooldown);
             this.afterglowUntil = now + SilverAugmentCatalog.AfterglowDuration;
         }
     }

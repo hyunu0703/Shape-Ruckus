@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using Fusion;
 using UnityEngine;
 using UnityEngine.SceneManagement;
@@ -22,11 +23,19 @@ public sealed class RoomGameState : NetworkBehaviour, IStateAuthorityChanged
     [Networked] public int ResultCount { get; private set; }
     [Networked, Capacity(SharedSession.MaxPlayers)]
     public NetworkArray<MatchResult> Results => default;
-    // 빠른 매칭에서 비어 있는 시작점과 실제 생성된 AI 수
+
+    // 확정한 빈 슬롯과 해당 슬롯에서 생성한 경기 참가자
     private const int AllQuickMatchSlots = (1 << SharedSession.MaxPlayers) - 1;
+    [SerializeField] private PlayerRoomState quickMatchBotPrefab;
     [Networked] private int QuickMatchBotSlots { get; set; }
+    [Networked, Capacity(SharedSession.MaxPlayers)]
+    private NetworkArray<NetworkId> QuickMatchBots => default;
     [Networked] internal int QuickMatchBotCount { get; private set; }
-    private bool hasShownQuickMatchBots;
+    private readonly List<PlayerRoomState> spawnedPlayers = new(SharedSession.MaxPlayers);
+    internal bool HasQuickMatchBotPrefab => this.quickMatchBotPrefab != null &&
+        this.quickMatchBotPrefab.TryGetComponent<QuickMatchBotBrain>(out _);
+
+    // 경기 진행과 수동 방 복귀
     private bool isUnloading;
     public bool IsMatchRunning => IsStarting && MatchTimer.IsRunning && !MatchTimer.Expired(Runner) && !HasEnded;
     public int RemainingSeconds => MatchTimer.IsRunning ? Mathf.Clamp(Mathf.FloorToInt(MatchTimer.RemainingTime(Runner) ?? 0f), 0, (int)MatchDuration - 1) : (int)MatchDuration - 1;
@@ -89,19 +98,10 @@ public sealed class RoomGameState : NetworkBehaviour, IStateAuthorityChanged
             return;
         }
 
-        // 직접 진입과 수동 시작 모두 전원 플레이어 초기화 이후 경기 시작 틱 확정
-        if ((this.startsInGame || IsStarting) && !HasEnded && !MatchTimer.IsRunning &&
-            AllPlayersInGame(true, out int humanCount, out int occupiedSlots))
+        // 직접 진입과 수동 시작 모두 전원 초기화 이후 경기 시작 틱 확정
+        if (!HasEnded && !MatchTimer.IsRunning && (this.startsInGame || IsStarting))
         {
-            // 경기 시작 직전까지 반영된 실제 인원을 기준으로 AI 슬롯 확정
-            if (this.startsInGame)
-            {
-                QuickMatchBotCount = SharedSession.MaxPlayers - humanCount;
-                QuickMatchBotSlots = AllQuickMatchSlots & ~occupiedSlots;
-            }
-
-            IsStarting = true;
-            MatchTimer = TickTimer.CreateFromSeconds(Runner, MatchDuration);
+            TryBeginMatch();
         }
 
         if (!HasEnded && MatchTimer.Expired(Runner))
@@ -115,7 +115,7 @@ public sealed class RoomGameState : NetworkBehaviour, IStateAuthorityChanged
             return;
         }
 
-        if (IsStarting && HasEnded && !this.isUnloading && AllPlayersInGame(false, out _, out _))
+        if (IsStarting && HasEnded && !this.isUnloading && AllPlayersInGame(false, out _))
         {
             FinishReturn();
         }
@@ -135,6 +135,110 @@ public sealed class RoomGameState : NetworkBehaviour, IStateAuthorityChanged
     }
 
 
+    // 준비가 끝난 참가자의 슬롯을 확정하고 AI 생성 후 경기 시작
+    private void TryBeginMatch()
+    {
+        // 맵 준비 전 생성과 권한 승계 직후의 초기화 재진입 대기
+        if (this.startsInGame && (this.session.CurrentMap == null || !HasQuickMatchBotPrefab))
+        {
+            return;
+        }
+
+        // 빠른 매칭의 시작 명단은 한 번 확정한 뒤 권한 승계에도 유지
+        if (!this.startsInGame || !IsStarting)
+        {
+            if (!AllPlayersInGame(true, out int occupiedSlots))
+            {
+                return;
+            }
+
+            if (this.startsInGame)
+            {
+                QuickMatchBotSlots = AllQuickMatchSlots & ~occupiedSlots;
+                IsStarting = true;
+            }
+        }
+
+        // 생성이 진행 중인 경우 슬롯 식별자를 다음 틱에도 보존
+        if (this.startsInGame && !EnsureQuickMatchBots())
+        {
+            return;
+        }
+
+        MatchTimer = TickTimer.CreateFromSeconds(Runner, MatchDuration);
+    }
+
+
+    // 비어 있는 확정 슬롯마다 마스터 권한을 따르는 참가자 생성
+    private bool EnsureQuickMatchBots()
+    {
+        // 동기화된 객체 ID가 있는 슬롯은 복제가 늦어도 중복 스폰 방지
+        int count = 0;
+        var bots = QuickMatchBots;
+        this.spawnedPlayers.Clear();
+        Runner.GetAllBehaviours(this.spawnedPlayers);
+
+        // 오브젝트가 슬롯 배열보다 먼저 복제된 승계 시점에 식별자 복원
+        foreach (PlayerRoomState player in this.spawnedPlayers)
+        {
+            if (player != null && player.IsBot && player.BotSlot < SharedSession.MaxPlayers && bots[player.BotSlot] == default)
+            {
+                bots.Set(player.BotSlot, player.Object.Id);
+            }
+        }
+
+        for (int slot = 0; slot < SharedSession.MaxPlayers; slot++)
+        {
+            if ((QuickMatchBotSlots & (1 << slot)) == 0)
+            {
+                continue;
+            }
+
+            count++;
+
+            if (bots[slot] != default)
+            {
+                continue;
+            }
+
+            int botSlot = slot;
+            int displayNumber = count;
+            Vector2 position = this.session.CurrentMap.GetStartPosition(botSlot);
+            PlayerRoomState bot = Runner.Spawn(this.quickMatchBotPrefab, position: position,
+                onBeforeSpawned: (runner, networkObject) =>
+                    networkObject.GetComponent<PlayerRoomState>().InitializeBot(botSlot, displayNumber),
+                flags: NetworkSpawnFlags.DontDestroyOnLoad);
+
+            if (bot == null)
+            {
+                return false;
+            }
+
+            // 실제 캐릭터의 체력과 성장 및 탄약 초기화 후 슬롯에 기록
+            bot.ResetProgress(true);
+            bots.Set(slot, bot.Object.Id);
+        }
+
+        QuickMatchBotCount = count;
+        return true;
+    }
+
+
+    // 순위표와 종료 결과에서 슬롯에 속한 참가자 조회
+    internal PlayerRoomState GetQuickMatchBot(int slot)
+    {
+        // 슬롯의 복제 객체가 아직 준비되지 않았을 때 조회 유보
+        if (this.startsInGame && QuickMatchBots[slot] != default &&
+            Runner.TryFindObject(QuickMatchBots[slot], out NetworkObject bot) &&
+            bot.TryGetComponent(out PlayerRoomState player) && player.IsBot && player.BotSlot == slot)
+        {
+            return player;
+        }
+
+        return null;
+    }
+
+
     // Fusion의 방장 지정과 객체 권한 변경이 서로 다른 시점에 도착해도 UI 갱신
     public override void Render()
     {
@@ -142,17 +246,6 @@ public sealed class RoomGameState : NetworkBehaviour, IStateAuthorityChanged
         if (this.session == null || this.session.RoomState != this)
         {
             return;
-        }
-
-        // 새 마스터도 보존된 슬롯을 읽고 씬마다 표시 객체를 한 번만 생성
-        if (this.startsInGame && IsStarting && !this.hasShownQuickMatchBots && this.session.CurrentMap != null)
-        {
-            this.hasShownQuickMatchBots = true;
-
-            if (QuickMatchBotCount > 0)
-            {
-                this.session.ShowQuickMatchBots(QuickMatchBotSlots);
-            }
         }
 
         PlayerRef master = Runner.GetMasterClient();
@@ -237,10 +330,10 @@ public sealed class RoomGameState : NetworkBehaviour, IStateAuthorityChanged
 
 
     // 현재 참가자 전원의 경기 진입 또는 결과 확인 완료 여부 조회
-    private bool AllPlayersInGame(bool expected, out int humanCount, out int occupiedSlots)
+    private bool AllPlayersInGame(bool expected, out int occupiedSlots)
     {
         // 아직 복제되지 않은 플레이어의 완료 오판 방지
-        humanCount = 0;
+        int humanCount = 0;
         occupiedSlots = 0;
 
         foreach (PlayerRef id in Runner.ActivePlayers)
@@ -288,10 +381,15 @@ public sealed class RoomGameState : NetworkBehaviour, IStateAuthorityChanged
             results.Set(count++, new MatchResult { Player = player.Player, Nickname = player.Nickname, Score = player.Score });
         }
 
-        // 전투 입력이 없는 AI 슬롯도 경기 결과에 참가자로 표시
-        for (int index = 0; index < QuickMatchBotCount && count < SharedSession.MaxPlayers; index++)
+        // 실제 전투 참가자의 획득 점수를 같은 결과에 보존
+        for (int slot = 0; this.startsInGame && slot < SharedSession.MaxPlayers && count < SharedSession.MaxPlayers; slot++)
         {
-            results.Set(count++, new MatchResult { Nickname = $"AI {index + 1:00}" });
+            PlayerRoomState bot = GetQuickMatchBot(slot);
+
+            if (bot != null)
+            {
+                results.Set(count++, new MatchResult { Nickname = bot.Nickname, Score = bot.Score });
+            }
         }
 
         ResultCount = count;

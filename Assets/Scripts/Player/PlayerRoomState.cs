@@ -13,6 +13,12 @@ public sealed class PlayerRoomState : NetworkBehaviour
     [Networked, OnChangedRender(nameof(OnIdentityChanged))]
     public NetworkString<_32> Nickname { get; private set; }
 
+    // 빠른 매칭에서 봇을 식별하는 1부터 시작하는 슬롯 번호
+    [Networked] private int BotSlotNumber { get; set; }
+    internal bool IsBot => BotSlotNumber > 0;
+    internal int BotSlot => BotSlotNumber - 1;
+    internal bool IsLocalHuman => !IsBot && Player == Runner.LocalPlayer;
+
     // 플레이어 준비 상태 동기화
     [Networked, OnChangedRender(nameof(OnReadyChanged))]
     public NetworkBool IsReady { get; private set; }
@@ -86,6 +92,10 @@ public sealed class PlayerRoomState : NetworkBehaviour
     [Networked]
     internal NetworkBool IsSurrounded { get; private set; }
 
+    // 상태 권한 승계 후에도 이어지는 캐릭터 단위 증강 발동 시각
+    [Networked, Capacity((int)AugmentCooldown.Count)]
+    private NetworkArray<double> AugmentReadyTimes => default;
+
     // 도달한 레벨에 따른 최대 체력 및 공격력 상승률
     private const int BonusLevelInterval = 3;
     private const int BonusGrowthMultiplier = 2;
@@ -97,6 +107,32 @@ public sealed class PlayerRoomState : NetworkBehaviour
     // 로컬 데이터 등록과 해제에 사용하는 참조
     private SharedSession session;
     private PlayerRef registeredPlayer;
+
+
+    /// <summary>
+    /// 캐릭터 단위 증강 재사용 대기시간의 동기화 인덱스
+    /// </summary>
+    internal enum AugmentCooldown
+    {
+        FirstAid,
+        CyclicBarrier,
+        ShieldAfterglow,
+        AbsorptionEmber,
+        Riposte,
+        SwitchFire,
+        EmergencyBarrier,
+        EmergencyReload,
+        ShieldBreaker,
+        ShieldRetaliation,
+        SkillBarrier,
+        GoldCombatCycle,
+        FinalRound,
+        ShieldCapacitor,
+        SecondWind,
+        DiamondCombatCycle,
+        HuntingChain,
+        Count
+    }
 
 
     /// <summary>
@@ -177,6 +213,29 @@ public sealed class PlayerRoomState : NetworkBehaviour
     }
 
 
+    // 접속 플레이어 등록 없이 경기 슬롯과 표시 이름 설정
+    internal void InitializeBot(int slot, int displayNumber)
+    {
+        // 생성 권한의 접속 번호와 무관한 참가자 식별 정보
+        BotSlotNumber = slot + 1;
+        Nickname = $"AI {displayNumber:00}";
+    }
+
+
+    // 보유 후보 중 하나를 기존 증강 적용 경로로 확정
+    internal void SelectBotAugment()
+    {
+        // 슬롯별 시작 직업 분산 및 후속 증강 선택 잠금 해제
+        int level = GetPendingAugmentLevel();
+
+        if (level > 0)
+        {
+            int option = BotSlot % GetAugmentOptionCount(level) + 1;
+            TrySelectAugment(level, option);
+        }
+    }
+
+
     // 경기 경계에서 성장과 전투 상태 초기화
     internal void ResetProgress(bool isInGame)
     {
@@ -196,6 +255,8 @@ public sealed class PlayerRoomState : NetworkBehaviour
         IsSurrounded = false;
         IsReady = false;
         IsInGame = isInGame;
+        // 새 경기 경계에서만 이전 증강의 발동 제한 만료
+        AugmentReadyTimes.Clear();
         var selected = SelectedAugments;
 
         for (int index = 0; index < AugmentSlotCount; index++)
@@ -212,6 +273,25 @@ public sealed class PlayerRoomState : NetworkBehaviour
         this.health.ResetForMatch();
         GetComponent<WaitRoomPlayerShooting>().ResetForMatch();
         AugmentSelectionChanged?.Invoke();
+    }
+
+
+    // 공유 시뮬레이션 시간 기준의 다음 증강 발동 시각 조회
+    internal double GetAugmentReadyAt(AugmentCooldown augment)
+    {
+        // 이전 마스터가 기록한 시각도 같은 증강 슬롯에서 조회
+        return AugmentReadyTimes[(int)augment];
+    }
+
+
+    // 증강 효과 소유자의 다음 발동 시각 확정
+    internal void SetAugmentReadyAt(AugmentCooldown augment, double readyAt)
+    {
+        // 현재 상태 권한만 네트워크 대기시간에 반영
+        if (Object.HasStateAuthority)
+        {
+            AugmentReadyTimes.Set((int)augment, readyAt);
+        }
     }
 
 
@@ -664,7 +744,7 @@ public sealed class PlayerRoomState : NetworkBehaviour
         return this.session != null && !this.session.IsSceneLoading &&
             (this.session.CurrentScreen == SharedSession.Screen.Room ||
              (this.session.CurrentScreen == SharedSession.Screen.Game && this.session.RoomState != null && !this.session.RoomState.HasEnded)) &&
-            Object != null && Object.IsValid && Object.HasStateAuthority && Player == Runner.LocalPlayer &&
+            Object != null && Object.IsValid && Object.HasStateAuthority && (IsLocalHuman || IsBot) &&
             this.lastAugmentSelectionFrame != Time.frameCount && level > 0 && level == GetPendingAugmentLevel() &&
             option >= 1 && option <= GetAugmentOptionCount(level);
     }
@@ -736,16 +816,20 @@ public sealed class PlayerRoomState : NetworkBehaviour
 
         // 디스폰 이후에도 등록을 해제할 수 있도록 세션과 플레이어 식별자 보관
         this.session = SharedSession.Instance;
-        EnsureHostReady();
-        OnIdentityChanged();
+
+        if (!IsBot)
+        {
+            EnsureHostReady();
+            OnIdentityChanged();
+        }
     }
 
 
     // 늦게 복제된 식별자와 닉네임을 플레이어 사전 및 화면에 반영
     private void OnIdentityChanged()
     {
-        // 디스폰 이후의 변경 통지 차단
-        if (this.session == null)
+        // 디스폰 이후와 봇의 접속 플레이어 등록 차단
+        if (this.session == null || IsBot)
         {
             return;
         }

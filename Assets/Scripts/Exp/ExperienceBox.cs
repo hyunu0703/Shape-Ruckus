@@ -90,6 +90,22 @@ public sealed class ExperienceBox : NetworkBehaviour
     }
 
 
+    // 봇이 이동으로 획득할 수 있는 현재 경험치 위치 조회
+    internal bool TryGetExperiencePosition(out Vector2 position)
+    {
+        // 떨어지는 중이거나 이미 획득 및 만료된 드랍 제외
+        position = default;
+
+        if (!IsAvailable || !IsBroken || Collector != default || LifetimeTimer.Expired(Runner) || !DropTimer.Expired(Runner))
+        {
+            return false;
+        }
+
+        position = (Vector2)transform.position + GetDropOffset();
+        return true;
+    }
+
+
     // 박스 상태 권한에서 탄환 피해와 드랍 위치 확정
     internal void ApplyDamage(int damage)
     {

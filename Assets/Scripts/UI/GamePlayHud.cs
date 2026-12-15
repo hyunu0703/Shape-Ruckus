@@ -77,7 +77,7 @@ public sealed class GamePlayHud : MonoBehaviour
             this.timerLabel.text = $"{remaining / 60:00}:{remaining % 60:00}";
 
             // 빠른 매칭 시작 명단의 실제 참가자와 AI 슬롯 표시
-            if (this.session.IsQuickMatchRoom && room.IsStarting && this.quickMatchRosterLabel == null)
+            if (this.session.IsQuickMatchRoom && (room.IsMatchRunning || room.HasEnded) && this.quickMatchRosterLabel == null)
             {
                 int bots = room.QuickMatchBotCount;
                 this.quickMatchRosterLabel = CreateLabel(this.canvas.transform, "QuickMatchRoster",
@@ -164,18 +164,30 @@ public sealed class GamePlayHud : MonoBehaviour
             }
         }
 
-        // 동점은 입장 식별자 순서로 고정해 1위부터 5위까지 배치
+        // 실제 슬롯 참가자의 복제 점수를 같은 순위에 포함
+        if (isPlaying && room != null && room.Object != null && room.Object.IsValid && room.QuickMatchBotCount > 0)
+        {
+            for (int slot = 0; slot < SharedSession.MaxPlayers; slot++)
+            {
+                PlayerRoomState bot = room.GetQuickMatchBot(slot);
+
+                if (bot != null)
+                {
+                    this.rankedPlayers.Add(bot);
+                }
+            }
+        }
+
+        // 동점은 접속 번호 또는 봇 슬롯 순서로 고정
         this.rankedPlayers.Sort((left, right) => left.Score != right.Score ? right.Score.CompareTo(left.Score) :
-            left.Player.RawEncoded.CompareTo(right.Player.RawEncoded));
+            left.IsBot != right.IsBot ? left.IsBot.CompareTo(right.IsBot) :
+            left.IsBot ? left.BotSlot.CompareTo(right.BotSlot) : left.Player.RawEncoded.CompareTo(right.Player.RawEncoded));
 
         for (int index = 0; index < LeaderboardRowCount; index++)
         {
             PlayerRoomState ranked = index < this.rankedPlayers.Count ? this.rankedPlayers[index] : null;
-            int botIndex = index - this.rankedPlayers.Count;
-            bool isBotSlot = ranked == null && isPlaying && room != null && room.Object != null &&
-                room.Object.IsValid && botIndex < room.QuickMatchBotCount;
-            string nickname = ranked != null ? ranked.Nickname.ToString() : isBotSlot ? $"AI {botIndex + 1:00}" : "-";
-            string score = ranked != null ? ranked.Score.ToString() : isBotSlot ? "0" : "-";
+            string nickname = ranked != null ? ranked.Nickname.ToString() : "-";
+            string score = ranked != null ? ranked.Score.ToString() : "-";
 
             // 표시값이 달라질 때만 텍스트 메시 갱신 요청
             if (this.leaderboardNames[index].text != nickname)

@@ -221,7 +221,7 @@ public static partial class SilverAugmentPlayModeVerification
 
         // 부활 뒤 늦게 도착한 이전 생명의 명중 승인으로 추가 피해 생성 차단
         Check(second.CanUseAugments && second.DamageWindow != previousWindow, "전환 사격 지연 승인 검증의 실제 부활 완료");
-        SetField(source.SilverAugments, "switchReadyAt", 0d);
+        source.SetAugmentReadyAt(PlayerRoomState.AugmentCooldown.SwitchFire, 0d);
         SetField(source.SilverAugments, "previousTarget", first.Id);
         before = second.CurrentHealth;
         Invoke(second, "RPC_PlayerHit", source.GetComponent<WaitRoomPlayerShooting>().Id, ++shotId,

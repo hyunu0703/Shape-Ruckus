@@ -25,9 +25,6 @@ internal sealed class DiamondAugmentState
     private double fullSince = double.NaN;
     private double lastCombatAt;
     private double finalAmmoAt = double.PositiveInfinity;
-    private double finalAmmoReadyAt;
-    private double capacitorReadyAt;
-    private double revivalReadyAt;
     private float storedDamage;
     private float healingRemainder;
     private int giantHits;
@@ -38,8 +35,6 @@ internal sealed class DiamondAugmentState
     private double surroundedUntil;
     private readonly List<WaitRoomPlayerHealth> nearbyPlayers = new();
     private int cycleHits;
-    private double cycleReadyAt;
-    private double chainReadyAt;
     internal event Action<float> SkillCooldownReductionRequested;
 
     /// <summary>
@@ -157,11 +152,11 @@ internal sealed class DiamondAugmentState
         bonus += GetPactDamageBonus();
         int flatDamage = 0;
 
-        if (Has(DiamondAugmentCatalog.Id.ShieldCapacitor) && now >= this.capacitorReadyAt && this.storedDamage >= 1f)
+        if (Has(DiamondAugmentCatalog.Id.ShieldCapacitor) && now >= this.player.GetAugmentReadyAt(PlayerRoomState.AugmentCooldown.ShieldCapacitor) && this.storedDamage >= 1f)
         {
             flatDamage = Mathf.FloorToInt(this.storedDamage);
             this.storedDamage = 0f;
-            this.capacitorReadyAt = now + DiamondAugmentCatalog.CapacitorCooldown;
+            this.player.SetAugmentReadyAt(PlayerRoomState.AugmentCooldown.ShieldCapacitor, now + DiamondAugmentCatalog.CapacitorCooldown);
         }
 
         if (Has(DiamondAugmentCatalog.Id.BloodPact))
@@ -216,9 +211,9 @@ internal sealed class DiamondAugmentState
             this.duelHits = 0;
         }
 
-        if (killed && Has(DiamondAugmentCatalog.Id.HuntingChain) && now >= this.chainReadyAt)
+        if (killed && Has(DiamondAugmentCatalog.Id.HuntingChain) && now >= this.player.GetAugmentReadyAt(PlayerRoomState.AugmentCooldown.HuntingChain))
         {
-            this.chainReadyAt = now + DiamondAugmentCatalog.ChainCooldown;
+            this.player.SetAugmentReadyAt(PlayerRoomState.AugmentCooldown.HuntingChain, now + DiamondAugmentCatalog.ChainCooldown);
             this.shooting.RestoreAmmo(this.shooting.AmmoCapacity);
             SkillCooldownReductionRequested?.Invoke(DiamondAugmentCatalog.ChainReduction);
         }
@@ -257,9 +252,9 @@ internal sealed class DiamondAugmentState
             this.linkedUntil = now + DiamondAugmentCatalog.LinkedDuration;
         }
 
-        if (Has(DiamondAugmentCatalog.Id.FinalRound) && context.SpentLast && now >= this.finalAmmoReadyAt)
+        if (Has(DiamondAugmentCatalog.Id.FinalRound) && context.SpentLast && now >= this.player.GetAugmentReadyAt(PlayerRoomState.AugmentCooldown.FinalRound))
         {
-            this.finalAmmoReadyAt = now + DiamondAugmentCatalog.FinalAmmoCooldown;
+            this.player.SetAugmentReadyAt(PlayerRoomState.AugmentCooldown.FinalRound, now + DiamondAugmentCatalog.FinalAmmoCooldown);
             this.finalAmmoAt = now + DiamondAugmentCatalog.FinalAmmoDelay;
         }
 
@@ -304,7 +299,7 @@ internal sealed class DiamondAugmentState
     private void RequestCycleReduction(double now)
     {
         // 후보에서 제외한 효과의 미래 스킬 연동 경계
-        if (!Has(DiamondAugmentCatalog.Id.CombatCycle) || now < this.cycleReadyAt)
+        if (!Has(DiamondAugmentCatalog.Id.CombatCycle) || now < this.player.GetAugmentReadyAt(PlayerRoomState.AugmentCooldown.DiamondCombatCycle))
         {
             return;
         }
@@ -314,7 +309,7 @@ internal sealed class DiamondAugmentState
         if (this.cycleHits >= DiamondAugmentCatalog.CycleHits)
         {
             this.cycleHits = 0;
-            this.cycleReadyAt = now + DiamondAugmentCatalog.CycleCooldown;
+            this.player.SetAugmentReadyAt(PlayerRoomState.AugmentCooldown.DiamondCombatCycle, now + DiamondAugmentCatalog.CycleCooldown);
             SkillCooldownReductionRequested?.Invoke(DiamondAugmentCatalog.CycleReduction);
         }
     }
@@ -336,12 +331,12 @@ internal sealed class DiamondAugmentState
     internal bool TrySecondWind(double now)
     {
         // 기존 보호막 소모 이후 새 보호막으로 후속 공격만 방어
-        if (!Has(DiamondAugmentCatalog.Id.SecondWind) || now < this.revivalReadyAt)
+        if (!Has(DiamondAugmentCatalog.Id.SecondWind) || now < this.player.GetAugmentReadyAt(PlayerRoomState.AugmentCooldown.SecondWind))
         {
             return false;
         }
 
-        this.revivalReadyAt = now + DiamondAugmentCatalog.RevivalCooldown;
+        this.player.SetAugmentReadyAt(PlayerRoomState.AugmentCooldown.SecondWind, now + DiamondAugmentCatalog.RevivalCooldown);
         this.health.GrantShield(SilverAugmentCatalog.HealthAmount(this.health.MaxHealth,
             DiamondAugmentCatalog.RevivalShield), DiamondAugmentCatalog.RevivalShieldDuration,
             WaitRoomPlayerHealth.ShieldSource.Revival);

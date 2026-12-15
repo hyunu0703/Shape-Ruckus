@@ -8,7 +8,7 @@ using UnityEngine.SceneManagement;
 /// <summary>
 /// 대기실 캐릭터의 탄약 관리와 포인터 조준 및 피격 전달
 /// </summary>
-public sealed class WaitRoomPlayerShooting : NetworkBehaviour
+public sealed class WaitRoomPlayerShooting : NetworkBehaviour, IStateAuthorityChanged
 {
     // 조준 및 발사에 필요한 캐릭터 상태와 총알 외형
     [SerializeField] private WaitRoomPlayerHealth health;
@@ -39,19 +39,26 @@ public sealed class WaitRoomPlayerShooting : NetworkBehaviour
     private float burstRange;
     private float burstSpeed;
 
-    public int AmmoCount { get; private set; } = MaxAmmo;
+    [Networked] public int AmmoCount { get; private set; }
+
+    // 봇의 마스터 승계에 사용하는 발사 순번과 충전 시각
+    [Networked] private int BotAttackId { get; set; }
+    [Networked] private int BotShotId { get; set; }
+    [Networked] private double BotNextReloadTime { get; set; }
+    private QuickMatchBotBrain botBrain;
+    private NetworkBehaviourId botBurstTarget;
+    private double CombatClock => this.botBrain != null ? Runner.SimulationTime : Time.timeAsDouble;
     internal int AmmoCapacity => this.player != null && this.player.HasDiamondAugment(DiamondAugmentCatalog.Id.SingleRound)
         ? 1 : this.player != null && this.player.HasGoldAugment(GoldAugmentCatalog.Id.ReserveMagazine) ? MaxSupportedAmmo : MaxAmmo;
     // 현재 충전 중인 한 칸의 완료 비율
     public float ReloadProgress => AmmoCount < AmmoCapacity
-        ? Mathf.Clamp01((float)(1.0 - (this.nextReloadTime - Time.timeAsDouble) / this.reloadDuration))
+        ? Mathf.Clamp01((float)(1.0 - (this.nextReloadTime - CombatClock) / this.reloadDuration))
         : 0f;
 
     // 승인된 명중 결과를 전달할 발사자의 체력 소유자
     internal WaitRoomPlayerHealth CombatHealth => this.health;
 
-    public bool HasLocalControl => Object != null && Object.IsValid && Object.HasStateAuthority &&
-        Object.StateAuthority == Runner.LocalPlayer;
+    public bool HasLocalControl => Object != null && Object.IsValid && Object.HasStateAuthority && this.player.IsLocalHuman;
 
     // 총알 이동 및 피해 규칙
     private const float DefaultBulletSpeed = 14f;
@@ -62,7 +69,7 @@ public sealed class WaitRoomPlayerShooting : NetworkBehaviour
     private const float TriangleAttackDisplayDuration = 0.15f;
 
     // 선택한 직업의 사거리를 조준과 발사에 공통 적용
-    private float AttackRange
+    internal float AttackRange
     {
         get
         {
@@ -134,6 +141,9 @@ public sealed class WaitRoomPlayerShooting : NetworkBehaviour
     // 발사에 필요한 프리팹 참조 검증
     private void Awake()
     {
+        // 프리팹의 봇 조준 입력 참조 확보
+        TryGetComponent(out this.botBrain);
+
         // 공격력 계산과 발사에 필요한 참조 누락 시 발사 입력과 원격 총알 생성 중단
         if (!TryGetComponent(out this.player) || this.health == null || this.bulletSprite == null)
         {
@@ -146,6 +156,12 @@ public sealed class WaitRoomPlayerShooting : NetworkBehaviour
     // 모바일과 에디터 QA의 로컬 조작 UI 연결
     public override void Spawned()
     {
+        // 소유자가 새 캐릭터의 초기 탄약 확정
+        if (Object.HasStateAuthority)
+        {
+            AmmoCount = MaxAmmo;
+        }
+
         // 로컬 캐릭터에 연결된 이동 입력 참조 사용
         if (enabled && HasLocalControl && WaitRoomTouchControls.UsesTouchControls)
         {
@@ -162,6 +178,31 @@ public sealed class WaitRoomPlayerShooting : NetworkBehaviour
     }
 
 
+    // 마스터 승계 시 이어갈 탄약 상태와 새로 판단할 공격 준비
+    public void StateAuthorityChanged()
+    {
+        // 봇 권한 전환에서 이전 소유자가 발사한 탄환의 중복 판정 방지
+        if (this.botBrain == null)
+        {
+            return;
+        }
+
+        ClearBullets();
+        this.remainingBurstBullets = 0;
+        this.botBrain.ClearDecision();
+
+        if (Object.HasStateAuthority)
+        {
+            // 이미 사용한 명중 순번과 재장전 시각 복원
+            this.attackId = BotAttackId;
+            this.shotId = BotShotId;
+            this.nextReloadTime = BotNextReloadTime;
+            this.nextBurstTime = CombatClock + BurstInterval;
+            this.nextBulletTime = 0;
+        }
+    }
+
+
     // 경기 경계에서 탄환과 탄약 및 공격 예약 초기화
     internal void ResetForMatch()
     {
@@ -174,7 +215,7 @@ public sealed class WaitRoomPlayerShooting : NetworkBehaviour
         this.remainingBurstBullets = 0;
         this.nextBurstTime = 0;
         this.nextBulletTime = 0;
-        this.nextReloadTime = Time.timeAsDouble + ReloadInterval;
+        SetReloadTime(CombatClock + ReloadInterval);
         AmmoCount = MaxAmmo;
     }
 
@@ -192,12 +233,12 @@ public sealed class WaitRoomPlayerShooting : NetworkBehaviour
         }
 
         // 각 캐릭터의 상태 권한만 해당 캐릭터의 발사와 명중 처리
-        bool isShooter = HasLocalControl;
+        bool isShooter = this.botBrain != null ? Object.HasStateAuthority : HasLocalControl;
         AdvanceBullets(isShooter);
 
         if (isShooter)
         {
-            double now = Time.timeAsDouble;
+            double now = CombatClock;
             ReloadAmmo(now);
 
             if (this.health.IsDead || this.health.IsStunned)
@@ -208,14 +249,49 @@ public sealed class WaitRoomPlayerShooting : NetworkBehaviour
                 return;
             }
 
-            AdvanceBurst(now);
-            UpdateLocalAim(now);
-            ConsumeBufferedShot(now);
+            // 포인터와 봇 조준의 입력 경계를 분리하고 공통 점사 실행
+            if (this.botBrain != null)
+            {
+                UpdateBotFire(now);
+            }
+            else
+            {
+                AdvanceBurst(now);
+                UpdateLocalAim(now);
+                ConsumeBufferedShot(now);
+            }
         }
         else
         {
             this.remainingBurstBullets = 0;
             ClearAimInput();
+        }
+    }
+
+
+    // 기존 점사의 유효성 확인 후 새 공격 요청 처리
+    private void UpdateBotFire(double now)
+    {
+        // 이미 탄약을 지불한 예약탄은 현재 행동과 남은 탄약에 관계없이 처리
+        if (this.remainingBurstBullets > 0)
+        {
+            if (Runner.TryFindBehaviour(this.botBurstTarget, out NetworkBehaviour burstTarget) &&
+                this.botBrain.CanContinueBurst(burstTarget, this.burstDirection, this.burstRange))
+            {
+                AdvanceBurst(now);
+            }
+            else
+            {
+                this.remainingBurstBullets = 0;
+            }
+        }
+
+        // 새 점사만 현재 목표와 입력 잠금 및 탄약 조건 적용
+        if (this.remainingBurstBullets == 0 && AmmoCount > 0 && !this.player.BlocksCombatInput &&
+            this.botBrain.TryGetAimDirection(out Vector2 direction, out NetworkBehaviour target))
+        {
+            this.botBurstTarget = target.Id;
+            TryStartBurst(now, direction);
         }
     }
 
@@ -230,7 +306,7 @@ public sealed class WaitRoomPlayerShooting : NetworkBehaviour
         if (duration != this.reloadDuration)
         {
             double remainingFraction = System.Math.Clamp((this.nextReloadTime - now) / this.reloadDuration, 0.0, 1.0);
-            this.nextReloadTime = now + duration * remainingFraction;
+            SetReloadTime(now + duration * remainingFraction);
             this.reloadDuration = duration;
         }
 
@@ -238,7 +314,20 @@ public sealed class WaitRoomPlayerShooting : NetworkBehaviour
         while (AmmoCount < AmmoCapacity && now >= this.nextReloadTime)
         {
             AmmoCount++;
-            this.nextReloadTime += this.reloadDuration;
+            SetReloadTime(this.nextReloadTime + this.reloadDuration);
+        }
+    }
+
+
+    // 탄약 회복 시각 저장과 봇의 권한 승계용 복제
+    private void SetReloadTime(double time)
+    {
+        // 봇은 공유 시뮬레이션 시간으로 다음 충전 시각 유지
+        this.nextReloadTime = time;
+
+        if (this.botBrain != null)
+        {
+            BotNextReloadTime = time;
         }
     }
 
@@ -274,7 +363,7 @@ public sealed class WaitRoomPlayerShooting : NetworkBehaviour
             return;
         }
 
-        double now = Time.timeAsDouble;
+        double now = CombatClock;
         ReloadAmmo(now);
 
         if (AmmoCount >= AmmoCapacity)
@@ -288,7 +377,7 @@ public sealed class WaitRoomPlayerShooting : NetworkBehaviour
         int gained = (int)System.Math.Floor(total + AmmoProgressTolerance);
         AmmoCount = Mathf.Min(AmmoCapacity, AmmoCount + gained);
         double remainingProgress = System.Math.Clamp(total - gained, 0.0, 1.0);
-        this.nextReloadTime = now + this.reloadDuration * (1.0 - remainingProgress);
+        SetReloadTime(now + this.reloadDuration * (1.0 - remainingProgress));
     }
 
 
@@ -506,6 +595,12 @@ public sealed class WaitRoomPlayerShooting : NetworkBehaviour
 
         // 발사 시점에 모든 등급의 공격 단위 강화와 소비 여부 고정
         this.attackId++;
+
+        if (this.botBrain != null)
+        {
+            BotAttackId = this.attackId;
+        }
+
         var augment = this.player.SelectedStartingAugment;
         var diamond = this.player.DiamondAugments.BeginNormalAttack(this.attackId, AmmoCount, AmmoCapacity,
             augment.UsesTriangleBullet, Runner.SimulationTime);
@@ -519,7 +614,7 @@ public sealed class WaitRoomPlayerShooting : NetworkBehaviour
         // 과충전 공격은 완충 상태를 유지하며 실제 소비하는 경우에만 장전 시작
         if (AmmoCount == AmmoCapacity && !diamond.IsFree)
         {
-            this.nextReloadTime = now + this.reloadDuration;
+            SetReloadTime(now + this.reloadDuration);
         }
 
         // 점사 전체에 탄약 한 칸을 사용하고 첫 발 즉시 발사
@@ -675,6 +770,12 @@ public sealed class WaitRoomPlayerShooting : NetworkBehaviour
             int directionIndex = this.burstIsTwin ? index / 2 : index;
             Vector2 direction = GetShotDirection(this.burstDirection, this.burstBaseBulletCount, directionIndex, augment.BulletSpreadAngle);
             int id = ++this.shotId;
+
+            if (this.botBrain != null)
+            {
+                BotShotId = id;
+            }
+
             Vector3 origin = transform.position;
             float range = this.burstRange;
             float size = ResolveBulletSize(augment);
@@ -954,7 +1055,12 @@ public sealed class WaitRoomPlayerShooting : NetworkBehaviour
         Vector2 hitPoint = bullet.Position + bullet.Direction * hitDistance;
         Vector2 hitOffset = hitPoint - (Vector2)target.transform.position;
         int damage = target.Id == bullet.FocusTarget ? Mathf.RoundToInt(bullet.Damage * (1f + bullet.FocusBonus)) : bullet.Damage;
-        target.PreviewDamage(bullet.Id, target.PreviewIncomingDamage(damage, this.health), hitOffset, bullet.Direction);
+        // 사람의 예측 표시에는 해당 사람의 탄환만 사용
+        if (this.botBrain == null)
+        {
+            target.PreviewDamage(bullet.Id, target.PreviewIncomingDamage(damage, this.health), hitOffset, bullet.Direction);
+        }
+
         RPC_Hit(bullet.Id, bullet.AttackId, target.Id, target.DamageWindow, damage, hitOffset, bullet.Direction, bullet.UsesTriangle);
         return true;
     }
@@ -1146,7 +1252,7 @@ public sealed class WaitRoomPlayerShooting : NetworkBehaviour
         else if (hitTarget is WaitRoomPlayerHealth target && target != null && target != this.health)
         {
             // 대상의 상태 권한에서 피해와 피격 연출 승인
-            PlayerRef attacker = info.IsInvokeLocal ? Runner.LocalPlayer : info.Source;
+            PlayerRef attacker = this.player.IsBot ? PlayerRef.None : info.IsInvokeLocal ? Runner.LocalPlayer : info.Source;
             target.ApplyDamage(Id, id, damageWindow, damage, attacker, hitOffset, direction, attackId, isArea: isArea);
         }
     }
@@ -1184,7 +1290,6 @@ public sealed class WaitRoomPlayerShooting : NetworkBehaviour
         this.attackId = 0;
         this.burstDamageMultiplier = 1f;
         this.reloadDuration = ReloadInterval;
-        AmmoCount = MaxAmmo;
         this.nextBurstTime = 0;
         this.nextBulletTime = 0;
         this.remainingBurstBullets = 0;

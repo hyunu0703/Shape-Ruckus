@@ -46716,6 +46716,7 @@ MonoBehaviour:
   m_Name:
   m_EditorClassIdentifier: Assembly-CSharp::RoomGameState
   startsInGame: 1
+  quickMatchBotPrefab: {fileID: 4693443207887412902, guid: 1977043289a18584dbd89685ff5a6bfb, type: 3}
   _IsStarting:
     RawValue: 0
 --- !u!114 &1854020002

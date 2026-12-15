@@ -89,7 +89,7 @@ public sealed class WaitRoomPlayerHealth : NetworkBehaviour
     internal Vector2 ExplosionPosition { get; private set; }
     [Networked]
     private int ExplosionDamage { get; set; }
-    private int secondaryHitId;
+    [Networked] private int SecondaryHitId { get; set; }
     private PlayerRoomState player;
     private readonly List<WaitRoomPlayerHealth> explosionTargets = new();
 
@@ -140,7 +140,7 @@ public sealed class WaitRoomPlayerHealth : NetworkBehaviour
     internal bool IsConcealedInBush => IsInWaitRoom && IsPlayer && !IsDead &&
         this.session.CurrentBushArea != null && this.session.CurrentBushArea.IsInsideBush(CombatPosition) &&
         (!BushRevealTimer.IsRunning || BushRevealTimer.Expired(Runner));
-    internal bool IsHiddenInBush => IsConcealedInBush && Runner.LocalPlayer != Object.StateAuthority;
+    internal bool IsHiddenInBush => IsConcealedInBush && !this.player.IsLocalHuman;
     internal bool IsPlayer => this.movement != null;
     // Single 모드의 권한 None을 실제 로컬 RPC 수신자로 변환
     internal PlayerRef RpcRecipient => Runner.IsSinglePlayer ? Runner.LocalPlayer : Object.StateAuthority;
@@ -228,7 +228,7 @@ public sealed class WaitRoomPlayerHealth : NetworkBehaviour
         if (ExplosionTimer.Expired(Runner))
         {
             ExplosionTimer = TickTimer.None;
-            RPC_Explode(++this.secondaryHitId, ExplosionPosition, ExplosionDamage);
+            RPC_Explode(++SecondaryHitId, ExplosionPosition, ExplosionDamage);
         }
 
         // 자연 만료는 보호막 파괴 증강의 발동 대상에서 제외
@@ -881,7 +881,7 @@ public sealed class WaitRoomPlayerHealth : NetworkBehaviour
             {
                 // 반사는 실제 체력 손실만 사용하고 반사 재발동은 차단
                 int reflected = SilverAugmentCatalog.HealthAmount(appliedDamage, SilverAugmentCatalog.ReflectionFraction);
-                RPC_SecondaryHit(-++this.secondaryHitId, source.Id, source.DamageWindow, reflected, source.RpcRecipient);
+                RPC_SecondaryHit(-++SecondaryHitId, source.Id, source.DamageWindow, reflected, source.RpcRecipient);
             }
         }
 
@@ -1029,7 +1029,7 @@ public sealed class WaitRoomPlayerHealth : NetworkBehaviour
         if (Object.HasStateAuthority && CanUseAugments && damage > 0 &&
             Runner.TryFindBehaviour(target, out WaitRoomPlayerHealth receiver))
         {
-            RPC_AugmentDamage(-++this.secondaryHitId, target, damageWindow, damage, area, receiver.RpcRecipient);
+            RPC_AugmentDamage(-++SecondaryHitId, target, damageWindow, damage, area, receiver.RpcRecipient);
         }
     }
 

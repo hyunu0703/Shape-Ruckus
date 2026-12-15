@@ -78,7 +78,8 @@ public sealed class SharedSession : MonoBehaviour, INetworkRunnerCallbacks
     }
 
     internal bool IsQuickMatchRoom => this.runner != null && this.runner.IsRunning &&
-        this.runner.SessionInfo.Properties.TryGetValue("kind", out SessionProperty kind) &&
+        this.runner.SessionInfo?.Properties is { } properties &&
+        properties.TryGetValue("kind", out SessionProperty kind) &&
         kind.IsString && (string)kind == QuickMatchKind;
 
     // 화면 전환 단계
@@ -702,15 +703,6 @@ public sealed class SharedSession : MonoBehaviour, INetworkRunnerCallbacks
     }
 
 
-    // 복제된 AI 슬롯을 게임 맵의 정지 캐릭터로 표시
-    internal void ShowQuickMatchBots(int botSlots)
-    {
-        // 실제 플레이어 외형만 사용해 충돌과 입력이 없는 표시 객체 생성
-        SpriteRenderer appearance = this.playerPrefab.GetComponentInChildren<SpriteRenderer>();
-        CurrentMap.ShowQuickMatchBots(botSlots, appearance);
-    }
-
-
     // 게임 준비 전 매칭 참가 취소
     public void CancelQuickMatch()
     {
@@ -1304,6 +1296,9 @@ public sealed class SharedSession : MonoBehaviour, INetworkRunnerCallbacks
 
         // KR 리전의 별도 영속 Runner를 생성하고 Scene 관리자와 콜백 연결
         settings.FixedRegion = "kr";
+
+        // 네트워크 상태 레이아웃이 다른 구버전과의 매칭 분리
+        settings.AppVersion = $"{settings.AppVersion}-bot2";
         var runnerObject = new GameObject("Shared NetworkRunner");
         DontDestroyOnLoad(runnerObject);
         this.runner = runnerObject.AddComponent<NetworkRunner>();
@@ -1935,6 +1930,11 @@ public sealed class SharedSession : MonoBehaviour, INetworkRunnerCallbacks
 
         if (spawnInGame)
         {
+            if (this.roomState == null || !this.roomState.HasQuickMatchBotPrefab)
+            {
+                throw new InvalidOperationException("GamePlay 씬의 빠른 매칭 봇 프리팹 참조 누락");
+            }
+
             startPosition = CurrentMap.GetStartPosition(GetQuickMatchSlot(runner.LocalPlayer));
             SpawnLocalPlayerAt(runner, startPosition);
         }

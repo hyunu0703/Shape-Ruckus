@@ -24,6 +24,9 @@ public sealed class WaitRoomPlayerMovement : NetworkBehaviour
     private PropertyReader<Vector2> positionReader;
     private SharedSession session;
 
+    // 빠른 매칭 봇의 이동 판단 입력
+    private QuickMatchBotBrain botBrain;
+
     // 전투 조건에 사용할 렌더 보간 이전의 네트워크 위치
     internal Vector2 CombatPosition => Position;
 
@@ -45,6 +48,7 @@ public sealed class WaitRoomPlayerMovement : NetworkBehaviour
     {
         // 같은 도형의 사망 상태와 증강 선택 상태 참조
         this.health = GetComponent<WaitRoomPlayerHealth>();
+        TryGetComponent(out this.botBrain);
 
         // 외형을 표시할 컴포넌트가 누락된 프리팹의 설정 오류 기록
         if (!TryGetComponent(out this.player) || this.appearance == null || this.health == null)
@@ -80,6 +84,12 @@ public sealed class WaitRoomPlayerMovement : NetworkBehaviour
     // Unity 입력 프레임에서 로컬 조이스틱과 WASD 방향을 읽어 틱에 전달
     private void Update()
     {
+        // 봇의 이동 입력은 Fusion 틱에서만 갱신
+        if (this.botBrain != null)
+        {
+            return;
+        }
+
         // 다른 참가자와 비활성 입력에서 이전 방향이 남지 않도록 초기화
         Keyboard keyboard = Keyboard.current;
 
@@ -123,6 +133,12 @@ public sealed class WaitRoomPlayerMovement : NetworkBehaviour
 
         // 정지한 틱에도 보간 시작점을 갱신해 마지막 이동 구간 반복 방지
         this.previousTickPosition = Position;
+
+        // 봇의 증강 선택과 행동 평가를 공통 이동 조건 확인 전에 실행
+        if (this.botBrain != null)
+        {
+            this.moveInput = this.botBrain.ReadMovement(this.session, this.appearance.bounds.extents);
+        }
 
         if (CanMove())
         {
@@ -169,10 +185,10 @@ public sealed class WaitRoomPlayerMovement : NetworkBehaviour
     {
         // 스폰 완료 전에 Runner와 네트워크 속성 접근 차단
         return Object != null && Object.IsValid && Object.HasStateAuthority &&
-            Runner.LocalPlayer == Object.StateAuthority && this.session != null &&
+            this.player != null && (this.player.IsLocalHuman || this.player.IsBot) && this.session != null &&
             this.session.IsCombatActive && !this.session.IsBusy &&
             !this.session.IsSceneLoading && this.health != null && !this.health.IsDead && !this.health.IsStunned &&
-            this.player != null && !this.player.BlocksCombatInput;
+            !this.player.BlocksCombatInput;
     }
 
 
@@ -220,10 +236,10 @@ public sealed class WaitRoomPlayerMovement : NetworkBehaviour
 
         bool isInWaitRoom = this.session != null && this.session.IsCombatActive && this.health.IsInWaitRoom &&
             (this.player.IsInGame == (this.session.CurrentScreen == SharedSession.Screen.Game));
-        bool isLocalConcealed = Runner.LocalPlayer == Object.StateAuthority && this.health.IsConcealedInBush;
+        bool isLocalConcealed = this.player.IsLocalHuman && this.health.IsConcealedInBush;
 
         // 본인 화면에서만 현재 수풀을 흐리게 표시하고 맵 전환 시 이전 표시 복구
-        if (Runner.LocalPlayer == Object.StateAuthority)
+        if (this.player.IsLocalHuman)
         {
             PlayerBushArea map = this.session != null ? this.session.CurrentBushArea : null;
 

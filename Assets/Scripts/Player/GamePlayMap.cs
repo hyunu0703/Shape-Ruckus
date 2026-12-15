@@ -14,6 +14,9 @@ public sealed class GamePlayMap : MonoBehaviour
     [SerializeField] private BoxCollider2D[] rocks;
     private const float ContactMargin = 0.01f;
 
+    // 빠른 매칭 봇이 함께 사용할 정적 이동 격자
+    private GamePlayBotNavigation botNavigation;
+
     internal float HalfSize => this.mapSize * 0.5f;
     internal BoxCollider2D[] Rocks => this.rocks;
     internal int StartCount => this.startPoints.Length;
@@ -118,38 +121,36 @@ public sealed class GamePlayMap : MonoBehaviour
     }
 
 
-    // 확정된 AI 슬롯의 시작 지점에 정지 캐릭터 표시
-    internal void ShowQuickMatchBots(int botSlots, SpriteRenderer appearance)
+    // 봇의 시야와 경로에서 같은 바위 충돌 범위 사용
+    internal bool IsBotSegmentClear(Vector2 from, Vector2 to, Vector2 clearance)
     {
-        // 기존 캐릭터 스프라이트 참조 확인
-        if (appearance == null || appearance.sprite == null)
-        {
-            Debug.LogError("빠른 매칭 AI 표시용 플레이어 스프라이트 누락", this);
-            return;
-        }
+        // 수직과 수평 이동에도 동일한 XY 선분과 확장된 바위 범위 사용
+        Vector2 delta = to - from;
+        float length = delta.magnitude;
+        var ray = new Ray(from, delta);
 
-        // AI 전투 기능 없이 시작 위치에 외형만 생성
-        int botNumber = 0;
-
-        for (int slot = 0; slot < SharedSession.MaxPlayers; slot++)
+        foreach (BoxCollider2D rock in this.rocks)
         {
-            if ((botSlots & (1 << slot)) == 0)
+            Bounds bounds = rock.bounds;
+            bounds.Expand((Vector3)(clearance * 2f));
+
+            if (bounds.Contains(from) || (length > 0f && bounds.IntersectRay(ray, out float distance) && distance <= length))
             {
-                continue;
+                return false;
             }
-
-            var bot = new GameObject($"AI {++botNumber:00}");
-            bot.transform.SetParent(transform, true);
-            bot.transform.position = GetStartPosition(slot);
-            bot.transform.localScale = appearance.transform.localScale;
-            var sprite = bot.AddComponent<SpriteRenderer>();
-            sprite.sprite = appearance.sprite;
-            sprite.sortingLayerID = appearance.sortingLayerID;
-            sprite.sortingOrder = appearance.sortingOrder;
-            sprite.color = new Color(0.65f, 0.75f, 0.9f);
         }
+
+        return true;
     }
 
+
+    // 같은 크기의 봇이 공유할 바위 우회 경로 계산기 구성
+    internal GamePlayBotNavigation GetBotNavigation(Vector2 bodyExtents)
+    {
+        // 현재 경기의 정적 맵에서 최초 경로 요청에 한 번 구성
+        this.botNavigation ??= new GamePlayBotNavigation(this, bodyExtents);
+        return this.botNavigation;
+    }
 
     // 이미지에 배치된 부활 지점 중 한 곳 선택
     internal Vector2 GetRespawnPosition()

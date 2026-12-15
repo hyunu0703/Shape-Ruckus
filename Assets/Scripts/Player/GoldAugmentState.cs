@@ -13,10 +13,6 @@ internal sealed class GoldAugmentState
     private readonly WaitRoomPlayerShooting shooting;
 
     // 저체력과 보호막 및 일시 강화의 수명
-    private double emergencyBarrierReadyAt;
-    private double emergencyReloadReadyAt;
-    private double shieldBreakReadyAt;
-    private double retaliationReadyAt;
     private double retaliationUntil;
     private double momentumUntil;
     private double lastAttackAt;
@@ -32,8 +28,6 @@ internal sealed class GoldAugmentState
     private double focusUntil;
 
     // 스킬 구현 전 후보에서 제외한 효과의 연동 상태
-    private double skillBarrierReadyAt;
-    private double cycleReadyAt;
     private double crossNormalUntil;
     private double crossSkillUntil;
     private readonly HashSet<int> recentSkills = new();
@@ -103,17 +97,17 @@ internal sealed class GoldAugmentState
             return;
         }
 
-        if (Has(GoldAugmentCatalog.Id.EmergencyBarrier) && now >= this.emergencyBarrierReadyAt)
+        if (Has(GoldAugmentCatalog.Id.EmergencyBarrier) && now >= this.player.GetAugmentReadyAt(PlayerRoomState.AugmentCooldown.EmergencyBarrier))
         {
-            this.emergencyBarrierReadyAt = now + GoldAugmentCatalog.EmergencyShieldCooldown;
+            this.player.SetAugmentReadyAt(PlayerRoomState.AugmentCooldown.EmergencyBarrier, now + GoldAugmentCatalog.EmergencyShieldCooldown);
             this.health.GrantShield(SilverAugmentCatalog.HealthAmount(this.health.MaxHealth,
                 GoldAugmentCatalog.EmergencyShieldFraction), GoldAugmentCatalog.EmergencyShieldDuration,
                 WaitRoomPlayerHealth.ShieldSource.Emergency);
         }
 
-        if (Has(GoldAugmentCatalog.Id.EmergencyReload) && now >= this.emergencyReloadReadyAt)
+        if (Has(GoldAugmentCatalog.Id.EmergencyReload) && now >= this.player.GetAugmentReadyAt(PlayerRoomState.AugmentCooldown.EmergencyReload))
         {
-            this.emergencyReloadReadyAt = now + GoldAugmentCatalog.EmergencyReloadCooldown;
+            this.player.SetAugmentReadyAt(PlayerRoomState.AugmentCooldown.EmergencyReload, now + GoldAugmentCatalog.EmergencyReloadCooldown);
             this.shooting.RestoreAmmo(GoldAugmentCatalog.EmergencyAmmo);
         }
     }
@@ -183,9 +177,9 @@ internal sealed class GoldAugmentState
         }
 
         // 파괴 보상은 명중 횟수와 독립적으로 같은 공격의 실제 파괴 결과 반영
-        if (brokeShield && Has(GoldAugmentCatalog.Id.ShieldBreaker) && now >= this.shieldBreakReadyAt)
+        if (brokeShield && Has(GoldAugmentCatalog.Id.ShieldBreaker) && now >= this.player.GetAugmentReadyAt(PlayerRoomState.AugmentCooldown.ShieldBreaker))
         {
-            this.shieldBreakReadyAt = now + GoldAugmentCatalog.ShieldBreakCooldown;
+            this.player.SetAugmentReadyAt(PlayerRoomState.AugmentCooldown.ShieldBreaker, now + GoldAugmentCatalog.ShieldBreakCooldown);
             this.shooting.RestoreAmmo(GoldAugmentCatalog.ShieldBreakAmmo);
         }
 
@@ -251,9 +245,9 @@ internal sealed class GoldAugmentState
     internal void OnShieldBroken(double now)
     {
         // 자연 만료와 치명적 피해 이후 예약 제외
-        if (this.health.CanUseAugments && Has(GoldAugmentCatalog.Id.ShieldRetaliation) && now >= this.retaliationReadyAt)
+        if (this.health.CanUseAugments && Has(GoldAugmentCatalog.Id.ShieldRetaliation) && now >= this.player.GetAugmentReadyAt(PlayerRoomState.AugmentCooldown.ShieldRetaliation))
         {
-            this.retaliationReadyAt = now + GoldAugmentCatalog.RetaliationCooldown;
+            this.player.SetAugmentReadyAt(PlayerRoomState.AugmentCooldown.ShieldRetaliation, now + GoldAugmentCatalog.RetaliationCooldown);
             this.retaliationUntil = now + GoldAugmentCatalog.RetaliationWindow;
         }
     }
@@ -336,9 +330,9 @@ internal sealed class GoldAugmentState
             this.recentSkills.Remove(this.skillOrder.Dequeue());
         }
 
-        if (Has(GoldAugmentCatalog.Id.SkillBarrier) && now >= this.skillBarrierReadyAt)
+        if (Has(GoldAugmentCatalog.Id.SkillBarrier) && now >= this.player.GetAugmentReadyAt(PlayerRoomState.AugmentCooldown.SkillBarrier))
         {
-            this.skillBarrierReadyAt = now + GoldAugmentCatalog.SkillShieldCooldown;
+            this.player.SetAugmentReadyAt(PlayerRoomState.AugmentCooldown.SkillBarrier, now + GoldAugmentCatalog.SkillShieldCooldown);
             this.health.GrantShield(SilverAugmentCatalog.HealthAmount(this.health.MaxHealth,
                 GoldAugmentCatalog.SkillShieldFraction), GoldAugmentCatalog.SkillShieldDuration,
                 WaitRoomPlayerHealth.ShieldSource.Skill);
@@ -349,9 +343,9 @@ internal sealed class GoldAugmentState
             this.crossNormalUntil = now + GoldAugmentCatalog.CrossDuration;
         }
 
-        if (Has(GoldAugmentCatalog.Id.CombatCycle) && now >= this.cycleReadyAt)
+        if (Has(GoldAugmentCatalog.Id.CombatCycle) && now >= this.player.GetAugmentReadyAt(PlayerRoomState.AugmentCooldown.GoldCombatCycle))
         {
-            this.cycleReadyAt = now + GoldAugmentCatalog.CycleCooldown;
+            this.player.SetAugmentReadyAt(PlayerRoomState.AugmentCooldown.GoldCombatCycle, now + GoldAugmentCatalog.CycleCooldown);
             this.shooting.RestoreAmmo(GoldAugmentCatalog.CycleAmmo);
         }
     }
