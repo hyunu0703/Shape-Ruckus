@@ -10,6 +10,7 @@ public sealed class WaitRoomHitFeedback : MonoBehaviour
     [SerializeField] private WaitRoomPlayerHealth health;
     [SerializeField] private ExperienceBox experienceBox;
     [SerializeField] private SpriteRenderer appearance;
+    [SerializeField] private Transform expressionPivot;
     [SerializeField] private Sprite impactSprite;
     [SerializeField] private AudioClip impactClip;
 
@@ -54,6 +55,14 @@ public sealed class WaitRoomHitFeedback : MonoBehaviour
         this.body.sharedMaterial = this.appearance.sharedMaterial;
         this.body.sortingLayerID = this.appearance.sortingLayerID;
         this.body.color = this.appearance.color;
+        this.body.drawMode = this.appearance.drawMode;
+
+        // 크기를 지정한 도형 몸체의 표시 영역을 복제에도 유지
+        if (this.appearance.drawMode != SpriteDrawMode.Simple)
+        {
+            this.body.size = this.appearance.size;
+        }
+
         this.flash = CreateSprite("Hit Flash", this.impactSprite, 5);
 
         for (int index = 0; index < this.sparks.Length; index++)
@@ -121,6 +130,7 @@ public sealed class WaitRoomHitFeedback : MonoBehaviour
         this.startedAt = Time.timeAsDouble;
         this.playingImpact = true;
         this.playingBody = true;
+        this.body.sprite = this.appearance.sprite;
         this.squash = Mathf.Abs(direction.x) >= Mathf.Abs(direction.y)
             ? new Vector3(0.82f, 1.09f, 1f)
             : new Vector3(1.09f, 0.82f, 1f);
@@ -191,6 +201,12 @@ public sealed class WaitRoomHitFeedback : MonoBehaviour
         this.appearance.forceRenderingOff = showBody;
         this.body.enabled = showBody;
         this.body.transform.localScale = Vector3.Lerp(this.squash, Vector3.one, Mathf.SmoothStep(0f, 1f, bodyProgress));
+
+        // 표정이 있는 캐릭터만 몸체와 같은 비율로 변형
+        if (this.expressionPivot != null)
+        {
+            this.expressionPivot.localScale = this.body.transform.localScale;
+        }
     }
 
 
@@ -236,6 +252,11 @@ public sealed class WaitRoomHitFeedback : MonoBehaviour
         this.playingBody = false;
         this.appearance.forceRenderingOff = false;
         this.body.enabled = false;
+
+        if (this.expressionPivot != null)
+        {
+            this.expressionPivot.localScale = Vector3.one;
+        }
     }
 
 

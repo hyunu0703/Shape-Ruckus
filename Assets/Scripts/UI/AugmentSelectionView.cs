@@ -12,7 +12,6 @@ internal sealed class AugmentSelectionView
     // 참고 이미지 기준 카드 비율과 행 배치 및 색상
     private static readonly Vector2 ReferenceSize = new Vector2(1018f, 529f);
     private const float LayoutScale = 0.8f;
-    private const float StartingCardSizeMultiplier = 1.32f;
     private const int CardWidth = 249;
     private const int CardHeight = 343;
     private const float CornerRadius = 43f;
@@ -80,7 +79,7 @@ internal sealed class AugmentSelectionView
         row.aspectRatio = ReferenceSize.x / ReferenceSize.y;
         row.aspectMode = AspectRatioFitter.AspectMode.FitInParent;
         row.transform.localScale = new Vector3(LayoutScale, LayoutScale, 1f);
-        this.cards = new RectTransform[PlayerRoomState.GetAugmentOptionCount(1)];
+        this.cards = new RectTransform[PlayerRoomState.AugmentOptionCount];
         this.rerollButtons = new RectTransform[this.cards.Length];
         this.candidateLabels = new TextMeshProUGUI[this.cards.Length];
 
@@ -120,7 +119,7 @@ internal sealed class AugmentSelectionView
     }
 
 
-    // 현재 선택 대기 레벨에 맞춰 카드 수와 창 표시 갱신
+    // 현재 선택 대기 레벨에 맞춰 카드 후보와 창 표시 갱신
     private void Refresh()
     {
         // 연결 해제 또는 선택 완료 상태에서는 창 숨김
@@ -155,20 +154,15 @@ internal sealed class AugmentSelectionView
         LayoutCards(level);
         this.overlay.transform.SetAsLastSibling();
         this.overlay.SetActive(true);
-        this.cardAnimation = this.animationHost.StartCoroutine(AnimateEntrance(level));
+        this.cardAnimation = this.animationHost.StartCoroutine(AnimateEntrance());
     }
 
 
-    // 카드 수에 맞춰 행 넓이 안에서 동일한 비율로 카드 배치
+    // 행 넓이 안에서 동일한 비율로 카드와 리롤 버튼 배치
     private void LayoutCards(int level)
     {
-        // 시작 직업 카드만 확대하고 기존 세로 비율과 카드 간격 유지
-        int optionCount = PlayerRoomState.GetAugmentOptionCount(level);
-        bool hasReroll = PlayerRoomState.HasAugmentReroll(level);
-        float width = (RowWidth - CardGap * (optionCount - 1)) / optionCount;
-        width *= level == 1 ? StartingCardSizeMultiplier : 1f;
-        float rowWidth = width * optionCount + CardGap * (optionCount - 1);
-        float rowLeft = RowLeft + (RowWidth - rowWidth) * 0.5f;
+        // 기존 세로 비율과 카드 간격 유지
+        float width = (RowWidth - CardGap * (this.cards.Length - 1)) / this.cards.Length;
         float height = width * CardHeight / CardWidth;
         float bottom = (RowCenterY - height * 0.5f) / ReferenceSize.y;
         float top = (RowCenterY + height * 0.5f) / ReferenceSize.y;
@@ -179,53 +173,24 @@ internal sealed class AugmentSelectionView
         for (int index = 0; index < this.cards.Length; index++)
         {
             RectTransform card = this.cards[index];
-            bool isVisible = index < optionCount;
-            bool showsReroll = isVisible && hasReroll;
             TextMeshProUGUI label = this.candidateLabels[index];
             RectTransform rerollButton = this.rerollButtons[index];
+            float left = RowLeft + index * (width + CardGap);
+            SetAnchors(card, new Vector2(left / ReferenceSize.x, bottom),
+                new Vector2((left + width) / ReferenceSize.x, top));
+            card.localRotation = Quaternion.identity;
+            card.localScale = Vector3.one;
+            label.rectTransform.localScale = Vector3.one;
 
-            if (isVisible)
-            {
-                float left = rowLeft + index * (width + CardGap);
-                SetAnchors(card, new Vector2(left / ReferenceSize.x, bottom),
-                    new Vector2((left + width) / ReferenceSize.x, top));
-                card.localRotation = Quaternion.identity;
-                card.localScale = Vector3.one;
-                label.rectTransform.localScale = Vector3.one;
-
-                // 카드 가운데 바로 아래에 행 비율과 함께 크기가 바뀌는 사각 버튼 배치
-                if (showsReroll)
-                {
-                    float center = (left + width * 0.5f) / ReferenceSize.x;
-                    SetAnchors(rerollButton, new Vector2(center - rerollHalfWidth, rerollBottom),
-                        new Vector2(center + rerollHalfWidth, rerollTop));
-                    rerollButton.localScale = Vector3.one;
-                    SetCandidateLabel(label, this.player.GetAugmentOption(level, index + 1));
-                }
-                else
-                {
-                    // 전투 원본의 직종 이름과 기본 능력치를 카드에 표시
-                    var augment = PlayerRoomState.GetStartingAugment(index + 1);
-
-                    // 직종별 성장 방향을 짧은 키워드로 표시
-                    string growthKeywords = index switch
-                    {
-                        0 => "체력 특화 · 한방 데미지",
-                        1 => "공수 균형 · 근접 화력",
-                        2 => "중거리 특화 · 연속 화력",
-                        3 => "장거리 특화 · 단발 화력",
-                        _ => string.Empty
-                    };
-                    label.SetText($"{augment.Name}\n\n<size=50%>체력 [ {augment.Health} ]\n" +
-                        $"공격력 ({augment.Damage} x {augment.BulletCount})\n사거리 {augment.Range:0.##}</size>\n\n" +
-                        $"<size=45%>{growthKeywords}</size>");
-                }
-            }
+            // 카드 가운데 바로 아래에 행 비율과 함께 크기가 바뀌는 사각 버튼 배치
+            float center = (left + width * 0.5f) / ReferenceSize.x;
+            SetAnchors(rerollButton, new Vector2(center - rerollHalfWidth, rerollBottom),
+                new Vector2(center + rerollHalfWidth, rerollTop));
+            rerollButton.localScale = Vector3.one;
+            SetCandidateLabel(label, this.player.GetAugmentOption(level, index + 1));
 
             // 다시 연결된 화면에서도 소모된 카드의 버튼 숨김
-            label.gameObject.SetActive(isVisible);
-            rerollButton.gameObject.SetActive(showsReroll && !this.player.HasRerolledAugment(level, index + 1));
-            card.gameObject.SetActive(isVisible);
+            rerollButton.gameObject.SetActive(!this.player.HasRerolledAugment(level, index + 1));
         }
     }
 
@@ -289,9 +254,8 @@ internal sealed class AugmentSelectionView
 
 
     // 카드와 리롤 버튼을 화면 중앙에서 각 카드 자리로 이동
-    private IEnumerator AnimateEntrance(int level)
+    private IEnumerator AnimateEntrance()
     {
-        int optionCount = PlayerRoomState.GetAugmentOptionCount(level);
         var row = (RectTransform)this.cards[0].parent;
         var center = new Vector2(0.5f, 0.5f);
 
@@ -301,7 +265,7 @@ internal sealed class AugmentSelectionView
             float progress = Mathf.SmoothStep(0f, 1f, elapsed / EntranceDuration);
             var scale = new Vector3(progress, progress, 1f);
 
-            for (int index = 0; index < optionCount; index++)
+            for (int index = 0; index < this.cards.Length; index++)
             {
                 RectTransform card = this.cards[index];
                 RectTransform rerollButton = this.rerollButtons[index];
@@ -317,7 +281,7 @@ internal sealed class AugmentSelectionView
         }
 
         // 최종 배치와 크기를 정확히 복구한 뒤 입력 허용
-        for (int index = 0; index < optionCount; index++)
+        for (int index = 0; index < this.cards.Length; index++)
         {
             this.cards[index].anchoredPosition = Vector2.zero;
             this.cards[index].localScale = Vector3.one;

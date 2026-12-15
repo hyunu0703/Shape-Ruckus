@@ -389,11 +389,19 @@ public sealed class WaitRoomPlayerHealth : NetworkBehaviour
     }
 
 
+    // 플레이어 도형 또는 독립 피격 대상의 초기 최대 체력 조회
+    private int GetInitialMaxHealth()
+    {
+        // 플레이어가 아닌 대상만 프리팹 설정값 사용
+        return this.player != null ? this.player.GetBaseMaxHealth() : this.maxHealth;
+    }
+
+
     // 새 경기의 체력과 피해 구간 및 일시 상태 초기화
     internal void ResetForMatch()
     {
         // 이전 경기의 지연 피해를 새 생명에서 차단
-        MaxHealth = this.maxHealth;
+        MaxHealth = GetInitialMaxHealth();
         CurrentHealth = MaxHealth;
         State = LifeState.Alive;
         StateTimer = TickTimer.None;
@@ -430,7 +438,7 @@ public sealed class WaitRoomPlayerHealth : NetworkBehaviour
         if (Object.HasStateAuthority)
         {
             this.initialPosition = transform.position;
-            MaxHealth = this.maxHealth;
+            MaxHealth = GetInitialMaxHealth();
             CurrentHealth = MaxHealth;
 
             if (this.player != null && this.player.SilverAugments != null)
@@ -662,26 +670,6 @@ public sealed class WaitRoomPlayerHealth : NetworkBehaviour
         }
 
         HealthRevision++;
-    }
-
-
-    // 레벨업으로 최대 체력을 올리고 생존 중인 캐릭터의 체력 회복
-    internal void IncreaseMaxHealth(int increase)
-    {
-        // 상태 권한에서만 성장 결과 확정
-        if (increase <= 0 || Object == null || !Object.IsValid || !Object.HasStateAuthority)
-        {
-            return;
-        }
-
-        // 생존 중에는 잃은 체력량을 유지하고 사망 중에는 부활 시 새 최대 체력 적용
-        MaxHealth += increase;
-
-        if (State != LifeState.Dead)
-        {
-            CurrentHealth += increase;
-            HealthRevision++;
-        }
     }
 
 

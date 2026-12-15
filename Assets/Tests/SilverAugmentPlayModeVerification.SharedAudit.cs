@@ -118,9 +118,14 @@ public static partial class SilverAugmentPlayModeVerification
             camera.cullingMask = ~(1 << HiddenPeerLayer);
             camera.transform.position = new Vector3(0f, 0f, -10f);
             source = await SpawnSharedPlayer(first, Vector2.zero);
-            victim = await SpawnSharedPlayer(second, Vector2.right * 3f);
+            victim = await SpawnSharedPlayer(second, Vector2.right * 3f, 3);
             await WaitUntil(() => first.TryFindBehaviour(victim.Id, out PlayerRoomState remote) &&
                 second.TryFindBehaviour(source.Id, out PlayerRoomState other), 5f);
+            first.TryFindBehaviour(victim.Id, out PlayerRoomState syncedVictim);
+            Check(syncedVictim.SelectedShape.Health == victim.SelectedShape.Health &&
+                syncedVictim.GetComponent<SpriteRenderer>().sprite == victim.GetComponent<SpriteRenderer>().sprite &&
+                syncedVictim.GetComponent<SpriteRenderer>().sprite != source.GetComponent<SpriteRenderer>().sprite,
+                "Shared 상대 화면의 도형 수치와 외형 동기화");
 
             // 두 씬의 지연 생성 메뉴까지 준비된 뒤 시험용 표시와 입력만 유지
             foreach (Canvas loadedCanvas in UnityEngine.Object.FindObjectsByType<Canvas>(FindObjectsSortMode.None))
@@ -141,7 +146,7 @@ public static partial class SilverAugmentPlayModeVerification
                 }
             }
 
-            // 실제 Input System UI 모듈과 포인터 이벤트로 시작 직업 카드 선택
+            // 실제 Input System UI 모듈과 포인터 이벤트로 3레벨 증강 카드 선택
             eventObject = new GameObject("Shared Audit Event System", typeof(EventSystem), typeof(InputSystemUIInputModule));
             EventSystem.current = eventObject.GetComponent<EventSystem>();
             eventObject.GetComponent<InputSystemUIInputModule>().AssignDefaultActions();
@@ -149,17 +154,20 @@ public static partial class SilverAugmentPlayModeVerification
             canvasObject.GetComponent<Canvas>().renderMode = RenderMode.ScreenSpaceOverlay;
             var font = (TMP_FontAsset)GetField(source.GetComponent<WaitRoomPlayerHud>(), "nicknameFont");
             var view = new AugmentSelectionView(canvasObject.transform, session, font);
+            SetProperty(source, "ConfirmedLevelIndex", 2);
+            source.GetAugmentOption(3, 1);
+            ((int[])GetField(source, "rerollOptions"))[0] = (int)SilverAugmentCatalog.Id.QuickReload;
             view.Bind(source);
             await Wait(0.4f);
-            var card = (RectTransform)FindButton(canvasObject, "증강 4").transform;
+            var card = (RectTransform)FindButton(canvasObject, "증강 1").transform;
             Vector2 point = RectTransformUtility.WorldToScreenPoint(null, card.TransformPoint(card.rect.center));
             var hits = new System.Collections.Generic.List<RaycastResult>();
             EventSystem.current.RaycastAll(new PointerEventData(EventSystem.current) { position = point }, hits);
             Results.Add("INFO: 포인터 " + point + " 화면 " + Screen.width + "x" + Screen.height +
                 " UI 충돌 " + string.Join(",", hits.ConvertAll(hit => hit.gameObject.name)));
             await QueueMouseClick(mouse, point);
-            await WaitUntil(() => source.SelectedStartingAugment.Range == 10f, 3f);
-            Check(source.GetPendingAugmentLevel() == 0, "실제 마우스 포인터 입력으로 직업 카드 선택");
+            await WaitUntil(() => source.HasSilverAugment(SilverAugmentCatalog.Id.QuickReload), 3f);
+            Check(source.GetPendingAugmentLevel() == 0, "실제 마우스 포인터 입력으로 증강 카드 선택");
             view.Bind(null);
             UnityEngine.Object.Destroy(canvasObject);
             canvasObject = null;
@@ -170,8 +178,7 @@ public static partial class SilverAugmentPlayModeVerification
             ChooseDiamond(source, DiamondAugmentCatalog.Id.CombatAdaptation);
             ChooseDiamond(source, DiamondAugmentCatalog.Id.Vampirism);
             ChooseGold(source, GoldAugmentCatalog.Id.HealthPower);
-            Check(victim.TrySelectAugment(1, 1), "두 번째 Shared 클라이언트의 직업 선택");
-            SetField(victim, "lastAugmentSelectionFrame", -1);
+
             ChooseDiamond(victim, DiamondAugmentCatalog.Id.BarrierGuard);
             ChooseGold(victim, GoldAugmentCatalog.Id.ShieldAmplification);
             ChooseGold(victim, GoldAugmentCatalog.Id.Overhealing);
@@ -207,7 +214,7 @@ public static partial class SilverAugmentPlayModeVerification
             int shieldBefore = victimHealth.Shield;
             int healthBefore = sourceHealth.CurrentHealth;
             var shooting = source.GetComponent<WaitRoomPlayerShooting>();
-            int baseDamage = source.GetAttackDamage(source.SelectedStartingAugment.Damage);
+            int baseDamage = source.GetAttackDamage(source.SelectedShape.Damage);
             int flat = Mathf.RoundToInt(sourceHealth.MaxHealth * 0.05f);
             int firstShare = Mathf.RoundToInt(flat / 1.6f);
             int originalDamage = baseDamage + firstShare;
@@ -274,8 +281,7 @@ public static partial class SilverAugmentPlayModeVerification
         // 서로 다른 상태 권한의 실제 명중과 반사 요청 준비
         PlayerRoomState source = await SpawnSharedPlayer(first, Vector2.zero);
         PlayerRoomState victim = await SpawnSharedPlayer(second, Vector2.right * 3f);
-        Check(source.TrySelectAugment(1, 4) && victim.TrySelectAugment(1, 1), "지연 명중 검증의 두 직업 선택");
-        SetField(source, "lastAugmentSelectionFrame", -1);
+
         VerifyBufferedAttackInput(source);
         ChooseGold(source, GoldAugmentCatalog.Id.RelentlessPursuit);
         Choose(victim, SilverAugmentCatalog.Id.ThornArmor);
@@ -338,9 +344,7 @@ public static partial class SilverAugmentPlayModeVerification
         // 이전 빌드의 일시 상태와 성장 중첩이 없는 새 플레이어 준비
         PlayerRoomState source = await SpawnSharedPlayer(first, Vector2.zero);
         PlayerRoomState victim = await SpawnSharedPlayer(second, Vector2.right * 3f);
-        Check(source.TrySelectAugment(1, 4) && victim.TrySelectAugment(1, 1), "Shared 실버 검증의 두 직업 선택");
-        SetField(source, "lastAugmentSelectionFrame", -1);
-        SetField(victim, "lastAugmentSelectionFrame", -1);
+
         Choose(source, SilverAugmentCatalog.Id.SharpBullets);
         Choose(source, SilverAugmentCatalog.Id.FirstStrike);
         Choose(source, SilverAugmentCatalog.Id.EmberBullets);
@@ -359,7 +363,7 @@ public static partial class SilverAugmentPlayModeVerification
             visible.GetComponent<WaitRoomPlayerHealth>().MaxHealth == health.MaxHealth, 5f);
         first.TryFindBehaviour(victim.Id, out PlayerRoomState visibleVictim);
         var visibleHealth = visibleVictim.GetComponent<WaitRoomPlayerHealth>();
-        int rawDamage = Mathf.RoundToInt(source.GetAttackDamage(source.SelectedStartingAugment.Damage) * 1.10f);
+        int rawDamage = Mathf.RoundToInt(source.GetAttackDamage(source.SelectedShape.Damage) * 1.10f);
         int directDamage = Mathf.RoundToInt(rawDamage * 1.20f);
         int burnDamage = Mathf.RoundToInt(rawDamage * SilverAugmentCatalog.BurnFraction);
         int before = health.CurrentHealth;
@@ -384,13 +388,12 @@ public static partial class SilverAugmentPlayModeVerification
             Mathf.Approximately(visibleHealth.SilverReloadMultiplier, 1f), 3f);
         Check(true, "Shared 화상 확정 체력과 견제 만료의 두 클라이언트 동기화");
 
-        // 광역 공격의 이차 피해도 원격 승인에서 동일 흡혈 효율을 유지하는지 확인
+        // 일반 공격의 이차 피해도 원격 승인에서 동일 흡혈 효율을 유지하는지 확인
         first.Despawn(source.Object);
         second.Despawn(victim.Object);
         source = await SpawnSharedPlayer(first, Vector2.zero);
         victim = await SpawnSharedPlayer(second, Vector2.right * 2f);
-        Check(source.TrySelectAugment(1, 1) && victim.TrySelectAugment(1, 4), "Shared 광역 흡혈 검증의 두 직업 선택");
-        SetField(source, "lastAugmentSelectionFrame", -1);
+
         Choose(source, SilverAugmentCatalog.Id.EmberBullets);
         Choose(source, SilverAugmentCatalog.Id.SwitchFire);
         ChooseDiamond(source, DiamondAugmentCatalog.Id.Vampirism);
@@ -407,18 +410,18 @@ public static partial class SilverAugmentPlayModeVerification
             visible.GetComponent<WaitRoomPlayerHealth>().MaxHealth == health.MaxHealth, 5f);
         int sourceBefore = sourceHealth.CurrentHealth;
         before = health.CurrentHealth;
-        rawDamage = source.GetAttackDamage(source.SelectedStartingAugment.Damage);
+        rawDamage = source.GetAttackDamage(source.SelectedShape.Damage);
         int expectedDamage = rawDamage + Mathf.RoundToInt(rawDamage * 0.12f) + Mathf.RoundToInt(rawDamage * 0.08f);
         await FireAndDrive(source.GetComponent<WaitRoomPlayerShooting>());
         await Wait(2.3f);
         Check(before - health.CurrentHealth == expectedDamage &&
-            sourceHealth.CurrentHealth - sourceBefore == Mathf.FloorToInt(expectedDamage * 0.15f),
-            "Shared 즉발 광역·화상·전환 사격 전체에 흡혈 효율 절반 적용");
+            sourceHealth.CurrentHealth - sourceBefore == Mathf.FloorToInt(expectedDamage * 0.3f),
+            "Shared 일반 공격·화상·전환 사격 전체에 흡혈 적용");
         second.TryFindBehaviour(source.Id, out PlayerRoomState remoteSource);
         first.TryFindBehaviour(victim.Id, out visibleVictim);
         await WaitUntil(() => remoteSource.GetComponent<WaitRoomPlayerHealth>().CurrentHealth == sourceHealth.CurrentHealth &&
             visibleVictim.GetComponent<WaitRoomPlayerHealth>().CurrentHealth == health.CurrentHealth, 3f);
-        Check(true, "Shared 광역 추가 피해와 흡혈 확정 체력의 두 권한 동기화");
+        Check(true, "Shared 추가 피해와 흡혈 확정 체력의 두 권한 동기화");
         first.Despawn(source.Object);
         second.Despawn(victim.Object);
     }
@@ -493,11 +496,11 @@ public static partial class SilverAugmentPlayModeVerification
 
 
     // 지정한 클라이언트가 소유하는 실제 플레이어 프리팹 생성
-    private static async Task<PlayerRoomState> SpawnSharedPlayer(NetworkRunner peer, Vector2 position)
+    private static async Task<PlayerRoomState> SpawnSharedPlayer(NetworkRunner peer, Vector2 position, int shape = 2)
     {
         // 기존 식별 초기화와 Awake 및 Spawned 경로 유지
         NetworkObject instance = await peer.SpawnAsync(prefab, position,
-            onBeforeSpawned: (owner, obj) => obj.GetComponent<PlayerRoomState>().Initialize(owner.LocalPlayer));
+            onBeforeSpawned: (owner, obj) => InitializePlayer(owner, obj, shape));
         var player = instance.GetComponent<PlayerRoomState>();
         SetField(player.GetComponent<WaitRoomPlayerHealth>(), "regeneratesHealth", false);
         return player;

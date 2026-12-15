@@ -19,7 +19,6 @@ public sealed class WaitRoomPlayerShooting : NetworkBehaviour, IStateAuthorityCh
     // 점사 간격과 탄약 회복 규칙
     public const int MaxAmmo = 3;
     public const int MaxSupportedAmmo = MaxAmmo + 1;
-    private const int DefaultBulletsPerBurst = 5;
     private const double BurstInterval = 0.5;
     private const double BulletInterval = 0.1;
     private const double ReloadInterval = 2.0;
@@ -35,7 +34,7 @@ public sealed class WaitRoomPlayerShooting : NetworkBehaviour, IStateAuthorityCh
     private int burstBaseDamage;
     private int burstFlatDamage;
     private bool burstIsTwin;
-    private PlayerRoomState.StartingAugment burstAugment;
+    private PlayerRoomState.CharacterShape burstShape;
     private float burstRange;
     private float burstSpeed;
 
@@ -60,22 +59,17 @@ public sealed class WaitRoomPlayerShooting : NetworkBehaviour, IStateAuthorityCh
 
     public bool HasLocalControl => Object != null && Object.IsValid && Object.HasStateAuthority && this.player.IsLocalHuman;
 
-    // 총알 이동 및 피해 규칙
-    private const float DefaultBulletSpeed = 14f;
-    private const float DefaultBulletRange = 7f;
-    private const float DefaultBulletSize = 0.20f;
-    private const int DefaultBulletDamage = 100;
+    // 총알 표시 규칙
     private const float BulletLengthToWidth = 1.5f;
     private const float TriangleAttackDisplayDuration = 0.15f;
 
-    // 선택한 직업의 사거리를 조준과 발사에 공통 적용
+    // 선택한 도형의 사거리를 조준과 발사에 공통 적용
     internal float AttackRange
     {
         get
         {
-            float range = this.player.SelectedStartingAugment.Range;
             float bonus = this.player.HasGoldAugment(GoldAugmentCatalog.Id.LongRange) ? GoldAugmentCatalog.RangeBonus : 0f;
-            return (range > 0f ? range : DefaultBulletRange) + bonus;
+            return this.player.SelectedShape.Range + bonus;
         }
     }
 
@@ -209,7 +203,7 @@ public sealed class WaitRoomPlayerShooting : NetworkBehaviour, IStateAuthorityCh
     // 경기 경계에서 탄환과 탄약 및 공격 예약 초기화
     internal void ResetForMatch()
     {
-        // 이전 직업의 공격과 재장전 대기 폐기
+        // 이전 경기의 공격과 재장전 대기 폐기
         ClearBullets();
         ClearAimInput();
 
@@ -604,15 +598,14 @@ public sealed class WaitRoomPlayerShooting : NetworkBehaviour, IStateAuthorityCh
             BotAttackId = this.attackId;
         }
 
-        var augment = this.player.SelectedStartingAugment;
+        var shape = this.player.SelectedShape;
         var diamond = this.player.DiamondAugments.BeginNormalAttack(this.attackId, AmmoCount, AmmoCapacity,
-            augment.UsesTriangleBullet, Runner.SimulationTime);
+            shape.UsesTriangleBullet, Runner.SimulationTime);
         this.burstGoldModifiers = this.player.GoldAugments.BeginNormalAttack(Runner.SimulationTime);
         this.burstDamageMultiplier = this.player.SilverAugments.BeginNormalAttack(AmmoCount, AmmoCapacity, !diamond.IsFree) +
             this.burstGoldModifiers.DamageBonus + diamond.DamageBonus;
         this.burstFlatDamage = this.burstGoldModifiers.FlatDamage + diamond.FlatDamage;
-        int baseDamage = augment.Damage > 0 ? augment.Damage : DefaultBulletDamage;
-        this.burstBaseDamage = this.player.GetAttackDamage(baseDamage);
+        this.burstBaseDamage = this.player.GetAttackDamage(shape.Damage);
 
         // 과충전 공격은 완충 상태를 유지하며 실제 소비하는 경우에만 장전 시작
         if (AmmoCount == AmmoCapacity && !diamond.IsFree)
@@ -629,13 +622,12 @@ public sealed class WaitRoomPlayerShooting : NetworkBehaviour, IStateAuthorityCh
         this.nextBurstTime = now + BurstInterval;
         this.burstDirection = direction;
 
-        // 한 번의 공격에서 발사 시점의 직업 및 투사체 능력치 보존
-        this.burstAugment = augment;
+        // 한 번의 공격에서 발사 시점의 도형 및 투사체 능력치 보존
+        this.burstShape = shape;
         this.burstRange = AttackRange;
-        this.burstSpeed = (augment.BulletSpeed > 0f ? augment.BulletSpeed : DefaultBulletSpeed) *
-            this.player.SilverAugments.GetProjectileSpeedMultiplier();
-        this.burstBaseBulletCount = augment.BulletCount > 0 ? augment.BulletCount : DefaultBulletsPerBurst;
-        this.burstIsTwin = this.player.HasDiamondAugment(DiamondAugmentCatalog.Id.TwinProjectiles) && !augment.UsesTriangleBullet;
+        this.burstSpeed = shape.BulletSpeed * this.player.SilverAugments.GetProjectileSpeedMultiplier();
+        this.burstBaseBulletCount = shape.BulletCount;
+        this.burstIsTwin = this.player.HasDiamondAugment(DiamondAugmentCatalog.Id.TwinProjectiles) && !shape.UsesTriangleBullet;
         this.remainingBurstBullets = this.burstBaseBulletCount * (this.burstIsTwin ? 2 : 1);
         this.burstBulletCount = this.remainingBurstBullets;
         this.nextBulletTime = now;
@@ -658,22 +650,22 @@ public sealed class WaitRoomPlayerShooting : NetworkBehaviour, IStateAuthorityCh
         }
 
         // 산탄은 실제 탄 수만큼 표시하고 점사는 공통 경로 하나만 표시
-        var augment = this.player.SelectedStartingAugment;
-        int directionCount = augment.BulletSpreadAngle > 0f ? augment.BulletCount : 1;
+        var shape = this.player.SelectedShape;
+        int directionCount = shape.BulletSpreadAngle > 0f ? shape.BulletCount : 1;
         float range = AttackRange;
-        float size = ResolveBulletSize(augment);
+        float size = shape.BulletSize;
 
         while (this.aimPreviews.Count < directionCount)
         {
             this.aimPreviews.Add(CreateAimPreview());
         }
 
-        // 직업별 탄환 모양을 시작점부터 최대 사거리까지 늘려 표시
+        // 도형별 탄환 모양을 시작점부터 최대 사거리까지 늘려 표시
         for (int index = 0; index < directionCount; index++)
         {
-            Vector2 shotDirection = GetShotDirection(direction, directionCount, index, augment.BulletSpreadAngle);
+            Vector2 shotDirection = GetShotDirection(direction, directionCount, index, shape.BulletSpreadAngle);
             SpriteRenderer preview = this.aimPreviews[index];
-            if (augment.UsesTriangleBullet)
+            if (shape.UsesTriangleBullet)
             {
                 SetTriangleDisplay(preview, transform.position, shotDirection, range, size);
             }
@@ -722,14 +714,6 @@ public sealed class WaitRoomPlayerShooting : NetworkBehaviour, IStateAuthorityCh
     }
 
 
-    // 조준 표시와 발사에 적용할 직업별 탄환 크기 조회
-    private static float ResolveBulletSize(PlayerRoomState.StartingAugment augment)
-    {
-        // 직업 미선택 상태의 기본 크기 적용
-        return augment.BulletSize > 0f ? augment.BulletSize : DefaultBulletSize;
-    }
-
-
     // 예약 시각에 점사 또는 산탄 발사
     private void AdvanceBurst(double now)
     {
@@ -737,17 +721,17 @@ public sealed class WaitRoomPlayerShooting : NetworkBehaviour, IStateAuthorityCh
         while (this.remainingBurstBullets > 0 && now >= this.nextBulletTime)
         {
             // 산탄은 같은 예약 시각에 모두 발사하고 점사는 탄 간격 적용
-            var augment = this.burstAugment;
+            var shape = this.burstShape;
             int index = this.burstBulletCount - this.remainingBurstBullets;
             bool additional = this.burstIsTwin && index % 2 == 1;
             this.remainingBurstBullets--;
 
-            if ((augment.BulletSpreadAngle == 0f && (!this.burstIsTwin || additional)) || this.remainingBurstBullets == 0)
+            if ((shape.BulletSpreadAngle == 0f && (!this.burstIsTwin || additional)) || this.remainingBurstBullets == 0)
             {
                 this.nextBulletTime += BulletInterval;
             }
 
-            // 직업의 타격당 피해, 사거리, 속도 및 탄환 크기를 발사 이벤트에 고정
+            // 도형의 타격당 피해, 사거리, 속도 및 탄환 크기를 발사 이벤트에 고정
             float projectileScale = additional ? DiamondAugmentCatalog.AdditionalProjectileScale : 1f;
             int damage = Mathf.RoundToInt(this.burstBaseDamage * this.burstDamageMultiplier * projectileScale);
             float speed = this.burstSpeed;
@@ -771,7 +755,7 @@ public sealed class WaitRoomPlayerShooting : NetworkBehaviour, IStateAuthorityCh
 
             damage += extraDamage;
             int directionIndex = this.burstIsTwin ? index / 2 : index;
-            Vector2 direction = GetShotDirection(this.burstDirection, this.burstBaseBulletCount, directionIndex, augment.BulletSpreadAngle);
+            Vector2 direction = GetShotDirection(this.burstDirection, this.burstBaseBulletCount, directionIndex, shape.BulletSpreadAngle);
             int id = ++this.shotId;
 
             if (this.botBrain != null)
@@ -781,9 +765,9 @@ public sealed class WaitRoomPlayerShooting : NetworkBehaviour, IStateAuthorityCh
 
             Vector3 origin = transform.position;
             float range = this.burstRange;
-            float size = ResolveBulletSize(augment);
+            float size = shape.BulletSize;
 
-            if (augment.UsesTriangleBullet)
+            if (shape.UsesTriangleBullet)
             {
                 // 표시를 요청한 프레임에 한 번만 삼각형 범위 판정
                 RPC_ShowTriangleAttack(origin, direction, range, size);

@@ -2,7 +2,7 @@ using Fusion;
 using UnityEngine;
 
 /// <summary>
-/// 개별 플레이어 식별 정보와 경험치 기반 성장과 증강 선택 관리
+/// 개별 플레이어 식별 정보와 선택 도형 및 경험치 기반 레벨과 증강 선택 관리
 /// </summary>
 public sealed class PlayerRoomState : NetworkBehaviour
 {
@@ -51,32 +51,33 @@ public sealed class PlayerRoomState : NetworkBehaviour
     [Networked]
     private TickTimer LevelUpTimer { get; set; }
 
-    // 기준 레벨별 확정 후보와 현재 선택창의 로컬 후보
-    private const int AugmentSlotCount = 7;
-    private static readonly StartingAugment[] StartingAugments =
+    // 도감의 원과 삼각형 및 사각형 순서에 대응하는 기본 전투 수치
+    private static readonly CharacterShape[] Shapes =
     {
-        new StartingAugment("파쇄포", 2800, 800, 3f, 1, 10f, bulletSize: 1f,
-            healthGrowthPercent: 6, attackGrowthPercent: 4, usesTriangleBullet: true),
-        new StartingAugment("산탄포", 2600, 400, 4f, 3, 12f, bulletSize: 0.5f,
-            healthGrowthPercent: 5, attackGrowthPercent: 5, bulletSpreadAngle: 15f),
-        new StartingAugment("속사포", 2200, 200, 5f, 5, 14f, bulletSize: 0.35f,
-            healthGrowthPercent: 4, attackGrowthPercent: 6),
-        new StartingAugment("저격포", 1800, 1100, 7f, 1, 16f, bulletSize: 0.3f,
-            healthGrowthPercent: 3, attackGrowthPercent: 4)
+        new CharacterShape(health: 2700, bulletCount: 3, damage: 290, moveSpeed: 4.8f, range: 4f, bulletSpeed: 14f, bulletSize: 0.5f),
+        new CharacterShape(health: 1600, bulletCount: 1, damage: 1100, moveSpeed: 3.4f, range: 7f, bulletSpeed: 16f, bulletSize: 0.3f),
+        new CharacterShape(health: 3100, bulletCount: 2, damage: 480, moveSpeed: 4f, range: 4f, bulletSpeed: 12f, bulletSize: 1f)
     };
-    private const int LaterAugmentOptionCount = 3;
-    private static readonly int[] AugmentLevels = new int[AugmentSlotCount] { 1, 3, 6, 9, 12, 15, 18 };
+
+    // 스폰 시 확정하는 1부터 시작하는 도형 번호와 도감 표정 순서
+    [Networked] private int ShapeNumber { get; set; }
+    [Networked] private int ExpressionIndex { get; set; }
+    internal CharacterShape SelectedShape => ShapeNumber >= 1 && ShapeNumber <= Shapes.Length ? Shapes[ShapeNumber - 1] : default;
+
+    // 기준 레벨별 확정 후보와 현재 선택창의 로컬 후보
+    internal const int AugmentOptionCount = 3;
+    private const int AugmentSlotCount = 6;
+    private static readonly int[] AugmentLevels = new int[AugmentSlotCount] { 3, 6, 9, 12, 15, 18 };
     [Networked, Capacity(AugmentSlotCount)]
     private NetworkArray<int> SelectedAugments => default;
-    private readonly int[] rerollOptions = new int[LaterAugmentOptionCount];
-    private readonly bool[] usedRerolls = new bool[LaterAugmentOptionCount];
+    private readonly int[] rerollOptions = new int[AugmentOptionCount];
+    private readonly bool[] usedRerolls = new bool[AugmentOptionCount];
     private readonly int[] availableCandidates = new int[SilverAugmentCatalog.Count + GoldAugmentCatalog.Count + DiamondAugmentCatalog.Count];
     private int rerollLevel;
     private int lastAugmentSelectionFrame = -1;
 
     internal bool BlocksCombatInput => this.lastAugmentSelectionFrame == Time.frameCount || GetPendingAugmentLevel() != 0;
     internal event System.Action AugmentSelectionChanged;
-    internal StartingAugment SelectedStartingAugment => GetStartingAugment(SelectedAugments[0]);
 
     // 선택 원본에서 파생되는 실버 일시 효과 소유자
     internal SilverAugmentState SilverAugments { get; private set; }
@@ -101,12 +102,7 @@ public sealed class PlayerRoomState : NetworkBehaviour
     [Networked, Capacity((int)AugmentCooldown.Count)]
     private NetworkArray<double> AugmentReadyTimes => default;
 
-    // 도달한 레벨에 따른 최대 체력 및 공격력 상승률
-    private const int BonusLevelInterval = 3;
-    private const int BonusGrowthMultiplier = 2;
-    private const int DefaultHealthGrowthPercent = 10;
-    private const int DefaultAttackGrowthPercent = 5;
-    private const int PercentScale = 100;
+    // 최대 체력 증강을 적용할 같은 캐릭터의 체력
     private WaitRoomPlayerHealth health;
 
     // 로컬 데이터 등록과 해제에 사용하는 참조
@@ -141,13 +137,13 @@ public sealed class PlayerRoomState : NetworkBehaviour
 
 
     /// <summary>
-    /// 카드 이름과 직업별 기본 전투 값
+    /// 도형별 기본 전투 값
     /// </summary>
-    internal readonly struct StartingAugment
+    internal readonly struct CharacterShape
     {
-        // 화면과 전투에서 공유하는 직업 정의
-        internal readonly string Name;
+        // 체력과 이동 및 공격에서 공유하는 도형 정의
         internal readonly int Health;
+        internal readonly float MoveSpeed;
         internal readonly int Damage;
         internal readonly float Range;
         internal readonly int BulletCount;
@@ -157,19 +153,14 @@ public sealed class PlayerRoomState : NetworkBehaviour
         internal readonly bool UsesTriangleBullet;
         internal readonly float CameraSizeOverride;
 
-        // 일반 레벨에서 적용할 직업별 능력치 증가율
-        internal readonly int HealthGrowthPercent;
-        internal readonly int AttackGrowthPercent;
 
-
-        // 직업 정의 구성
-        internal StartingAugment(string name, int health, int damage, float range, int bulletCount, float bulletSpeed,
-            float bulletSize, int healthGrowthPercent, int attackGrowthPercent, float cameraSizeOverride = 0f,
-            float bulletSpreadAngle = 0f, bool usesTriangleBullet = false)
+        // 도형 정의 구성
+        internal CharacterShape(int health, int bulletCount, int damage, float moveSpeed, float range, float bulletSpeed,
+            float bulletSize, float cameraSizeOverride = 0f, float bulletSpreadAngle = 0f, bool usesTriangleBullet = false)
         {
-            // 카드 순서에 대응하는 기본 값 보관
-            Name = name;
+            // 도감 순서에 대응하는 기본 값 보관
             Health = health;
+            MoveSpeed = moveSpeed;
             Damage = damage;
             Range = range;
             BulletCount = bulletCount;
@@ -178,19 +169,7 @@ public sealed class PlayerRoomState : NetworkBehaviour
             BulletSpreadAngle = bulletSpreadAngle;
             UsesTriangleBullet = usesTriangleBullet;
             CameraSizeOverride = cameraSizeOverride;
-
-            // 보너스 레벨 계산의 기준이 되는 증가율 보관
-            HealthGrowthPercent = healthGrowthPercent;
-            AttackGrowthPercent = attackGrowthPercent;
         }
-    }
-
-
-    // 카드 번호와 동기화된 선택 번호에 공통 적용할 정의 조회
-    internal static StartingAugment GetStartingAugment(int option)
-    {
-        // 미선택 값과 범위를 벗어난 번호는 빈 정의로 처리
-        return option >= 1 && option <= StartingAugments.Length ? StartingAugments[option - 1] : default;
     }
 
 
@@ -213,6 +192,18 @@ public sealed class PlayerRoomState : NetworkBehaviour
         // 생성 시 전달받은 식별자와 로컬 닉네임 기록
         Player = player;
         Nickname = SharedSession.Instance.Nickname;
+
+        // 메인 메뉴에서 저장한 도형과 표정을 모든 화면에 동기화
+        if (TryGetComponent(out PlayerShapeView view))
+        {
+            if (!view.TryGetSavedSelection(out int shapeIndex, out int expressionIndex))
+            {
+                Debug.LogWarning("저장된 도형 선택 누락으로 첫 도형 사용", this);
+            }
+
+            ShapeNumber = shapeIndex + 1;
+            ExpressionIndex = expressionIndex;
+        }
     }
 
 
@@ -222,18 +213,26 @@ public sealed class PlayerRoomState : NetworkBehaviour
         // 생성 권한의 접속 번호와 무관한 참가자 식별 정보
         BotSlotNumber = slot + 1;
         Nickname = $"AI {displayNumber:00}";
+
+        // 슬롯별 도형 분산과 무작위 표정 지정
+        ShapeNumber = slot % Shapes.Length + 1;
+
+        if (TryGetComponent(out PlayerShapeView view))
+        {
+            ExpressionIndex = Random.Range(0, view.ExpressionCount);
+        }
     }
 
 
     // 보유 후보 중 하나를 기존 증강 적용 경로로 확정
     internal void SelectBotAugment()
     {
-        // 슬롯별 시작 직업 분산 및 후속 증강 선택 잠금 해제
+        // 레벨별 증강 선택 잠금 해제
         int level = GetPendingAugmentLevel();
 
         if (level > 0)
         {
-            int option = BotSlot % GetAugmentOptionCount(level) + 1;
+            int option = BotSlot % AugmentOptionCount + 1;
             TrySelectAugment(level, option);
         }
     }
@@ -348,7 +347,7 @@ public sealed class PlayerRoomState : NetworkBehaviour
     }
 
 
-    // 레벨 숫자 연출이 끝나는 틱에 레벨 확정 및 최대 체력 상승
+    // 레벨 숫자 연출이 끝나는 틱에 레벨 확정
     public override void FixedUpdateNetwork()
     {
         // 상태 권한에서만 예약된 레벨업 처리
@@ -357,23 +356,9 @@ public sealed class PlayerRoomState : NetworkBehaviour
             return;
         }
 
-        // 확정 레벨을 공격력 계산에 반영하고 같은 틱에서 최대 체력 갱신
+        // 능력치 변화 없이 다음 증강 선택 기준에만 확정 레벨 반영
         LevelUpTimer = TickTimer.None;
         ConfirmedLevelIndex++;
-        int level = ConfirmedLevelIndex + 1;
-
-        if (this.health != null)
-        {
-            if (SelectedStartingAugment.Health > 0)
-            {
-                // 레벨 기본 체력에 실버와 골드 체력 증가율을 한 번만 합산
-                RefreshMaxHealth();
-            }
-            else
-            {
-                this.health.IncreaseMaxHealth(CalculateStatGrowth(this.health.MaxHealth, DefaultHealthGrowthPercent, level));
-            }
-        }
 
         // 연출 중 쌓인 경험치가 다음 레벨 기준도 충족하면 이어서 예약
         TryScheduleLevelUp();
@@ -398,31 +383,10 @@ public sealed class PlayerRoomState : NetworkBehaviour
     }
 
 
-    // 시작과 이후 레벨의 카드 개수 제공
-    internal static int GetAugmentOptionCount(int level)
-    {
-        // 시작 단계는 네 칸, 이후 단계는 세 칸 표시
-        return level == AugmentLevels[0] ? StartingAugments.Length : LaterAugmentOptionCount;
-    }
-
-
-    // 시작 선택 이후의 증강 레벨에만 리롤 제공
-    internal static bool HasAugmentReroll(int level)
-    {
-        // 첫 기준 레벨을 제외한 선택 레벨 확인
-        return System.Array.IndexOf(AugmentLevels, level) > 0;
-    }
-
-
     // 현재 선택창의 카드 위치에 해당하는 후보 번호 조회
     internal int GetAugmentOption(int level, int option)
     {
-        // 시작 직업의 고정 순서를 유지하고 이후 선택창에는 같은 등급의 무작위 후보 제공
-        if (level == AugmentLevels[0])
-        {
-            return option;
-        }
-
+        // 선택 레벨에 지정된 같은 등급의 무작위 후보 제공
         EnsureAugmentOptions(level);
         return this.rerollOptions[option - 1];
     }
@@ -436,13 +400,13 @@ public sealed class PlayerRoomState : NetworkBehaviour
     }
 
 
-    // 시작 선택 이후에 지정한 카드의 후보를 한 번만 교체
+    // 지정한 카드의 후보를 한 번만 교체
     internal bool TryRerollAugment(int level, int option, out int candidate)
     {
         // 현재 열린 레벨에서 리롤을 사용하지 않은 카드만 처리
         candidate = 0;
 
-        if (!HasAugmentReroll(level) || !CanUseAugmentOption(level, option) || HasRerolledAugment(level, option))
+        if (!CanUseAugmentOption(level, option) || HasRerolledAugment(level, option))
         {
             return false;
         }
@@ -483,10 +447,10 @@ public sealed class PlayerRoomState : NetworkBehaviour
     }
 
 
-    // 레벨별 등급과 보유 여부 및 직업 조건을 반영한 후보 균등 추첨
+    // 레벨별 등급과 보유 여부 및 공격 방식 조건을 반영한 후보 균등 추첨
     private int DrawAugmentCandidate(int level)
     {
-        // 이미 보이는 카드와 선택한 증강 및 즉발 직업의 투사체 속도 증강 제외
+        // 이미 보이는 카드와 선택한 증강 및 즉발 공격의 투사체 속도 증강 제외
         int count = 0;
 
         for (int index = 0; index < this.availableCandidates.Length; index++)
@@ -523,7 +487,7 @@ public sealed class PlayerRoomState : NetworkBehaviour
     }
 
 
-    // 시작 직업 슬롯을 제외한 네트워크 선택 원본 조회
+    // 실버 보유 여부를 공통 선택 원본에서 조회
     internal bool HasSilverAugment(SilverAugmentCatalog.Id id)
     {
         // 등급별 식별자를 공통 보유 원본으로 전달
@@ -547,21 +511,21 @@ public sealed class PlayerRoomState : NetworkBehaviour
     }
 
 
-    // 직업과 구현 상태에 따른 실제 선택 가능 여부 조회
+    // 공격 방식과 구현 상태에 따른 실제 선택 가능 여부 조회
     internal bool IsSelectableAugment(int candidate)
     {
-        // 즉발 직업의 무효 효과와 최대 게이지가 충돌하는 조합 제외
+        // 즉발 공격의 무효 효과와 최대 게이지가 충돌하는 조합 제외
         if (SilverAugmentCatalog.IsValid(candidate))
         {
             // 도달할 수 없는 거리 조건의 카드 제외와 장거리 사격 조합 반영
             if (candidate == (int)SilverAugmentCatalog.Id.DistanceAdvantage)
             {
-                float range = SelectedStartingAugment.Range +
+                float range = SelectedShape.Range +
                     (HasGoldAugment(GoldAugmentCatalog.Id.LongRange) ? GoldAugmentCatalog.RangeBonus : 0f);
                 return range >= SilverAugmentCatalog.FarRange;
             }
 
-            return candidate != (int)SilverAugmentCatalog.Id.SteadyAim || !SelectedStartingAugment.UsesTriangleBullet;
+            return candidate != (int)SilverAugmentCatalog.Id.SteadyAim || !SelectedShape.UsesTriangleBullet;
         }
 
         if (GoldAugmentCatalog.IsValid(candidate))
@@ -580,7 +544,7 @@ public sealed class PlayerRoomState : NetworkBehaviour
             return false;
         }
 
-        if (candidate == (int)DiamondAugmentCatalog.Id.TwinProjectiles && SelectedStartingAugment.UsesTriangleBullet)
+        if (candidate == (int)DiamondAugmentCatalog.Id.TwinProjectiles && SelectedShape.UsesTriangleBullet)
         {
             return false;
         }
@@ -654,7 +618,7 @@ public sealed class PlayerRoomState : NetworkBehaviour
             return false;
         }
 
-        for (int slot = 1; slot < AugmentSlotCount; slot++)
+        for (int slot = 0; slot < AugmentSlotCount; slot++)
         {
             if (SelectedAugments[slot] == candidate)
             {
@@ -666,16 +630,15 @@ public sealed class PlayerRoomState : NetworkBehaviour
     }
 
 
-    // 증강 증가분을 제외한 현재 레벨의 직업 최대 체력 조회
+    // 증강 증가분을 제외한 도형 최대 체력 조회
     internal int GetBaseMaxHealth()
     {
-        // 포식 성장 기준을 선택 시점 체력이 아닌 레벨 성장 원본에 고정
-        var starting = SelectedStartingAugment;
-        return CalculateGrownStat(starting.Health, starting.HealthGrowthPercent);
+        // 포식 성장 기준을 선택 시점 체력이 아닌 도형 원본에 고정
+        return SelectedShape.Health;
     }
 
 
-    // 레벨 기본 체력과 실버 및 골드 체력 보너스 합산
+    // 도형 기본 체력과 실버 및 골드 체력 보너스 합산
     internal void RefreshMaxHealth()
     {
         // 체력 원본 변경은 기존 체력 API에서 잃은 체력량을 유지하며 처리
@@ -709,24 +672,12 @@ public sealed class PlayerRoomState : NetworkBehaviour
             return false;
         }
 
-        // 시작 직업의 기본 체력에 이미 확정된 레벨 성장 적용
+        // 미보유이면서 현재 구현된 후보만 확정
         int candidate = GetAugmentOption(level, option);
 
-        if (level == AugmentLevels[0])
-        {
-            if (this.health == null)
-            {
-                Debug.LogError("시작 증강 적용에 필요한 체력 컴포넌트 누락", this);
-                return false;
-            }
-
-            var augment = GetStartingAugment(candidate);
-            this.health.SetMaxHealth(CalculateGrownStat(augment.Health, augment.HealthGrowthPercent));
-        }
-        else if (SilverAugments == null || GoldAugments == null || DiamondAugments == null ||
+        if (SilverAugments == null || GoldAugments == null || DiamondAugments == null ||
             !IsSelectableAugment(candidate) || HasAugment(candidate))
         {
-            // 실버와 골드 모두 미보유이면서 현재 구현된 후보만 확정
             return false;
         }
 
@@ -734,20 +685,17 @@ public sealed class PlayerRoomState : NetworkBehaviour
         var selectedAugments = SelectedAugments;
         selectedAugments.Set(System.Array.IndexOf(AugmentLevels, level), candidate);
 
-        if (level != AugmentLevels[0])
+        if (SilverAugmentCatalog.IsValid(candidate))
         {
-            if (SilverAugmentCatalog.IsValid(candidate))
-            {
-                SilverAugments.OnSelected((SilverAugmentCatalog.Id)candidate, Runner.SimulationTime);
-            }
-            else if (GoldAugmentCatalog.IsValid(candidate))
-            {
-                GoldAugments.OnSelected((GoldAugmentCatalog.Id)candidate);
-            }
-            else
-            {
-                DiamondAugments.OnSelected((DiamondAugmentCatalog.Id)candidate, Runner.SimulationTime);
-            }
+            SilverAugments.OnSelected((SilverAugmentCatalog.Id)candidate, Runner.SimulationTime);
+        }
+        else if (GoldAugmentCatalog.IsValid(candidate))
+        {
+            GoldAugments.OnSelected((GoldAugmentCatalog.Id)candidate);
+        }
+        else
+        {
+            DiamondAugments.OnSelected((DiamondAugmentCatalog.Id)candidate, Runner.SimulationTime);
         }
 
         this.lastAugmentSelectionFrame = Time.frameCount;
@@ -765,7 +713,7 @@ public sealed class PlayerRoomState : NetworkBehaviour
              (this.session.CurrentScreen == SharedSession.Screen.Game && this.session.RoomState != null && !this.session.RoomState.HasEnded)) &&
             Object != null && Object.IsValid && Object.HasStateAuthority && (IsLocalHuman || IsBot) &&
             this.lastAugmentSelectionFrame != Time.frameCount && level > 0 && level == GetPendingAugmentLevel() &&
-            option >= 1 && option <= GetAugmentOptionCount(level);
+            option >= 1 && option <= AugmentOptionCount;
     }
 
 
@@ -777,40 +725,11 @@ public sealed class PlayerRoomState : NetworkBehaviour
     }
 
 
-    // 기본 탄환 피해에 현재 레벨까지의 공격력 상승 누적
+    // 도형 탄환 피해에 전투 적응의 증가분 적용
     internal int GetAttackDamage(int baseDamage)
     {
-        // 직업 확정 전에는 기존 성장률 사용
-        int growthPercent = SelectedStartingAugment.AttackGrowthPercent;
-        int grownDamage = CalculateGrownStat(baseDamage, growthPercent > 0 ? growthPercent : DefaultAttackGrowthPercent);
-        return Mathf.RoundToInt(grownDamage * (1f + AdaptationStacks * DiamondAugmentCatalog.AdaptationPerStack));
-    }
-
-
-    // 기본 능력치에 확정 레벨까지의 상승량 누적
-    private int CalculateGrownStat(int stat, int baseGrowthPercent)
-    {
-        // 각 레벨 직전의 정수 능력치를 기준으로 다음 상승량 계산
-        int level = ConfirmedLevelIndex + 1;
-
-        for (int reachedLevel = 2; reachedLevel <= level; reachedLevel++)
-        {
-            stat += CalculateStatGrowth(stat, baseGrowthPercent, reachedLevel);
-        }
-
-        return stat;
-    }
-
-
-    // 정수 능력치에 적용할 상승량 계산
-    private static int CalculateStatGrowth(int stat, int baseGrowthPercent, int level)
-    {
-        // 3의 배수 레벨에서 일반 증가율을 두 배로 적용
-        int growthPercent = level % BonusLevelInterval == 0 ? baseGrowthPercent * BonusGrowthMultiplier : baseGrowthPercent;
-
-        // 증가량을 반올림한 뒤 정수 상한 이내로 제한
-        long roundedGrowth = ((long)stat * growthPercent + PercentScale / 2) / PercentScale;
-        return (int)System.Math.Min(roundedGrowth, int.MaxValue - stat);
+        // 레벨과 무관한 기본 공격력 기준의 증강 성장 계산
+        return Mathf.RoundToInt(baseDamage * (1f + AdaptationStacks * DiamondAugmentCatalog.AdaptationPerStack));
     }
 
 
@@ -835,6 +754,12 @@ public sealed class PlayerRoomState : NetworkBehaviour
 
         // 디스폰 이후에도 등록을 해제할 수 있도록 세션과 플레이어 식별자 보관
         this.session = SharedSession.Instance;
+
+        // 생성 시 확정된 도형과 표정을 각 화면의 외형에 적용
+        if (TryGetComponent(out PlayerShapeView view))
+        {
+            view.Show(ShapeNumber - 1, ExpressionIndex);
+        }
 
         if (!IsBot)
         {

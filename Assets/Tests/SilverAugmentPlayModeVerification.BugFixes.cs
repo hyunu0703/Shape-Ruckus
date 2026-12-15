@@ -135,10 +135,10 @@ public static partial class SilverAugmentPlayModeVerification
     // 점사 중 증강 선택이 이미 예약된 탄환의 능력치를 바꾸지 않는지 검증
     private static void VerifyBurstSnapshot()
     {
-        PlayerRoomState source = SpawnPlayer(true, 3);
+        PlayerRoomState source = SpawnPlayer(1);
         var shooting = source.GetComponent<WaitRoomPlayerShooting>();
-        float range = source.SelectedStartingAugment.Range;
-        float speed = source.SelectedStartingAugment.BulletSpeed;
+        float range = source.SelectedShape.Range;
+        float speed = source.SelectedShape.BulletSpeed;
         double now = Time.timeAsDouble;
         Invoke(shooting, "TryStartBurst", now, Vector2.right);
 
@@ -147,7 +147,7 @@ public static partial class SilverAugmentPlayModeVerification
         Choose(source, SilverAugmentCatalog.Id.SteadyAim);
         Invoke(shooting, "AdvanceBurst", now + 1.0);
         var bullets = (IList)GetField(shooting, "bullets");
-        Check(bullets.Count == 5, "증강 선택 뒤 기존 속사포 점사 다섯 발 완료");
+        Check(bullets.Count == 3, "증강 선택 뒤 기존 원 점사 세 발 완료");
 
         foreach (object bullet in bullets)
         {

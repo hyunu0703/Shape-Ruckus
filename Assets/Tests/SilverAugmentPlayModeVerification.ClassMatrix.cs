@@ -6,17 +6,17 @@ using UnityEditor;
 using UnityEngine;
 
 /// <summary>
-/// 신규 실버의 직업별 실제 발사와 상위 등급 개별 조합 및 피해 보상 검증
+/// 신규 실버의 도형별 실제 발사와 상위 등급 개별 조합 및 피해 보상 검증
 /// </summary>
 public static partial class SilverAugmentPlayModeVerification
 {
-    // 직업 조합 검증의 실행 상태와 일정한 시험 피해 기준
+    // 도형 조합 검증의 실행 상태와 일정한 시험 피해 기준
     private const string ClassMatrixKey = "SilverAugmentVerification.ClassMatrix";
     private const int MatrixTargetHealth = 1000000;
     private const int MatrixStoredDamage = 37;
 
 
-    // 신규 직업 조합과 기존 공격형 및 세 등급 회귀 검증 시작
+    // 신규 도형 조합과 기존 공격형 및 세 등급 회귀 검증 시작
     public static void RunClassMatrix()
     {
         // 사용자 씬을 유지하는 기존 배치 실행과 결과 기록 경로 재사용
@@ -25,7 +25,7 @@ public static partial class SilverAugmentPlayModeVerification
     }
 
 
-    // 모든 직업과 신규 실버 및 선택 가능한 상위 등급의 개별 조합 검증
+    // 모든 도형과 신규 실버 및 선택 가능한 상위 등급의 개별 조합 검증
     private static async Task VerifyClassMatrix()
     {
         // 대량의 성공 로그에 반복 스택을 붙이지 않는 시험 출력 설정
@@ -35,15 +35,6 @@ public static partial class SilverAugmentPlayModeVerification
 
         try
         {
-            // 즉발 직업의 무효 조합은 공격 검증 대신 실제 선택 제한 확인
-            PlayerRoomState triangle = SpawnPlayer(true, 1);
-            Check(!triangle.IsSelectableAugment((int)SilverAugmentCatalog.Id.DistanceAdvantage) &&
-                !triangle.IsSelectableAugment((int)DiamondAugmentCatalog.Id.TwinProjectiles),
-                "즉발 직업의 거리의 이점·쌍발 사격 후보 제외");
-            ChooseGold(triangle, GoldAugmentCatalog.Id.LongRange);
-            Check(!triangle.IsSelectableAugment((int)SilverAugmentCatalog.Id.DistanceAdvantage),
-                "즉발 사거리 3에 장거리 사격을 더해도 거리 6 카드 제외");
-            ClearPlayers();
             var partners = new List<int> { 0 };
 
             for (int id = GoldAugmentCatalog.FirstId; id < GoldAugmentCatalog.FirstId + GoldAugmentCatalog.Count; id++)
@@ -62,7 +53,7 @@ public static partial class SilverAugmentPlayModeVerification
                 }
             }
 
-            for (int job = 1; job <= 4; job++)
+            for (int shape = 1; shape <= 3; shape++)
             {
                 for (int id = 16; id <= 30; id++)
                 {
@@ -70,14 +61,7 @@ public static partial class SilverAugmentPlayModeVerification
 
                     foreach (int partner in partners)
                     {
-                        // 즉발의 무효 사거리와 쌍발 조합은 실제 후보 제외로 확인
-                        if (job == 1 && (silver == SilverAugmentCatalog.Id.DistanceAdvantage ||
-                            partner == (int)DiamondAugmentCatalog.Id.TwinProjectiles))
-                        {
-                            continue;
-                        }
-
-                        await VerifyClassPair(job, silver, partner, partner == 0);
+                        await VerifyClassPair(shape, silver, partner, partner == 0);
                         cases++;
 
                         if (cases % 40 == 0)
@@ -87,30 +71,25 @@ public static partial class SilverAugmentPlayModeVerification
                     }
                 }
 
-                Check(true, "직업 " + job + "의 신규 실버 및 상위 등급 개별 조합 완료, 누적 " + cases);
+                Check(true, "도형 " + shape + "의 신규 실버 및 상위 등급 개별 조합 완료, 누적 " + cases);
             }
 
-            Check(cases == 1874, "4개 직업의 실버 단독·골드 15종·다이아 16종 유효 조합 1874개 검증");
+            Check(cases == 1440, "3개 도형의 실버 단독·골드 15종·다이아 16종 조합 1440개 검증");
 
-            // 고정 추가 피해와 투사체 증가 또는 단발 배율을 동시에 갖춘 삼중 조합 확인
+            // 고정 추가 피해와 투사체 증가를 동시에 갖춘 삼중 조합 확인
             int tripleCases = 0;
 
-            for (int job = 1; job <= 4; job++)
+            for (int shape = 1; shape <= 3; shape++)
             {
                 for (int id = 16; id <= 30; id++)
                 {
-                    if (job == 1 && id == (int)SilverAugmentCatalog.Id.DistanceAdvantage)
-                    {
-                        continue;
-                    }
-
-                    int diamond = job == 1 ? (int)DiamondAugmentCatalog.Id.SingleRound : (int)DiamondAugmentCatalog.Id.TwinProjectiles;
-                    await VerifyClassPair(job, (SilverAugmentCatalog.Id)id, (int)GoldAugmentCatalog.Id.HealthPower, false, diamond);
+                    await VerifyClassPair(shape, (SilverAugmentCatalog.Id)id, (int)GoldAugmentCatalog.Id.HealthPower, false,
+                        (int)DiamondAugmentCatalog.Id.TwinProjectiles);
                     tripleCases++;
                 }
             }
 
-            Check(tripleCases == 59, "신규 실버·체력의 힘·쌍발 사격 또는 단발 집중 삼중 조합 59개 검증");
+            Check(tripleCases == 45, "신규 실버·체력의 힘·쌍발 사격 삼중 조합 45개 검증");
             await VerifyMatrixDefensiveInteractions();
         }
         finally
@@ -122,15 +101,15 @@ public static partial class SilverAugmentPlayModeVerification
     }
 
 
-    // 실제 선택과 발사 및 피해 승인으로 한 개의 직업별 조합 검증
-    private static async Task VerifyClassPair(int job, SilverAugmentCatalog.Id silver, int partner, bool useRealTime, int secondPartner = 0)
+    // 실제 선택과 발사 및 피해 승인으로 한 개의 도형별 조합 검증
+    private static async Task VerifyClassPair(int shape, SilverAugmentCatalog.Id silver, int partner, bool useRealTime, int secondPartner = 0)
     {
-        PlayerRoomState source = SpawnPlayer(true, job);
+        PlayerRoomState source = SpawnPlayer(shape);
 
-        // 짧은 사거리 직업은 사거리 증강을 먼저 얻어 유효 조합만 선택
-        if (silver == SilverAugmentCatalog.Id.DistanceAdvantage && job == 2 && partner != (int)GoldAugmentCatalog.Id.LongRange)
+        // 짧은 사거리 도형은 사거리 증강을 먼저 얻어 유효 조합만 선택
+        if (silver == SilverAugmentCatalog.Id.DistanceAdvantage && shape != 2 && partner != (int)GoldAugmentCatalog.Id.LongRange)
         {
-            Check(!source.IsSelectableAugment((int)silver), "산탄 직업의 거리 카드 기본 제외");
+            Check(!source.IsSelectableAugment((int)silver), "짧은 사거리 도형의 거리 카드 기본 제외");
             ChooseGold(source, GoldAugmentCatalog.Id.LongRange);
         }
 
@@ -151,7 +130,7 @@ public static partial class SilverAugmentPlayModeVerification
         Choose(source, silver);
         var health = source.GetComponent<WaitRoomPlayerHealth>();
         var shooting = source.GetComponent<WaitRoomPlayerShooting>();
-        var target = SpawnPlayer(true, 1).GetComponent<WaitRoomPlayerHealth>();
+        var target = SpawnPlayer().GetComponent<WaitRoomPlayerHealth>();
         target.SetMaxHealth(MatrixTargetHealth);
         float distance = silver == SilverAugmentCatalog.Id.DistanceAdvantage ? 6f : 2f;
         PositionPair(source, target, distance);
@@ -176,8 +155,8 @@ public static partial class SilverAugmentPlayModeVerification
         startBonus -= 1f;
         int flat = partner == (int)GoldAugmentCatalog.Id.HealthPower || partner == (int)GoldAugmentCatalog.Id.ShieldRetaliation
             ? Mathf.RoundToInt(health.MaxHealth * 0.05f) : partner == (int)DiamondAugmentCatalog.Id.ShieldCapacitor ? MatrixStoredDamage : 0;
-        int baseDamage = source.GetAttackDamage(source.SelectedStartingAugment.Damage);
-        int count = source.SelectedStartingAugment.BulletCount;
+        int baseDamage = source.GetAttackDamage(source.SelectedShape.Damage);
+        int count = source.SelectedShape.BulletCount;
         bool twin = partner == (int)DiamondAugmentCatalog.Id.TwinProjectiles || secondPartner == (int)DiamondAugmentCatalog.Id.TwinProjectiles;
         int expectedRaw = count * Mathf.RoundToInt(baseDamage * (1f + startBonus)) + flat;
 
@@ -219,8 +198,8 @@ public static partial class SilverAugmentPlayModeVerification
                 Invoke(shooting, "TryApplyHit", bullet, distance + 1f);
             }
 
-            Check(source.SelectedStartingAugment.UsesTriangleBullet || actualRaw == expectedRaw,
-                $"발사 원본 총 피해 보존: {job}/{silver}/{partner}+{secondPartner}, 실제 {actualRaw}, 기대 {expectedRaw}");
+            Check(actualRaw == expectedRaw,
+                $"발사 원본 총 피해 보존: {shape}/{silver}/{partner}+{secondPartner}, 실제 {actualRaw}, 기대 {expectedRaw}");
             shooting.enabled = false;
         }
 
@@ -262,31 +241,30 @@ public static partial class SilverAugmentPlayModeVerification
 
         int actual = before - target.CurrentHealth;
         int expected = expectedDirect + expectedSwitch + giant + expectedBurn;
-        Check(actual == expected, $"직업 조합 피해: {job}/{silver}/{partner}, 실제 {actual}, 기대 {expected}");
+        Check(actual == expected, $"도형 조합 피해: {shape}/{silver}/{partner}, 실제 {actual}, 기대 {expected}");
 
         if (silver == SilverAugmentCatalog.Id.SuppressiveFire)
         {
-            Check(Mathf.Approximately(target.SilverReloadMultiplier, 0.85f), "직업별 견제 사격 적용 " + job + "/" + partner);
+            Check(Mathf.Approximately(target.SilverReloadMultiplier, 0.85f), "도형별 견제 사격 적용 " + shape + "/" + partner);
         }
 
         if (silver == SilverAugmentCatalog.Id.OpenWounds)
         {
             int beforeHeal = target.CurrentHealth;
             target.Heal(100);
-            Check(target.CurrentHealth - beforeHeal == 80, "직업별 상처 벌리기 회복 감소 " + job + "/" + partner);
+            Check(target.CurrentHealth - beforeHeal == 80, "도형별 상처 벌리기 회복 감소 " + shape + "/" + partner);
         }
 
         if (partner == (int)DiamondAugmentCatalog.Id.CombatAdaptation)
         {
-            Check(source.AdaptationStacks == 1, "다탄과 추가 피해의 성장 한 번 제한 " + job + "/" + silver);
+            Check(source.AdaptationStacks == 1, "다탄과 추가 피해의 성장 한 번 제한 " + shape + "/" + silver);
         }
 
         if (partner == (int)DiamondAugmentCatalog.Id.Vampirism)
         {
-            float scale = source.SelectedStartingAugment.UsesTriangleBullet ? 0.15f : 0.30f;
-            int expectedHeal = Mathf.Min(health.MaxHealth - sourceBefore, Mathf.FloorToInt(expected * scale));
+            int expectedHeal = Mathf.Min(health.MaxHealth - sourceBefore, Mathf.FloorToInt(expected * 0.30f));
             Check(health.CurrentHealth - sourceBefore == expectedHeal,
-                $"직업 조합 흡혈: {job}/{silver}, 실제 {health.CurrentHealth - sourceBefore}, 기대 {expectedHeal}");
+                $"도형 조합 흡혈: {shape}/{silver}, 실제 {health.CurrentHealth - sourceBefore}, 기대 {expectedHeal}");
         }
 
         ClearPlayers();
@@ -438,11 +416,11 @@ public static partial class SilverAugmentPlayModeVerification
     private static async Task VerifyMatrixDefensiveInteractions()
     {
         // 대상이 가진 회복과 보호막 및 자원 증강의 직접 상호작용 확인
-        for (int job = 1; job <= 4; job++)
+        for (int shape = 1; shape <= 3; shape++)
         {
-            PlayerRoomState source = SpawnPlayer(true, job);
+            PlayerRoomState source = SpawnPlayer(shape);
             Choose(source, SilverAugmentCatalog.Id.OpenWounds);
-            PlayerRoomState defender = SpawnPlayer(true, job);
+            PlayerRoomState defender = SpawnPlayer(shape);
             ChooseGold(defender, GoldAugmentCatalog.Id.Overhealing);
             ChooseDiamond(defender, DiamondAugmentCatalog.Id.Vampirism);
             var sourceHealth = source.GetComponent<WaitRoomPlayerHealth>();
@@ -451,15 +429,15 @@ public static partial class SilverAugmentPlayModeVerification
             Damage(defenderHealth, sourceHealth, 100);
             int before = defenderHealth.CurrentHealth;
             Damage(sourceHealth, defenderHealth, 100);
-            Check(defenderHealth.CurrentHealth - before == 24, "회복 감소와 흡혈의 실제 회복 합산 직업 " + job);
+            Check(defenderHealth.CurrentHealth - before == 24, "회복 감소와 흡혈의 실제 회복 합산 도형 " + shape);
             SetProperty(defenderHealth, "CurrentHealth", defenderHealth.MaxHealth);
             defenderHealth.Heal(100);
-            Check(defenderHealth.Shield == 40, "회복 감소 이후 과잉 회복 보호막 전환 직업 " + job);
+            Check(defenderHealth.Shield == 40, "회복 감소 이후 과잉 회복 보호막 전환 도형 " + shape);
             ClearPlayers();
 
-            source = SpawnPlayer(true, job);
+            source = SpawnPlayer(shape);
             Choose(source, SilverAugmentCatalog.Id.SuppressiveFire);
-            defender = SpawnPlayer(true, job);
+            defender = SpawnPlayer(shape);
             Choose(defender, SilverAugmentCatalog.Id.QuickReload);
             ChooseGold(defender, GoldAugmentCatalog.Id.HuntingMomentum);
             ChooseDiamond(defender, DiamondAugmentCatalog.Id.BreakEncirclement);
@@ -483,10 +461,10 @@ public static partial class SilverAugmentPlayModeVerification
             Invoke(shooting, "ReloadAmmo", Time.timeAsDouble);
             Check(defender.IsSurrounded && Mathf.Abs((float)(double)GetField(shooting, "reloadDuration") - 2f / (1.9f * 0.85f)) < 0.001f &&
                 Mathf.Abs(shooting.ReloadProgress - 0.5f) < 0.02f,
-                "견제 사격·신속 장전·사냥의 기세·포위 돌파 합산과 진행률 보존 직업 " + job);
+                "견제 사격·신속 장전·사냥의 기세·포위 돌파 합산과 진행률 보존 도형 " + shape);
             ClearPlayers();
 
-            source = SpawnPlayer(true, job);
+            source = SpawnPlayer(shape);
             Choose(source, SilverAugmentCatalog.Id.BarrierOffense);
             ChooseGold(source, GoldAugmentCatalog.Id.EmergencyBarrier);
             ChooseGold(source, GoldAugmentCatalog.Id.ShieldAmplification);
@@ -497,11 +475,11 @@ public static partial class SilverAugmentPlayModeVerification
             source.GoldAugments.Tick(runner.SimulationTime);
             Check(sourceHealth.Shield == Mathf.RoundToInt(Mathf.RoundToInt(sourceHealth.MaxHealth * 0.4f) * 1.5f) &&
                 Mathf.Approximately(source.SilverAugments.GetAttackMultiplier(3, 3), 1.12f),
-                "위기 방벽과 보호막 증폭의 방벽 공세 활성화 직업 " + job);
+                "위기 방벽과 보호막 증폭의 방벽 공세 활성화 도형 " + shape);
             Damage(sourceHealth, attacker, sourceHealth.Shield + sourceHealth.CurrentHealth);
             Check(sourceHealth.CurrentHealth == 1 && sourceHealth.Shield > 0 &&
                 Mathf.Approximately(source.SilverAugments.GetAttackMultiplier(3, 3), 1.12f),
-                "재기의 심장으로 생성된 보호막의 방벽 공세 유지 직업 " + job);
+                "재기의 심장으로 생성된 보호막의 방벽 공세 유지 도형 " + shape);
             ClearPlayers();
         }
 

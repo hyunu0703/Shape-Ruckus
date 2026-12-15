@@ -1,3 +1,4 @@
+using System.Collections;
 using System.Globalization;
 using TMPro;
 using UnityEngine;
@@ -28,6 +29,12 @@ public sealed class MainMenuUI : MonoBehaviour
     private int renderedSeconds = -1;
     private string renderedStatus;
 
+    // 도형 미선택 상태의 매칭 차단과 안내 문구
+    private const float SelectionNoticeDuration = 2f;
+    [SerializeField] private CharacterCatalog catalog;
+    [SerializeField] private GameObject selectionNotice;
+    private Coroutine selectionNoticeRoutine;
+
 
     // 계정 정보 라벨의 필수 참조 확인
     private void Awake()
@@ -36,7 +43,8 @@ public sealed class MainMenuUI : MonoBehaviour
         if (this.nicknameLabel == null || this.coinLabel == null || this.gemLabel == null ||
             this.matchingButton == null || this.matchingButtonLabel == null || this.matchingPanel == null ||
             this.matchingDetails == null || this.matchingStatusLabel == null ||
-            this.matchingCountLabel == null || this.matchingElapsedLabel == null)
+            this.matchingCountLabel == null || this.matchingElapsedLabel == null ||
+            this.catalog == null || this.selectionNotice == null)
         {
             Debug.LogError("MainMenuUI의 계정 정보 또는 매칭 UI 참조 누락", this);
             enabled = false;
@@ -90,6 +98,14 @@ public sealed class MainMenuUI : MonoBehaviour
             this.session.Changed -= RenderMatching;
             this.matchingButton.onClick.RemoveListener(OnMatchingClicked);
         }
+
+        // 비활성화로 중단된 안내가 다시 열릴 때 남지 않도록 정리
+        if (this.selectionNoticeRoutine != null)
+        {
+            StopCoroutine(this.selectionNoticeRoutine);
+            this.selectionNoticeRoutine = null;
+            this.selectionNotice.SetActive(false);
+        }
     }
 
 
@@ -115,7 +131,30 @@ public sealed class MainMenuUI : MonoBehaviour
             return;
         }
 
+        // 선택한 도형이 없으면 매칭 대신 선택 안내 표시
+        if (!this.catalog.HasSelectedCharacter)
+        {
+            if (this.selectionNoticeRoutine != null)
+            {
+                StopCoroutine(this.selectionNoticeRoutine);
+            }
+
+            this.selectionNoticeRoutine = StartCoroutine(ShowSelectionNotice());
+            return;
+        }
+
         await this.session.StartQuickMatchAsync();
+    }
+
+
+    // 도형 선택 안내를 일정 시간 표시
+    private IEnumerator ShowSelectionNotice()
+    {
+        // 반복 입력마다 마지막 입력 기준으로 표시 시간 갱신
+        this.selectionNotice.SetActive(true);
+        yield return new WaitForSecondsRealtime(SelectionNoticeDuration);
+        this.selectionNotice.SetActive(false);
+        this.selectionNoticeRoutine = null;
     }
 
 

@@ -79,8 +79,7 @@ public static partial class SilverAugmentPlayModeVerification
                 runner.TryGetPlayerObject(runner.LocalPlayer, out _), "빠른 매칭 경로의 GamePlay 초기화와 로컬 플레이어 생성");
             PlayerRoomState source = runner.GetPlayerObject(runner.LocalPlayer).GetComponent<PlayerRoomState>();
             Players.Add(source);
-            Check(source.TrySelectAugment(1, 4), "경기 시작 직업 선택으로 전투 입력 해제");
-            SetField(source, "lastAugmentSelectionFrame", -1);
+            Check(!source.BlocksCombatInput, "경기 시작 직후 전투 입력 허용");
             var shooting = source.GetComponent<WaitRoomPlayerShooting>();
             var movement = source.GetComponent<WaitRoomPlayerMovement>();
             var controls = source.GetComponent<WaitRoomTouchControls>();

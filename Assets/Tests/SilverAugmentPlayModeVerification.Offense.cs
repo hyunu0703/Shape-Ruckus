@@ -53,7 +53,7 @@ public static partial class SilverAugmentPlayModeVerification
         await Wait(1f);
         int before = target.CurrentHealth;
         await FireAndDrive(source.GetComponent<WaitRoomPlayerShooting>());
-        int expected = Mathf.RoundToInt(source.GetAttackDamage(source.SelectedStartingAugment.Damage) * 1.49f);
+        int expected = Mathf.RoundToInt(source.GetAttackDamage(source.SelectedShape.Damage) * 1.49f);
         Check(before - target.CurrentHealth == expected, "날카로운 탄환·여유로운 공세·방벽 공세·고정 포대의 실제 발사 합산");
 
         source.GetComponent<WaitRoomPlayerMovement>().TeleportForRespawn(Vector2.left);
@@ -109,9 +109,9 @@ public static partial class SilverAugmentPlayModeVerification
         Check(before - target.CurrentHealth == 100, "이차 피해에 일반 공격 전용 대상 배율 미적용");
         ClearPlayers();
 
-        // 짧은 사거리 직업의 무효 후보와 상위 사거리 증강 조합 확인
-        source = SpawnPlayer(true, 2);
-        Check(!source.IsSelectableAugment((int)SilverAugmentCatalog.Id.DistanceAdvantage), "사거리 4 직업의 거리의 이점 후보 제외");
+        // 짧은 사거리 도형의 무효 후보와 상위 사거리 증강 조합 확인
+        source = SpawnPlayer(1);
+        Check(!source.IsSelectableAugment((int)SilverAugmentCatalog.Id.DistanceAdvantage), "사거리 4 도형의 거리의 이점 후보 제외");
         ChooseGold(source, GoldAugmentCatalog.Id.LongRange);
         Check(source.IsSelectableAugment((int)SilverAugmentCatalog.Id.DistanceAdvantage), "장거리 사격으로 사거리 6 확보 시 후보 허용");
         ClearPlayers();

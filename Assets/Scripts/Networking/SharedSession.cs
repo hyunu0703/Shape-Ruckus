@@ -19,7 +19,7 @@ public sealed class SharedSession : MonoBehaviour, INetworkRunnerCallbacks
     private const string LobbyReturning = "로비로 돌아오는 중…";
 
     // 자동 매칭 요청과 MainMenu 표시 상태
-    private const string QuickMatchKind = "shape-quick-10-v3";
+    private const string QuickMatchKind = "shape-quick-10-v4";
     private const string QuickMatchStartKey = "quickStart";
     private const string QuickMatchRosterKey = "quickRoster";
     private const int UnsetQuickMatchStart = int.MinValue;

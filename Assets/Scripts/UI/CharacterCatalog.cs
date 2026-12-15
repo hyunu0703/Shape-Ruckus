@@ -34,11 +34,19 @@ public sealed class CharacterCatalog : MonoBehaviour
         // 도형에 저장된 표정 복원
         public void RestoreExpression(Sprite[] expressions)
         {
+            // 저장 순서를 미리보기 오버레이에 반영
+            this.expressionIndex = GetSavedExpressionIndex(expressions);
+            this.expressionOverlay.sprite = expressions[this.expressionIndex];
+        }
+
+
+        // 도형에 저장된 표정 순서 조회
+        public int GetSavedExpressionIndex(Sprite[] expressions)
+        {
             // 이름으로 저장된 표정 검색 및 누락 시 목록 첫 표정 사용
             string spriteName = PlayerPrefs.GetString(this.expressionPreferenceKey);
             int savedIndex = System.Array.FindIndex(expressions, expression => expression.name == spriteName);
-            this.expressionIndex = Mathf.Max(savedIndex, 0);
-            this.expressionOverlay.sprite = expressions[this.expressionIndex];
+            return Mathf.Max(savedIndex, 0);
         }
 
 
@@ -68,6 +76,7 @@ public sealed class CharacterCatalog : MonoBehaviour
     private bool isReady;
 
     // 확정 선택과 현재 미리보기의 표정 조작
+    private const string SelectionPreferenceKey = "CharacterCatalog.SelectedCharacter";
     private const int NoCharacterSelected = -1;
     [SerializeField] private PressFeedbackButton selectButton;
     [SerializeField] private TMP_Text selectButtonLabel;
@@ -81,6 +90,7 @@ public sealed class CharacterCatalog : MonoBehaviour
     private Color unselectedCharacterColor;
     private Color unselectedDepthColor;
     private int selectedIndex = NoCharacterSelected;
+    internal bool HasSelectedCharacter => this.selectedIndex != NoCharacterSelected;
 
     // 메인 메뉴 기준 해상도와 안쪽 배치 영역
     private const float ReferenceWidth = 1280f;
@@ -102,6 +112,35 @@ public sealed class CharacterCatalog : MonoBehaviour
     {
         // 도감의 직렬화 순서 그대로 상점 진열에 전달
         return this.expressions[index];
+    }
+
+
+    // 전투 캐릭터와 공유하는 도형 원본 조회
+    internal Sprite GetShapeSprite(int index)
+    {
+        // 도감의 초상화와 같은 이미지 전달
+        return this.entries[index].Portrait.sprite;
+    }
+
+
+    // 초상화 크기를 1로 본 도형별 표정 위치 조회
+    internal Vector2 GetExpressionOffset(int index)
+    {
+        // 도감에서 맞춘 얼굴 위치를 다른 표시 크기에도 같은 비율로 전달
+        var entry = this.entries[index];
+        return entry.ExpressionOverlay.rectTransform.anchoredPosition / entry.Portrait.rectTransform.sizeDelta;
+    }
+
+
+    // 화면 생성 없이 저장된 선택 도형과 표정 순서 조회
+    internal bool TryGetSavedSelection(out int characterIndex, out int expressionIndex)
+    {
+        // 미선택과 범위를 벗어난 저장값은 실패와 첫 도형으로 전달
+        characterIndex = PlayerPrefs.GetInt(SelectionPreferenceKey, NoCharacterSelected);
+        bool hasSelection = characterIndex >= 0 && characterIndex < this.entries.Length;
+        characterIndex = hasSelection ? characterIndex : 0;
+        expressionIndex = this.entries[characterIndex].GetSavedExpressionIndex(this.expressions);
+        return hasSelection;
     }
 
 
@@ -156,6 +195,13 @@ public sealed class CharacterCatalog : MonoBehaviour
         foreach (var entry in this.entries)
         {
             entry.RestoreExpression(this.expressions);
+        }
+
+        // 이전에 확정한 도형을 선택 상태와 첫 미리보기로 복원
+        if (TryGetSavedSelection(out int savedCharacter, out _))
+        {
+            this.selectedIndex = savedCharacter;
+            this.previewIndex = savedCharacter;
         }
 
         // 보유 표정 목록에서 선택 요청을 받을 패널 구성
@@ -347,6 +393,10 @@ public sealed class CharacterCatalog : MonoBehaviour
         // 목록에서 한 캐릭터만 확정 상태로 보관
         this.selectedIndex = this.previewIndex;
         RenderSelection();
+
+        // 게임 씬과 다음 실행에서 사용할 선택 저장
+        PlayerPrefs.SetInt(SelectionPreferenceKey, this.selectedIndex);
+        PlayerPrefs.Save();
     }
 
 

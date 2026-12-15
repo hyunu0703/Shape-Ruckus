@@ -81,9 +81,6 @@ public static partial class SilverAugmentPlayModeVerification
         view.Bind(null);
         UnityEngine.Object.Destroy(canvas);
         ClearPlayers();
-        player = SpawnPlayer(true, 1);
-        Check(!player.IsSelectableAugment((int)DiamondAugmentCatalog.Id.TwinProjectiles), "즉발 직업의 무효 쌍발 사격 후보 제외");
-        ClearPlayers();
     }
 
 
@@ -101,7 +98,7 @@ public static partial class SilverAugmentPlayModeVerification
         var shooting = source.GetComponent<WaitRoomPlayerShooting>();
         PositionPair(source, target);
         await Wait(0.15f);
-        int baseDamage = source.GetAttackDamage(source.SelectedStartingAugment.Damage);
+        int baseDamage = source.GetAttackDamage(source.SelectedShape.Damage);
         int flat = Mathf.RoundToInt(source.GetComponent<WaitRoomPlayerHealth>().MaxHealth * 0.05f);
         int before = target.CurrentHealth;
         await FireAndDrive(shooting);
@@ -109,11 +106,11 @@ public static partial class SilverAugmentPlayModeVerification
         Check(before - target.CurrentHealth == expected, $"쌍발 100%+60% 피해와 체력 추가 피해 총량 보존 actual={before - target.CurrentHealth}, expected={expected}");
         Check(source.AdaptationStacks == 1 && shooting.AmmoCount == 2 && shooting.ReloadProgress >= 0.5f,
             "쌍발 명중에서 전투 적응과 적중 충전 각 한 번 발동");
-        Check(source.GetAttackDamage(source.SelectedStartingAugment.Damage) == Mathf.RoundToInt(baseDamage * 1.01f),
+        Check(source.GetAttackDamage(source.SelectedShape.Damage) == Mathf.RoundToInt(baseDamage * 1.01f),
             "전투 적응의 기본 공격력 기준 성장");
         ClearPlayers();
 
-        source = SpawnPlayer(true, 2);
+        source = SpawnPlayer(1);
         ChooseDiamond(source, DiamondAugmentCatalog.Id.TwinProjectiles);
         ChooseGold(source, GoldAugmentCatalog.Id.HealthPower);
         Choose(source, SilverAugmentCatalog.Id.OpeningRound);
@@ -121,12 +118,12 @@ public static partial class SilverAugmentPlayModeVerification
         target.SetMaxHealth(100000);
         PositionPair(source, target, 1.5f);
         await Wait(0.15f);
-        baseDamage = source.GetAttackDamage(source.SelectedStartingAugment.Damage);
+        baseDamage = source.GetAttackDamage(source.SelectedShape.Damage);
         flat = Mathf.RoundToInt(source.GetComponent<WaitRoomPlayerHealth>().MaxHealth * 0.05f);
         before = target.CurrentHealth;
         await FireAndDrive(source.GetComponent<WaitRoomPlayerShooting>());
         expected = (Mathf.RoundToInt(baseDamage * 1.1f) + Mathf.RoundToInt(baseDamage * 1.1f * 0.6f)) * 3 + flat;
-        Check(before - target.CurrentHealth == expected, "산탄 3쌍의 기존 각도 유지와 고정 피해 총량 보존");
+        Check(before - target.CurrentHealth == expected, "점사 3쌍의 고정 피해 총량 보존");
         ClearPlayers();
     }
 
@@ -145,7 +142,7 @@ public static partial class SilverAugmentPlayModeVerification
         target.SetMaxHealth(100000);
         PositionPair(source, target);
         await Wait(0.15f);
-        int baseDamage = source.GetAttackDamage(source.SelectedStartingAugment.Damage);
+        int baseDamage = source.GetAttackDamage(source.SelectedShape.Damage);
         int before = target.CurrentHealth;
         await FireAndDrive(shooting);
         Check(shooting.AmmoCapacity == 1 && before - target.CurrentHealth == Mathf.RoundToInt(baseDamage * 2.25f),
@@ -170,7 +167,7 @@ public static partial class SilverAugmentPlayModeVerification
         target.SetMaxHealth(100000);
         PositionPair(source, target);
         await Wait(3.2f);
-        baseDamage = source.GetAttackDamage(source.SelectedStartingAugment.Damage);
+        baseDamage = source.GetAttackDamage(source.SelectedShape.Damage);
         before = target.CurrentHealth;
         await FireAndDrive(shooting);
         Check(shooting.AmmoCount == 1 && before - target.CurrentHealth == Mathf.RoundToInt(baseDamage * 2.85f),
@@ -220,7 +217,7 @@ public static partial class SilverAugmentPlayModeVerification
         PositionPair(source, target);
         await Wait(0.15f);
         before = target.CurrentHealth;
-        int baseDamage = source.GetAttackDamage(source.SelectedStartingAugment.Damage);
+        int baseDamage = source.GetAttackDamage(source.SelectedShape.Damage);
         await FireAndDrive(source.GetComponent<WaitRoomPlayerShooting>());
         Check(before - target.CurrentHealth == baseDamage + 28, "방패 축전기 실제 흡수량 40%의 다음 공격 방출");
         before = health.CurrentHealth;
@@ -339,7 +336,7 @@ public static partial class SilverAugmentPlayModeVerification
         SetProperty(health, "CurrentHealth", health.MaxHealth / 2);
         int before = target.CurrentHealth;
         int healthBefore = health.CurrentHealth;
-        int baseDamage = source.GetAttackDamage(source.SelectedStartingAugment.Damage);
+        int baseDamage = source.GetAttackDamage(source.SelectedShape.Damage);
 
         for (int hit = 0; hit < 3; hit++)
         {
@@ -356,7 +353,7 @@ public static partial class SilverAugmentPlayModeVerification
             DiamondHit(target, source, 1);
         }
 
-        Check(source.AdaptationStacks == 30 && source.GetAttackDamage(source.SelectedStartingAugment.Damage) == Mathf.RoundToInt(baseDamage * 1.3f),
+        Check(source.AdaptationStacks == 30 && source.GetAttackDamage(source.SelectedShape.Damage) == Mathf.RoundToInt(baseDamage * 1.3f),
             "전투 적응 30중첩 상한과 복리 없는 공격력 증가");
         ClearPlayers();
 

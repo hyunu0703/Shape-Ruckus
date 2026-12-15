@@ -281,18 +281,14 @@ public static partial class SilverAugmentPlayModeVerification
     private static async Task VerifySelection()
     {
         // 프리팹 폰트와 기존 선택창의 버튼 및 코루틴 재사용
-        PlayerRoomState player = SpawnPlayer(false);
+        PlayerRoomState player = SpawnPlayer();
         var canvasObject = new GameObject("Silver Verification Canvas", typeof(Canvas));
         canvasObject.GetComponent<Canvas>().renderMode = RenderMode.ScreenSpaceOverlay;
         TMP_FontAsset font = (TMP_FontAsset)GetField(player.GetComponent<WaitRoomPlayerHud>(), "nicknameFont");
         var view = new AugmentSelectionView(canvasObject.transform, session, font);
         view.Bind(player);
         await Wait(0.35f);
-        FindButton(canvasObject, "증강 4").onClick.Invoke();
-        await Wait(0.3f);
-        Check(player.GetPendingAugmentLevel() == 0 &&
-            player.SelectedStartingAugment.Name == PlayerRoomState.GetStartingAugment(4).Name,
-            "시작 직업 카드 선택 및 입력 잠금 해제");
+        Check(player.GetPendingAugmentLevel() == 0 && !player.BlocksCombatInput, "직업 선택 없이 시작 직후 조작 가능");
 
         // 기존 경험치 경로로 3레벨 증강창 진입
         player.AddExperience();
@@ -331,18 +327,6 @@ public static partial class SilverAugmentPlayModeVerification
         view.Bind(null);
         UnityEngine.Object.Destroy(canvasObject);
         ClearPlayers();
-
-        // 즉발 직업의 무효 투사체 속도 증강 제외
-        PlayerRoomState triangle = SpawnPlayer(true, 1);
-        SetProperty(triangle, "ConfirmedLevelIndex", 2);
-
-        for (int option = 1; option <= 3; option++)
-        {
-            Check(triangle.GetAugmentOption(3, option) != (int)SilverAugmentCatalog.Id.SteadyAim,
-                "즉발 직업의 안정된 조준 후보 제외 " + option);
-        }
-
-        ClearPlayers();
     }
 
 
@@ -360,7 +344,7 @@ public static partial class SilverAugmentPlayModeVerification
             Mathf.Approximately(state.GetAttackMultiplier(1, 3), 1.15f), "첫 탄과 마지막 탄 피해 배율");
         Check(Mathf.Approximately(state.GetProjectileSpeedMultiplier(), 1.15f), "안정된 조준 투사체 배율");
         var shooting = source.GetComponent<WaitRoomPlayerShooting>();
-        var target = SpawnPlayer(true, 1).GetComponent<WaitRoomPlayerHealth>();
+        var target = SpawnPlayer().GetComponent<WaitRoomPlayerHealth>();
         source.GetComponent<WaitRoomPlayerMovement>().TeleportForRespawn(Vector2.zero);
         target.GetComponent<WaitRoomPlayerMovement>().TeleportForRespawn(new Vector2(3f, 0f));
         await Wait(0.15f);
@@ -369,7 +353,7 @@ public static partial class SilverAugmentPlayModeVerification
         // Single 모드의 StateAuthority=None 차이를 시험 어댑터에서만 보완
         shooting.enabled = false;
         await DriveShooting(shooting, 0.5f);
-        int expected = Mathf.RoundToInt(source.GetAttackDamage(source.SelectedStartingAugment.Damage) * 1.10f);
+        int expected = Mathf.RoundToInt(source.GetAttackDamage(source.SelectedShape.Damage) * 1.10f);
         Check(before - target.CurrentHealth == expected,
             $"실제 일반 공격 투사체의 첫 탄 피해와 명중 승인 actual={before - target.CurrentHealth}, expected={expected}, " +
             $"control={shooting.HasLocalControl}, authority={source.Object.StateAuthority}, local={runner.LocalPlayer}, " +
@@ -618,7 +602,7 @@ public static partial class SilverAugmentPlayModeVerification
         await Wait(0.3f);
         Check(player.HasGoldAugment(GoldAugmentCatalog.Id.LongRange), "실제 골드 카드 선택 반영");
         float range = (float)GetProperty(player.GetComponent<WaitRoomPlayerShooting>(), "AttackRange");
-        Check(Mathf.Approximately(range, player.SelectedStartingAugment.Range + 2f), "장거리 사격 사거리 증가");
+        Check(Mathf.Approximately(range, player.SelectedShape.Range + 2f), "장거리 사격 사거리 증가");
         view.Bind(null);
         UnityEngine.Object.Destroy(canvasObject);
         ClearPlayers();
@@ -668,12 +652,12 @@ public static partial class SilverAugmentPlayModeVerification
         Check(health.IsDead && blastTarget.IsDead && source.FeastStacks == 1,
             "사망 폭발의 마무리 일격 증폭과 처치 후 포식 성장 영구 중첩");
         ClearPlayers();
-        source = SpawnPlayer(true, 2);
+        source = SpawnPlayer(1);
         ChooseGold(source, GoldAugmentCatalog.Id.HealthPower);
         ChooseGold(source, GoldAugmentCatalog.Id.AttackPreparation);
         Choose(source, SilverAugmentCatalog.Id.OpeningRound);
         ChooseGold(source, GoldAugmentCatalog.Id.FocusFire);
-        var target = SpawnPlayer(true, 1).GetComponent<WaitRoomPlayerHealth>();
+        var target = SpawnPlayer().GetComponent<WaitRoomPlayerHealth>();
         target.SetMaxHealth(100000);
         var shooting = source.GetComponent<WaitRoomPlayerShooting>();
         source.GetComponent<WaitRoomPlayerMovement>().TeleportForRespawn(Vector2.zero);
@@ -683,7 +667,7 @@ public static partial class SilverAugmentPlayModeVerification
         Invoke(shooting, "TryStartBurst", Time.timeAsDouble, Vector2.right);
         shooting.enabled = false;
         await DriveShooting(shooting, 0.6f);
-        int baseDamage = source.GetAttackDamage(source.SelectedStartingAugment.Damage);
+        int baseDamage = source.GetAttackDamage(source.SelectedShape.Damage);
         int flat = Mathf.RoundToInt(source.GetComponent<WaitRoomPlayerHealth>().MaxHealth * 0.05f);
         int expected = Mathf.RoundToInt(baseDamage * 1.45f) * 3 + flat;
         Check(targetBefore - target.CurrentHealth == expected,
@@ -691,9 +675,9 @@ public static partial class SilverAugmentPlayModeVerification
         Check(Mathf.Approximately(source.GoldAugments.BeginNormalAttack(runner.SimulationTime).DamageBonus, 0f),
             "공격 준비 다음 공격 소비");
         Check(Mathf.Approximately(source.GoldAugments.BeginNormalAttack(runner.SimulationTime).FocusBonus, 0.05f),
-            "산탄 세 발 명중을 집중 사격 한 중첩으로 계산");
+            "점사 세 발 명중을 집중 사격 한 중첩으로 계산");
 
-        // 다음 실제 산탄에 이전 공격의 집중 배율을 동일하게 고정
+        // 다음 실제 점사에 이전 공격의 집중 배율을 동일하게 고정
         targetBefore = target.CurrentHealth;
         shooting.enabled = true;
         Invoke(shooting, "TryStartBurst", Time.timeAsDouble, Vector2.right);
@@ -871,22 +855,25 @@ public static partial class SilverAugmentPlayModeVerification
 
 
     // 실제 프리팹을 생성하고 선택 및 자동 회복의 시험 조건 구성
-    private static PlayerRoomState SpawnPlayer(bool chooseStarting = true, int startingOption = 4)
+    private static PlayerRoomState SpawnPlayer(int shape = 2)
     {
         // 기존 초기화와 스폰 콜백을 그대로 사용하는 오프라인 플레이어 생성
         NetworkObject instance = runner.Spawn(prefab, new Vector3(20f + Players.Count * 5f, 0f),
-            onBeforeSpawned: (source, obj) => obj.GetComponent<PlayerRoomState>().Initialize(source.LocalPlayer));
+            onBeforeSpawned: (source, obj) => InitializePlayer(source, obj, shape));
         var player = instance.GetComponent<PlayerRoomState>();
         SetField(instance.GetComponent<WaitRoomPlayerHealth>(), "regeneratesHealth", false);
         Players.Add(player);
-
-        if (chooseStarting)
-        {
-            Check(player.TrySelectAugment(1, startingOption), "시험 직업 선택");
-            SetField(player, "lastAugmentSelectionFrame", -1);
-        }
-
         return player;
+    }
+
+
+    // 저장된 메뉴 선택과 무관한 시험 도형 지정
+    private static void InitializePlayer(NetworkRunner owner, NetworkObject instance, int shape)
+    {
+        // 기존 식별 초기화 뒤 스폰 전 도형만 교체
+        var player = instance.GetComponent<PlayerRoomState>();
+        player.Initialize(owner.LocalPlayer);
+        SetProperty(player, "ShapeNumber", shape);
     }
 
 
