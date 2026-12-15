@@ -24,6 +24,7 @@ public sealed class WaitRoomPlayerHealth : NetworkBehaviour
     private WaitRoomPlayerMovement movement;
     private Vector2 initialPosition;
     private readonly List<WaitRoomPlayerHealth> respawnSources = new();
+    private readonly List<Vector2> respawnEnemyPositions = new(SharedSession.MaxPlayers);
 
     // 무피격 대기와 주기 회복
     private const float RecoveryDelay = 3f;
@@ -296,8 +297,18 @@ public sealed class WaitRoomPlayerHealth : NetworkBehaviour
 
         if (hasRespawnPoint)
         {
-            // 게임 씬에서는 이미지에 배치된 15개 부활점 중 한 곳 사용
-            position = this.session.CurrentMap.GetRespawnPosition();
+            // 게임 씬에서는 살아 있는 적의 위치를 전달해 떨어진 부활점 사용
+            this.respawnEnemyPositions.Clear();
+
+            foreach (WaitRoomPlayerHealth source in this.respawnSources)
+            {
+                if (source != this && source.IsPlayer && source.IsInWaitRoom && !source.IsDead)
+                {
+                    this.respawnEnemyPositions.Add(source.CombatPosition);
+                }
+            }
+
+            position = this.session.CurrentMap.GetRespawnPosition(this.respawnEnemyPositions);
         }
 
         foreach (WaitRoomPlayerHealth source in this.respawnSources)

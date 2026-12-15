@@ -1,3 +1,4 @@
+using System.Collections.Generic;
 using UnityEngine;
 
 /// <summary>
@@ -9,8 +10,11 @@ public sealed class GamePlayMap : MonoBehaviour
     [SerializeField] private Transform[] startPoints;
     [SerializeField] private Transform[] respawnPoints;
 
+    // 부활 직후 공격받지 않도록 적과 확보할 거리
+    private const float SafeRespawnDistance = 10f;
+
     // 맵 경계와 이동 및 탄환을 막는 바위
-    [SerializeField] private float mapSize = 64f;
+    [SerializeField] private float mapSize = 48f;
     [SerializeField] private BoxCollider2D[] rocks;
     private const float ContactMargin = 0.01f;
 
@@ -27,13 +31,13 @@ public sealed class GamePlayMap : MonoBehaviour
     private void Awake()
     {
         // 누락된 지점으로 플레이어가 생성되지 않도록 설정 오류 기록
-        if (this.mapSize <= 0f || this.startPoints == null || this.startPoints.Length != 15 ||
-            this.respawnPoints == null || this.respawnPoints.Length != 15 || this.rocks == null ||
+        if (this.mapSize <= 0f || this.startPoints == null || this.startPoints.Length < SharedSession.MaxPlayers ||
+            this.respawnPoints == null || this.respawnPoints.Length == 0 || this.rocks == null ||
             System.Array.Exists(this.startPoints, point => point == null) ||
             System.Array.Exists(this.respawnPoints, point => point == null) ||
             System.Array.Exists(this.rocks, rock => rock == null))
         {
-            Debug.LogError("GamePlayMap의 맵 크기 또는 시작점 15곳, 부활점 15곳, 바위 참조 오류", this);
+            Debug.LogError($"GamePlayMap의 맵 크기 또는 시작점 {SharedSession.MaxPlayers}곳 이상, 부활점, 바위 참조 오류", this);
             enabled = false;
             return;
         }
@@ -152,11 +156,41 @@ public sealed class GamePlayMap : MonoBehaviour
         return this.botNavigation;
     }
 
-    // 이미지에 배치된 부활 지점 중 한 곳 선택
-    internal Vector2 GetRespawnPosition()
+    // 적과 안전 거리를 둔 부활 지점 중 한 곳 선택
+    internal Vector2 GetRespawnPosition(List<Vector2> enemyPositions)
     {
+        // 안전한 지점이 없을 때 사용할 가장 먼 지점도 함께 기록
+        Vector2 farthestPoint = default;
+        float farthestDistance = -1f;
+        Vector2 safePoint = default;
+        int safeCount = 0;
+
+        foreach (Transform point in this.respawnPoints)
+        {
+            // 적이 없으면 모든 지점을 안전한 후보로 처리
+            Vector2 position = point.position;
+            float nearestEnemy = float.PositiveInfinity;
+
+            foreach (Vector2 enemyPosition in enemyPositions)
+            {
+                nearestEnemy = Mathf.Min(nearestEnemy, (enemyPosition - position).sqrMagnitude);
+            }
+
+            if (nearestEnemy > farthestDistance)
+            {
+                farthestDistance = nearestEnemy;
+                farthestPoint = position;
+            }
+
+            // 추가 목록 없이 안전한 후보마다 같은 선택 확률 유지
+            if (nearestEnemy >= SafeRespawnDistance * SafeRespawnDistance && Random.Range(0, ++safeCount) == 0)
+            {
+                safePoint = position;
+            }
+        }
+
         // 부활 권한을 가진 플레이어가 선택한 위치를 기존 이동 상태로 복제
-        return this.respawnPoints[Random.Range(0, this.respawnPoints.Length)].position;
+        return safeCount > 0 ? safePoint : farthestPoint;
     }
 
 
