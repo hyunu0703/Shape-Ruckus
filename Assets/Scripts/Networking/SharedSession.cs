@@ -38,6 +38,9 @@ public sealed class SharedSession : MonoBehaviour, INetworkRunnerCallbacks
         this.isRestoringQuickMatchLobby ? "로비에 다시 연결 중…" : this.quickMatchError;
     public bool IsQuickMatching => this.quickMatchCancellation != null;
     internal bool CanStartQuickMatch => !this.isDestroyed && !this.isRecoveringExpiredAuth && enabled && HasNickname &&
+#if UNITY_EDITOR || UNITY_WEBGL
+        !this.auth.UsesFirebaseEmulator &&
+#endif
         CurrentScreen == Screen.Lobby && !IsSceneLoading && (!this.isBusy || this.isOpeningLobby);
     public bool IsQuickMatchPreparing => IsQuickMatching &&
         (IsSceneLoading || this.hasPublishedQuickMatchRoster || HasQuickMatchRoster);
@@ -994,6 +997,16 @@ public sealed class SharedSession : MonoBehaviour, INetworkRunnerCallbacks
     // 별도 GameObject의 새 Runner 생성 및 Shared 로비 접속
     private async Task JoinLobbyAsync()
     {
+#if UNITY_EDITOR || UNITY_WEBGL
+        // 로컬 Firebase 테스트 계정으로 Photon 접속 방지
+        if (this.auth.UsesFirebaseEmulator)
+        {
+            Status = "Firebase Emulator 상점 테스트 중";
+            NotifyChanged();
+            return;
+        }
+#endif
+
         // 이미 파괴된 관리 객체의 후속 연결 생성 차단
         if (this.isDestroyed || !HasNickname)
         {

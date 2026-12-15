@@ -1,4 +1,7 @@
 mergeInto(LibraryManager.library, {
+    SRAuthUsesFirebaseEmulator: function() {
+        return window.ShapeRuckusAuth && window.ShapeRuckusAuth.usesFirebaseEmulator ? 1 : 0;
+    },
     SRAuthRequest: function(receiver, request, action, payload) {
         var target = UTF8ToString(receiver);
         var operation = UTF8ToString(action);

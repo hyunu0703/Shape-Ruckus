@@ -10,7 +10,7 @@ using UnityEngine.UI;
 /// 메인 메뉴의 상점 화면 전환과 캐릭터 및 표정 미리보기
 /// </summary>
 [RequireComponent(typeof(Canvas))]
-public sealed class MainMenuShop : MonoBehaviour
+public sealed partial class MainMenuShop : MonoBehaviour
 {
     // 메인 메뉴와 씬에 배치된 상점의 화면 전환
     [SerializeField] private Button shopButton;
@@ -74,6 +74,9 @@ public sealed class MainMenuShop : MonoBehaviour
         // 에디터에서 켜 둔 상점도 메인 메뉴부터 시작하도록 초기화
         this.shop.SetActive(false);
         ConnectShop();
+#if UNITY_EDITOR || UNITY_WEBGL
+        ConnectPrototypeShop();
+#endif
         Subscribe();
     }
 
@@ -198,7 +201,11 @@ public sealed class MainMenuShop : MonoBehaviour
     private void Update()
     {
         // 닫힌 상점에서는 메인 메뉴 도감의 단축키에 개입하지 않도록 중단
-        if (!this.shop.activeSelf)
+        if (!this.shop.activeSelf
+#if UNITY_EDITOR || UNITY_WEBGL
+            || (this.prototypeDialog != null && this.prototypeDialog.activeSelf)
+#endif
+           )
         {
             return;
         }

@@ -35,6 +35,10 @@ public sealed partial class StartAuthSession : MonoBehaviour
         public string email;
         public string password;
         public string nickname;
+#if UNITY_EDITOR || UNITY_WEBGL
+        public string offer;
+        public string requestId;
+#endif
     }
 
     /// <summary>브라우저 응답과 요청 세대 확인 데이터</summary>

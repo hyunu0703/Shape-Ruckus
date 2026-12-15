@@ -20,6 +20,17 @@ public sealed partial class StartAuthSession
     private UnityWebRequest desktopRequest;
     private bool isDesktopRequestPending;
 
+#if UNITY_EDITOR
+    // 에디터에서 명시적으로 선택한 로컬 Firebase 연결
+    private const string PrototypePreference = "ShapeRuckus.UseFirebaseEmulator";
+    private const string PrototypeMenu = "Shape Ruckus/Use Firebase Emulator";
+    private const string PrototypeProject = "demo-shape-ruckus-auth";
+    private const string LocalAuthUrl = "http://127.0.0.1:9099/";
+    private const string LocalFirestoreProjectsUrl = "http://127.0.0.1:8080/v1/projects/";
+    private const string PrototypeShopUrl = "http://127.0.0.1:5001/" + PrototypeProject + "/asia-northeast3/prototypeShop";
+    internal bool UsesFirebaseEmulator { get; private set; }
+#endif
+
     /// <summary>Firebase 이메일 인증과 프로필 갱신에서 공유하는 응답 필드</summary>
     [Serializable]
     private sealed class FirebaseAccount
@@ -110,6 +121,18 @@ public sealed partial class StartAuthSession
     // Start 화면에 설정한 Firebase 공개 키 적용
     internal void ConfigureDesktop(string apiKey, string projectId)
     {
+#if UNITY_EDITOR
+        // Play Mode 시작 전에 선택한 환경으로 인증과 지갑을 함께 연결
+        UsesFirebaseEmulator = UnityEditor.EditorPrefs.GetBool(PrototypePreference);
+
+        if (UsesFirebaseEmulator)
+        {
+            this.desktopApiKey = "emulator";
+            this.desktopProjectId = PrototypeProject;
+            return;
+        }
+#endif
+
         // URL에 사용하기 전 Inspector 입력 공백 정리
         this.desktopApiKey = apiKey?.Trim();
         this.desktopProjectId = projectId?.Trim();
@@ -142,6 +165,9 @@ public sealed partial class StartAuthSession
                 "login" => await RequestDesktopAccountAsync(payload, false, requestId),
                 "nickname" => await UpdateDesktopNicknameAsync(payload.nickname, requestId),
                 BalanceAction => await ReadDesktopWalletAsync(requestId),
+#if UNITY_EDITOR
+                PrototypeGrantAction => await RequestPrototypeGrantAsync(payload, requestId),
+#endif
                 _ => throw new InvalidOperationException("INVALID_INPUT")
             };
         }
@@ -184,7 +210,7 @@ public sealed partial class StartAuthSession
         payload.password = null;
         string operation = register ? "signUp" : "signInWithPassword";
         Task<FirebaseAccount> response = PostDesktopAsync<FirebaseAccount>(
-            AccountsUrl + operation, JsonUtility.ToJson(credentials), "application/json", requestId);
+            DesktopAccountsUrl + operation, JsonUtility.ToJson(credentials), "application/json", requestId);
         credentials.password = null;
         FirebaseAccount account = await response;
 
@@ -212,7 +238,7 @@ public sealed partial class StartAuthSession
         string idToken = await RefreshDesktopTokenAsync(uid, requestId);
         var update = new FirebaseProfileUpdate { idToken = idToken, displayName = nickname };
         FirebaseAccount account = await PostDesktopAsync<FirebaseAccount>(
-            AccountsUrl + "update", JsonUtility.ToJson(update), "application/json", requestId);
+            DesktopAccountsUrl + "update", JsonUtility.ToJson(update), "application/json", requestId);
 
         if (account.localId != uid || account.displayName != nickname)
         {
@@ -235,7 +261,7 @@ public sealed partial class StartAuthSession
 
         string form = "grant_type=refresh_token&refresh_token=" + UnityWebRequest.EscapeURL(this.desktopRefreshToken);
         FirebaseToken token = await PostDesktopAsync<FirebaseToken>(
-            TokenUrl, form, "application/x-www-form-urlencoded", requestId);
+            DesktopTokenUrl, form, "application/x-www-form-urlencoded", requestId);
 
         if (token.user_id != uid || string.IsNullOrEmpty(token.id_token) || string.IsNullOrEmpty(token.refresh_token))
         {
@@ -258,7 +284,7 @@ public sealed partial class StartAuthSession
 
         string uid = Uid;
         string idToken = await RefreshDesktopTokenAsync(uid, requestId);
-        string collection = FirestoreProjectsUrl + Uri.EscapeDataString(this.desktopProjectId) +
+        string collection = DesktopFirestoreProjectsUrl + Uri.EscapeDataString(this.desktopProjectId) +
             "/databases/(default)/documents/wallets";
         string document = collection + "/" + Uri.EscapeDataString(uid);
         var (status, data) = await RequestDesktopWalletAsync(document, idToken, requestId);
@@ -282,6 +308,18 @@ public sealed partial class StartAuthSession
 
         return new Reply { uid = uid, coins = data.fields.coins?.integerValue, gems = data.fields.gems?.integerValue };
     }
+
+
+    // 현재 세션에 고정된 Firebase REST 경로
+#if UNITY_EDITOR
+    private string DesktopAccountsUrl => UsesFirebaseEmulator ? LocalAuthUrl + "identitytoolkit.googleapis.com/v1/accounts:" : AccountsUrl;
+    private string DesktopTokenUrl => UsesFirebaseEmulator ? LocalAuthUrl + "securetoken.googleapis.com/v1/token" : TokenUrl;
+    private string DesktopFirestoreProjectsUrl => UsesFirebaseEmulator ? LocalFirestoreProjectsUrl : FirestoreProjectsUrl;
+#else
+    private const string DesktopAccountsUrl = AccountsUrl;
+    private const string DesktopTokenUrl = TokenUrl;
+    private const string DesktopFirestoreProjectsUrl = FirestoreProjectsUrl;
+#endif
 
 
     // Firebase ID 토큰을 헤더로 전달하여 재화 문서 읽기 또는 생성

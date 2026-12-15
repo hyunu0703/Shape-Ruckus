@@ -1,8 +1,14 @@
 /* Public Firebase Web configuration is loaded separately for each build. */
 window.ShapeRuckusAuthConfig = window.ShapeRuckusAuthConfig || null;
 (() => {
-    const accountsUrl = 'https://identitytoolkit.googleapis.com/v1/accounts:';
-    const tokenUrl = 'https://securetoken.googleapis.com/v1/token';
+    const usesFirebaseEmulator = window.location?.origin === 'http://127.0.0.1:8000' &&
+        new URLSearchParams(window.location.search).get('prototypeShop') === '1';
+    const emulatorProject = 'demo-shape-ruckus-auth';
+    const localAuth = 'http://127.0.0.1:9099/';
+    const accountsUrl = (usesFirebaseEmulator ? localAuth : 'https://') + 'identitytoolkit.googleapis.com/v1/accounts:';
+    const tokenUrl = (usesFirebaseEmulator ? localAuth : 'https://') + 'securetoken.googleapis.com/v1/token';
+    const firestoreProjectsUrl = (usesFirebaseEmulator ? 'http://127.0.0.1:8080' : 'https://firestore.googleapis.com') + '/v1/projects/';
+    const prototypeShopUrl = 'http://127.0.0.1:5001/' + emulatorProject + '/asia-northeast3/prototypeShop';
     const errorCodes = new Map([
         ['EMAIL_EXISTS', 'EMAIL_TAKEN'],
         ['INVALID_EMAIL', 'INVALID_EMAIL'],
@@ -54,7 +60,7 @@ window.ShapeRuckusAuthConfig = window.ShapeRuckusAuthConfig || null;
 
     async function readWallet(projectId, uid, idToken, signal) {
         if (typeof projectId !== 'string' || !projectId.trim()) throw { code: 'CONFIG_ERROR' };
-        const collection = 'https://firestore.googleapis.com/v1/projects/' +
+        const collection = firestoreProjectsUrl +
             encodeURIComponent(projectId.trim()) + '/databases/(default)/documents/wallets';
         const document = collection + '/' + encodeURIComponent(uid);
         const options = {
@@ -78,6 +84,7 @@ window.ShapeRuckusAuthConfig = window.ShapeRuckusAuthConfig || null;
     }
 
     window.ShapeRuckusAuth = {
+        usesFirebaseEmulator,
         cancel() {
             session = null;
             activeRequest?.abort();
@@ -96,7 +103,9 @@ window.ShapeRuckusAuthConfig = window.ShapeRuckusAuthConfig || null;
             };
 
             try {
-                const config = window.ShapeRuckusAuthConfig?.firebase;
+                if (action === 'prototype-grant' && !usesFirebaseEmulator) throw { code: 'CONFIG_ERROR' };
+                const config = usesFirebaseEmulator ? { apiKey: 'emulator', projectId: emulatorProject } :
+                    window.ShapeRuckusAuthConfig?.firebase;
                 const apiKey = config?.apiKey;
                 if (typeof apiKey !== 'string' || !apiKey.trim()) throw { code: 'CONFIG_ERROR' };
 
@@ -122,7 +131,9 @@ window.ShapeRuckusAuthConfig = window.ShapeRuckusAuthConfig || null;
                     return accountProfile;
                 }
 
-                if (action !== 'nickname' && action !== 'balance') throw { code: 'INVALID_INPUT' };
+                if (action !== 'nickname' && action !== 'balance' && action !== 'prototype-grant') {
+                    throw { code: 'INVALID_INPUT' };
+                }
                 if (!session) throw { code: 'UNAUTHORIZED' };
                 const uid = session.uid;
                 const refreshed = await postForRequest(tokenUrl, apiKey, new URLSearchParams({
@@ -137,6 +148,18 @@ window.ShapeRuckusAuthConfig = window.ShapeRuckusAuthConfig || null;
 
                 if (action === 'balance') {
                     return await readWallet(config.projectId, uid, refreshed.id_token, request.signal);
+                }
+
+                if (action === 'prototype-grant') {
+                    const response = await fetch(prototypeShopUrl, {
+                        method: 'POST', cache: 'no-store', credentials: 'omit', redirect: 'error',
+                        headers: { Authorization: 'Bearer ' + refreshed.id_token, 'Content-Type': 'application/json' },
+                        body: JSON.stringify({ offer: data.offer, requestId: data.requestId }),
+                        signal: request.signal
+                    });
+                    if (response.status === 401) throw { code: 'UNAUTHORIZED' };
+                    if (!response.ok || request.signal.aborted) throw { code: 'WALLET_UNAVAILABLE' };
+                    return await response.json();
                 }
 
                 if (typeof data.nickname !== 'string' || !data.nickname) throw { code: 'INVALID_INPUT' };
