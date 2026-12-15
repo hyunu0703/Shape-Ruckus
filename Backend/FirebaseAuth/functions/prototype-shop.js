@@ -1,15 +1,17 @@
 import { getAuth } from 'firebase-admin/auth';
 import { FieldValue, getFirestore } from 'firebase-admin/firestore';
+import { getApp } from 'firebase-admin/app';
 
 const DemoProject = 'demo-shape-ruckus-auth';
 const LocalWebOrigin = 'http://127.0.0.1:8000';
+const CloudProject = 'shaperuckus';
+const CloudWebOrigin = 'https://shape-ruckus.hyunu0703.workers.dev';
 const offers = new Map([
   ['mock-ad', { currency: 'coins', amount: 5000 }],
   ['dummy-purchase', { currency: 'gems', amount: 1000 }]
 ]);
 
 export async function prototypeShopHandler(request, response) {
-  response.set('Cache-Control', 'no-store');
   if (process.env.FUNCTIONS_EMULATOR !== 'true' ||
       process.env.GCLOUD_PROJECT !== DemoProject ||
       process.env.FIREBASE_AUTH_EMULATOR_HOST !== '127.0.0.1:9099' ||
@@ -17,17 +19,33 @@ export async function prototypeShopHandler(request, response) {
     return response.sendStatus(404);
   }
 
+  return grantPrototypeReward(request, response, LocalWebOrigin, true);
+}
+
+export async function prototypeShopCloudHandler(request, response) {
+  if (process.env.FUNCTIONS_EMULATOR === 'true' || process.env.FIREBASE_AUTH_EMULATOR_HOST ||
+      process.env.FIRESTORE_EMULATOR_HOST ||
+      (getApp().options.projectId ?? process.env.GCLOUD_PROJECT) !== CloudProject) {
+    return response.sendStatus(404);
+  }
+
+  return grantPrototypeReward(request, response, CloudWebOrigin, process.env.PROTOTYPE_SHOP_ENABLED === 'true');
+}
+
+async function grantPrototypeReward(request, response, allowedOrigin, enabled) {
+  response.set('Cache-Control', 'no-store');
   const origin = request.get('Origin');
   response.vary('Origin');
   if (origin) {
-    if (origin !== LocalWebOrigin) return response.sendStatus(403);
-    response.set('Access-Control-Allow-Origin', LocalWebOrigin);
+    if (origin !== allowedOrigin) return response.sendStatus(403);
+    response.set('Access-Control-Allow-Origin', allowedOrigin);
     response.set('Access-Control-Allow-Methods', 'POST, OPTIONS');
     response.set('Access-Control-Allow-Headers', 'Authorization, Content-Type');
     if (request.method === 'OPTIONS') return response.sendStatus(204);
   }
 
   if (request.method !== 'POST') return response.sendStatus(405);
+  if (!enabled) return response.status(403).json({ code: 'SHOP_DISABLED' });
   const { offer, requestId } = request.body ?? {};
   if (!offers.has(offer) || typeof requestId !== 'string' || !/^[a-f0-9]{32}$/.test(requestId)) {
     return response.status(400).json({ code: 'INVALID_INPUT' });

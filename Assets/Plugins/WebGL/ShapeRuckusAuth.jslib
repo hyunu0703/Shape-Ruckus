@@ -1,4 +1,7 @@
 mergeInto(LibraryManager.library, {
+    SRAuthSupportsPrototypeShop: function() {
+        return window.ShapeRuckusAuth && window.ShapeRuckusAuth.supportsPrototypeShop ? 1 : 0;
+    },
     SRAuthUsesFirebaseEmulator: function() {
         return window.ShapeRuckusAuth && window.ShapeRuckusAuth.usesFirebaseEmulator ? 1 : 0;
     },

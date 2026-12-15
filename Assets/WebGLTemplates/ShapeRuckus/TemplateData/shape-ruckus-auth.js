@@ -8,7 +8,13 @@ window.ShapeRuckusAuthConfig = window.ShapeRuckusAuthConfig || null;
     const accountsUrl = (usesFirebaseEmulator ? localAuth : 'https://') + 'identitytoolkit.googleapis.com/v1/accounts:';
     const tokenUrl = (usesFirebaseEmulator ? localAuth : 'https://') + 'securetoken.googleapis.com/v1/token';
     const firestoreProjectsUrl = (usesFirebaseEmulator ? 'http://127.0.0.1:8080' : 'https://firestore.googleapis.com') + '/v1/projects/';
-    const prototypeShopUrl = 'http://127.0.0.1:5001/' + emulatorProject + '/asia-northeast3/prototypeShop';
+    const usesCloudPrototypeShop = window.location?.origin === 'https://shape-ruckus.hyunu0703.workers.dev' &&
+        window.ShapeRuckusAuthConfig?.firebase?.projectId === 'shaperuckus';
+    const prototypeShopUrl = usesFirebaseEmulator
+        ? 'http://127.0.0.1:5001/' + emulatorProject + '/asia-northeast3/prototypeShop'
+        : usesCloudPrototypeShop
+            ? '/api/prototype-shop'
+            : null;
     const errorCodes = new Map([
         ['EMAIL_EXISTS', 'EMAIL_TAKEN'],
         ['INVALID_EMAIL', 'INVALID_EMAIL'],
@@ -85,6 +91,7 @@ window.ShapeRuckusAuthConfig = window.ShapeRuckusAuthConfig || null;
 
     window.ShapeRuckusAuth = {
         usesFirebaseEmulator,
+        supportsPrototypeShop: prototypeShopUrl !== null,
         cancel() {
             session = null;
             activeRequest?.abort();
@@ -103,7 +110,7 @@ window.ShapeRuckusAuthConfig = window.ShapeRuckusAuthConfig || null;
             };
 
             try {
-                if (action === 'prototype-grant' && !usesFirebaseEmulator) throw { code: 'CONFIG_ERROR' };
+                if (action === 'prototype-grant' && !prototypeShopUrl) throw { code: 'CONFIG_ERROR' };
                 const config = usesFirebaseEmulator ? { apiKey: 'emulator', projectId: emulatorProject } :
                     window.ShapeRuckusAuthConfig?.firebase;
                 const apiKey = config?.apiKey;
@@ -158,6 +165,9 @@ window.ShapeRuckusAuthConfig = window.ShapeRuckusAuthConfig || null;
                         signal: request.signal
                     });
                     if (response.status === 401) throw { code: 'UNAUTHORIZED' };
+                    if (response.status === 403 && (await response.json().catch(() => null))?.code === 'SHOP_DISABLED') {
+                        throw { code: 'SHOP_DISABLED' };
+                    }
                     if (!response.ok || request.signal.aborted) throw { code: 'WALLET_UNAVAILABLE' };
                     return await response.json();
                 }

@@ -6,7 +6,7 @@ using UnityEngine.EventSystems;
 using UnityEngine.UI;
 
 /// <summary>
-/// 로컬 상점의 모의 광고와 테스트 구매 확인창
+/// 모의 광고와 테스트 구매 확인창
 /// </summary>
 public sealed partial class MainMenuShop
 {
@@ -68,22 +68,22 @@ public sealed partial class MainMenuShop
     // 상품 선택에 맞게 완료 또는 취소 입력 준비
     private void OpenPrototypeDialog(string offer, Button origin)
     {
-        // 로컬 Emulator와 로그인 계정이 모두 준비된 경우에만 지급
+        // 모의 상점이 연결된 주소와 로그인 계정 확인
         this.prototypeOrigin = origin;
 
-        if (!this.session.Auth.UsesFirebaseEmulator)
+        if (!this.session.Auth.SupportsPrototypeShop)
         {
 #if UNITY_EDITOR
             ShowPrototypeResult("Play Mode를 종료한 뒤 Shape Ruckus 메뉴에서 Use Firebase Emulator를 켜고 Start 씬을 실행해 주세요.");
 #else
-            ShowPrototypeResult("로컬 테스트 주소 http://127.0.0.1:8000/?prototypeShop=1 에서 로그인해 주세요.");
+            ShowPrototypeResult("모의 상점을 사용하려면 Shape Ruckus 배포 주소에서 로그인해 주세요.");
 #endif
             return;
         }
 
         if (string.IsNullOrEmpty(this.session.Auth.Uid))
         {
-            ShowPrototypeResult("Start 씬에서 테스트 계정으로 로그인해 주세요.");
+            ShowPrototypeResult("Start 씬에서 계정으로 로그인해 주세요.");
             return;
         }
 
@@ -143,13 +143,21 @@ public sealed partial class MainMenuShop
                 ShowPrototypeResult("계정 세션이 종료되었습니다. 다시 로그인해 주세요.");
             }
         }
+        catch (InvalidOperationException exception) when (exception.Message == "SHOP_DISABLED")
+        {
+            // 클라우드 모의 지급 종료 상태 안내
+            if (this != null)
+            {
+                ShowPrototypeResult("모의 보상 지급이 종료되었습니다.");
+            }
+        }
         catch (Exception exception)
         {
             // 지급 결과가 불확실할 때 같은 요청으로 Firestore에 재확인
             if (this != null)
             {
                 Debug.LogWarning("테스트 재화 지급 확인 실패 · " + exception.Message, this);
-                this.prototypeMessage.text = "저장을 확인하지 못했습니다. Emulator 실행 상태를 확인해 주세요.";
+                this.prototypeMessage.text = "저장을 확인하지 못했습니다. 잠시 후 다시 확인해 주세요.";
                 this.prototypeConfirmLabel.text = "같은 요청 다시 확인";
                 this.prototypeCancelLabel.text = "닫기";
                 this.prototypeConfirm.interactable = true;

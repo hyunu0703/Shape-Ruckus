@@ -11,7 +11,7 @@ using System.Runtime.InteropServices;
 #endif
 
 /// <summary>
-/// 로컬 Firebase Emulator 재화 지급 요청
+/// Firebase 모의 재화 지급 요청
 /// </summary>
 public sealed partial class StartAuthSession
 {
@@ -21,10 +21,15 @@ public sealed partial class StartAuthSession
 #if UNITY_WEBGL && !UNITY_EDITOR
     // 웹 템플릿에서 확인한 로컬 테스트 모드
     [DllImport("__Internal")] private static extern int SRAuthUsesFirebaseEmulator();
+    [DllImport("__Internal")] private static extern int SRAuthSupportsPrototypeShop();
     internal bool UsesFirebaseEmulator => SRAuthUsesFirebaseEmulator() != 0;
+    internal bool SupportsPrototypeShop => SRAuthSupportsPrototypeShop() != 0;
 #endif
 
 #if UNITY_EDITOR
+    // 에디터의 모의 지급은 로컬 Emulator 세션에서 사용
+    internal bool SupportsPrototypeShop => UsesFirebaseEmulator;
+
     // 플레이 시작 전에 Emulator 사용 상태 전환
     [MenuItem(PrototypeMenu)]
     private static void ToggleFirebaseEmulator()

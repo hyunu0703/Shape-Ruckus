@@ -1,5 +1,14 @@
 {
   "name": "shape-ruckus",
   "compatibility_date": "2026-10-01",
-  "assets": { "directory": "./web" }
+  "main": "./worker/index.mjs",
+  "assets": {
+    "directory": "./web",
+    "binding": "ASSETS",
+    "run_worker_first": ["/api/prototype-shop"]
+  },
+  "vars": {
+    "PROTOTYPE_SHOP_ENABLED": "true",
+    "FIREBASE_WEB_API_KEY": "AIzaSyCPZWgkLKXXWUJIqmwGzYfRDdHYYDbiy5I"
+  }
 }

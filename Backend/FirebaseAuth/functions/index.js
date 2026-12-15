@@ -5,7 +5,7 @@ import { getFirestore } from 'firebase-admin/firestore';
 import { onRequest } from 'firebase-functions/v2/https';
 import { defineSecret, defineString } from 'firebase-functions/params';
 import { createService, equalSecret } from './service.js';
-import { prototypeShopHandler } from './prototype-shop.js';
+import { prototypeShopCloudHandler, prototypeShopHandler } from './prototype-shop.js';
 
 initializeApp();
 const photonSecret = defineSecret('PHOTON_AUTH_SECRET');
@@ -63,3 +63,4 @@ export const api = onRequest({ region: 'asia-northeast3', secrets: [photonSecret
   timeoutSeconds: 30, memory: '512MiB', concurrency: 16, maxInstances: 10 }, app);
 
 export const prototypeShop = onRequest({ region: 'asia-northeast3' }, prototypeShopHandler);
+export const prototypeShopCloud = onRequest({ region: 'asia-northeast3' }, prototypeShopCloudHandler);
