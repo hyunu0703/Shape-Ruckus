@@ -169,7 +169,7 @@ public sealed partial class MainMenuShop : MonoBehaviour
         // 메인 메뉴의 포인터 입력과 도감 단축키를 함께 중단
         this.mainMenu.SetActive(false);
         this.shop.SetActive(true);
-        this.purchaseStatus.text = "가격 버튼을 누르면 바로 구매합니다.";
+        this.purchaseStatus.text = "가격 버튼을 누르면 구매합니다.";
         RenderAccount();
 
         if (EventSystem.current != null)
