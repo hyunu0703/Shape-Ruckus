@@ -32,9 +32,12 @@ public sealed class SharedSession : MonoBehaviour, INetworkRunnerCallbacks
     private double quickMatchStartedAt;
     private bool hasJoinedQuickMatch;
     private bool isQuickGameSceneReady;
-    public string QuickMatchError { get; private set; } = "";
+    private bool isRestoringQuickMatchLobby;
+    private string quickMatchError = "";
+    internal string QuickMatchNotice => this.isRecoveringExpiredAuth ? AuthErrorMessage("UNAUTHORIZED") :
+        this.isRestoringQuickMatchLobby ? "로비에 다시 연결 중…" : this.quickMatchError;
     public bool IsQuickMatching => this.quickMatchCancellation != null;
-    internal bool CanStartQuickMatch => !this.isDestroyed && enabled && HasNickname &&
+    internal bool CanStartQuickMatch => !this.isDestroyed && !this.isRecoveringExpiredAuth && enabled && HasNickname &&
         CurrentScreen == Screen.Lobby && !IsSceneLoading && (!this.isBusy || this.isOpeningLobby);
     public bool IsQuickMatchPreparing => IsQuickMatching && (IsSceneLoading || QuickMatchCount == MaxPlayers);
     public bool CanCancelQuickMatch => IsQuickMatching && !IsQuickMatchPreparing &&
@@ -105,6 +108,7 @@ public sealed class SharedSession : MonoBehaviour, INetworkRunnerCallbacks
     // 비동기 작업과 연결 수명 및 목록 수신 상태
     private bool isBusy;
     private bool isOpeningLobby;
+    private bool isRecoveringExpiredAuth;
     private bool acceptsLobbyUpdates;
     private bool hasSessionList;
     private bool isDestroyed;
@@ -118,7 +122,7 @@ public sealed class SharedSession : MonoBehaviour, INetworkRunnerCallbacks
     public string RoomError { get; private set; } = "";
 
     // 작업 가능 여부와 새로고침 제한 시간 조회
-    public bool IsBusy => this.isBusy;
+    public bool IsBusy => this.isBusy || this.isRecoveringExpiredAuth;
     public bool IsSceneLoading { get; private set; }
     internal bool IsCombatActive => !IsSceneLoading && (CurrentScreen == Screen.Room ||
         (CurrentScreen == Screen.Game && this.roomState != null && this.roomState.IsMatchRunning));
@@ -376,7 +380,7 @@ public sealed class SharedSession : MonoBehaviour, INetworkRunnerCallbacks
         this.isBusy = true;
         this.quickMatchCancellation = cancellation;
         this.quickMatchStartedAt = Time.realtimeSinceStartupAsDouble;
-        QuickMatchError = "";
+        this.quickMatchError = "";
         NotifyChanged();
         NetworkRunner matching = null;
         bool enteredGame = false;
@@ -495,18 +499,21 @@ public sealed class SharedSession : MonoBehaviour, INetworkRunnerCallbacks
             if (!cancellation.IsCancellationRequested && !this.isDestroyed)
             {
                 Debug.LogException(exception, this);
-                QuickMatchError = "매칭에 실패했어요. 다시 시도해 주세요.";
+                this.quickMatchError = "매칭에 실패했어요. 다시 시도해 주세요.";
             }
         }
         finally
         {
+            // 방 요청이 시작된 경우 로비 정리 완료까지 진행 안내 유지
+            this.isRestoringQuickMatchLobby = !enteredGame && !ReferenceEquals(matching, null) &&
+                !this.isDestroyed && !this.isRecoveringExpiredAuth;
             this.hasJoinedQuickMatch = false;
             this.quickMatchCancellation = null;
             cancellation.Dispose();
             NotifyChanged();
 
             // 방 요청 이후 취소 또는 실패 시 참가 슬롯 반환과 로비 복원
-            if (!enteredGame && !ReferenceEquals(matching, null) && !this.isDestroyed)
+            if (this.isRestoringQuickMatchLobby)
             {
                 try
                 {
@@ -517,6 +524,13 @@ public sealed class SharedSession : MonoBehaviour, INetworkRunnerCallbacks
                 {
                     await HandleConnectionErrorAsync(exception);
                 }
+
+                if (!this.isDestroyed && HasNickname && (this.runner == null || !this.runner.LobbyInfo.IsValid))
+                {
+                    this.quickMatchError = "로비에 다시 연결하지 못했어요. 매칭 시작을 눌러 다시 시도해 주세요.";
+                }
+
+                this.isRestoringQuickMatchLobby = false;
             }
 
             // 초기 접속 대기 중 취소한 경우 메뉴 전환 쪽에서 잠금 해제
@@ -665,7 +679,7 @@ public sealed class SharedSession : MonoBehaviour, INetworkRunnerCallbacks
     public async Task QuitAsync()
     {
         // 진행 중인 작업과 종료 요청의 충돌 차단
-        if (this.isBusy)
+        if (IsBusy)
         {
             return;
         }
@@ -859,7 +873,7 @@ public sealed class SharedSession : MonoBehaviour, INetworkRunnerCallbacks
     private bool BeginOperation(Screen expected)
     {
         // 객체 수명과 예상 화면 및 진행 중인 작업을 검사하여 재진입 차단
-        if (this.isDestroyed || !enabled || this.isBusy || IsSceneLoading || CurrentScreen != expected)
+        if (this.isDestroyed || !enabled || IsBusy || IsSceneLoading || CurrentScreen != expected)
         {
             return false;
         }
@@ -918,6 +932,12 @@ public sealed class SharedSession : MonoBehaviour, INetworkRunnerCallbacks
             // 계정 변경 또는 종료로 취소된 결과 무시
             return;
         }
+        catch (InvalidOperationException exception) when (exception.Message == "UNAUTHORIZED")
+        {
+            // 재화 브리지가 확인한 인증 만료를 로그인 복귀로 처리
+            await RecoverExpiredAuthAsync();
+            return;
+        }
         catch (Exception exception)
         {
             Debug.LogWarning("Firebase 재화 조회 실패 · " + exception.Message);
@@ -925,6 +945,48 @@ public sealed class SharedSession : MonoBehaviour, INetworkRunnerCallbacks
 
         // 조회 성공 및 인증 상태 변경을 현재 화면에 전달
         NotifyChanged();
+    }
+
+
+    // 인증 만료 시 진행 중인 작업 정리 후 로그인 화면 복원
+    private async Task RecoverExpiredAuthAsync()
+    {
+        // 파괴된 세션과 중복 복구 요청 차단
+        if (this.isDestroyed || this.isRecoveringExpiredAuth)
+        {
+            return;
+        }
+
+        this.isRecoveringExpiredAuth = true;
+        this.quickMatchCancellation?.Cancel();
+        NotifyChanged();
+
+        try
+        {
+            // 씬 전환과 연결 작업이 현재 참조를 정리할 때까지 복귀 대기
+            while (this.isBusy && !this.isDestroyed)
+            {
+                await Awaitable.NextFrameAsync();
+            }
+
+            if (this.isDestroyed)
+            {
+                return;
+            }
+
+            await StopRunnerAsync();
+
+            if (!this.isDestroyed)
+            {
+                // 닉네임 등록 패널이 열려 있던 Start에서도 로그인 입력 복원
+                ReturnToStart(AuthErrorMessage("UNAUTHORIZED"), reloadStart: true);
+            }
+        }
+        finally
+        {
+            this.isRecoveringExpiredAuth = false;
+            NotifyChanged();
+        }
     }
 
 
@@ -973,13 +1035,13 @@ public sealed class SharedSession : MonoBehaviour, INetworkRunnerCallbacks
 
 
     // 네트워크 정리 후 Start 씬과 연결 안내 복원
-    private void ReturnToStart(string status)
+    private void ReturnToStart(string status, bool reloadStart = false)
     {
         // Start 복귀 시 Firebase 계정과 이전 닉네임 무효화
         SignOutAccount();
 
-        // 초기 닉네임 입력 중 오류가 발생한 경우 현재 씬 유지
-        if (CurrentScreen != Screen.Start)
+        // 인증 만료로 닉네임 패널을 닫아야 할 때 Start 씬 재초기화
+        if (CurrentScreen != Screen.Start || reloadStart)
         {
             SceneManager.LoadScene(this.startScenePath);
         }
@@ -1509,7 +1571,7 @@ public sealed class SharedSession : MonoBehaviour, INetworkRunnerCallbacks
         ClearSessions();
 
         // 별도 복구 작업이 없는 예상치 못한 종료만 시작 화면의 재연결 안내로 전환
-        if (!this.isBusy)
+        if (!IsBusy)
         {
             ReturnToStart($"연결이 종료되었습니다. 다시 연결해 주세요. ({shutdownReason})");
             NotifyChanged();

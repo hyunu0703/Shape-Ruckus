@@ -136,7 +136,7 @@ public sealed class MainMenuUI : MonoBehaviour
         bool isMatching = this.session.IsQuickMatching;
         int? count = this.session.QuickMatchCount;
         bool canCancel = this.session.CanCancelQuickMatch;
-        string status = this.session.QuickMatchError;
+        string status = this.session.QuickMatchNotice;
 
         if (isMatching)
         {
