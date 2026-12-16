@@ -103,9 +103,13 @@ public static partial class AugmentPlayModeVerification
             // 실제 사망 드랍 접촉으로 경험치 한 개와 500점 지급
             PlayerRoomState collector = Players[0];
             NetworkObject orbPrefab = AssetDatabase.LoadAssetAtPath<NetworkObject>("Assets/Prefabs/PlayerDeathExperience.prefab");
-            NetworkObject orb = runner.Spawn(orbPrefab, collector.transform.position,
-                onBeforeSpawned: (source, obj) => obj.GetComponent<ExperienceBox>().InitializeDeathDrop());
-            SceneManager.MoveGameObjectToScene(orb.gameObject, SceneManager.CreateScene("ScorePickup"));
+            Scene pickupScene = SceneManager.CreateScene("ScorePickup");
+            NetworkObject orb = runner.Spawn(orbPrefab, collector.transform.position, onBeforeSpawned: (source, obj) =>
+            {
+                // 스폰 시점에 정해지는 소속 맵이 대기실 참가자와 일치하도록 게임 씬 밖으로 먼저 이동
+                SceneManager.MoveGameObjectToScene(obj.gameObject, pickupScene);
+                obj.GetComponent<ExperienceBox>().InitializeDeathDrop();
+            });
             SetField(orb.GetComponent<ExperienceBox>(), "dropDistance", 0.01f);
             await WaitUntil(() => collector.Experience == 1, 5f);
             Check(collector.Score == 500, "실제 경험치 접촉 획득당 500점 지급");
@@ -118,17 +122,17 @@ public static partial class AugmentPlayModeVerification
             // 복제 상태 기반 정렬과 동점 순서 및 빈 행 복구 확인
             foreach (PlayerRoomState participant in Players)
             {
-                SetProperty(participant, "IsInGame", true);
+                SetProperty(participant, "IsInGame", (NetworkBool)true);
             }
 
-            Invoke(hud, "UpdateLeaderboard", true);
+            Invoke(hud, "UpdateLeaderboard", true, null);
             Check(names[0].text == "플레이어6" && scores[0].text == "2500", "여섯 명 중 최고 점수부터 표시");
             Check(names[3].text == "플레이어1" && names[4].text == "플레이어3", "동점 식별자 순서와 상위 다섯 명 제한");
             collector.ResetProgress(true);
             Check(collector.Score == 0 && collector.Experience == 0, "새 경기 초기화 시 점수와 경험치 초기화");
-            Invoke(hud, "UpdateLeaderboard", true);
+            Invoke(hud, "UpdateLeaderboard", true, null);
             Check(names[4].text == "플레이어2", "초기화된 점수에 따른 순위 재정렬");
-            Invoke(hud, "UpdateLeaderboard", false);
+            Invoke(hud, "UpdateLeaderboard", false, null);
             Check(names[0].text == "-" && scores[4].text == "-", "경기 이탈 시 이전 참가자 표시 정리");
             Check(errorCount == 0, "플레이 중 오류 로그 없음");
             exitCode = 0;

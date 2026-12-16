@@ -88,6 +88,9 @@ public sealed class ExperienceBox : NetworkBehaviour
 
     // HUD가 읽는 표시 체력과 각 클라이언트의 피해 통지
     internal bool IsAvailable => isActiveAndEnabled && Object != null && Object.IsValid;
+
+    // Single 모드의 권한 None을 실제 로컬 RPC 수신자로 변환
+    internal PlayerRef RpcRecipient => Runner.IsSinglePlayer ? Runner.LocalPlayer : Object.StateAuthority;
     internal int CurrentHealth => IsAvailable ? MaxHealth - DisplayDamageTaken : 0;
     internal event Action<int, int, bool> DamageDisplayed;
 
@@ -222,9 +225,9 @@ public sealed class ExperienceBox : NetworkBehaviour
         // 이미 파괴된 박스에 늦게 도착한 명중은 피해 없이 발사자의 예측 숫자만 0으로 보정
         if (IsBroken || this.isDeathDrop || damage <= 0)
         {
-            if (attacker != PlayerRef.None)
+            if (attacker != PlayerRef.None && attacker != Runner.LocalPlayer)
             {
-                RPC_ShowDamage(0, attacker, shotId, hitOffset, direction);
+                RPC_RejectDamage(shotId, attacker);
             }
 
             return;
@@ -295,6 +298,15 @@ public sealed class ExperienceBox : NetworkBehaviour
             DamageDisplayed?.Invoke(0, damage, false);
             Impact?.Invoke(hitOffset, direction);
         }
+    }
+
+
+    // 이미 파괴된 박스를 맞힌 발사자에게만 예측 숫자 보정 요청
+    [Rpc(RpcSources.StateAuthority, RpcTargets.All, TickAligned = false)]
+    private void RPC_RejectDamage(int shotId, [RpcTarget] PlayerRef attacker)
+    {
+        // 기존 숫자를 실제 피해인 0으로 변경
+        DamageDisplayed?.Invoke(shotId, 0, true);
     }
 
 
@@ -418,7 +430,7 @@ public sealed class ExperienceBox : NetworkBehaviour
         Collector = winner.Id;
         PickupOrigin = dropPosition;
         PickupTimer = TickTimer.CreateFromSeconds(Runner, PickupDuration);
-        RPC_GrantExperience(Collector);
+        RPC_GrantExperience(Collector, winner.GetComponent<WaitRoomPlayerHealth>().RpcRecipient);
     }
 
 
@@ -455,7 +467,7 @@ public sealed class ExperienceBox : NetworkBehaviour
 
     // 중복 획득이 차단된 경험치 한 개를 획득자 상태 권한으로 전달
     [Rpc(RpcSources.StateAuthority, RpcTargets.All, TickAligned = false)]
-    private void RPC_GrantExperience(NetworkId collector)
+    private void RPC_GrantExperience(NetworkId collector, [RpcTarget] PlayerRef recipient)
     {
         // 경험치를 받은 캐릭터가 여전히 방에 있을 때만 누적 요청 전달
         if (Runner.TryFindObject(collector, out NetworkObject target) &&

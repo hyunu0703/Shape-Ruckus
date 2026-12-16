@@ -167,8 +167,8 @@ internal sealed class QuickMatchBotBrain : MonoBehaviour
             return false;
         }
 
-        // 목표가 이동해도 발사 방향을 고정하고 그 방향에 새로 들어온 바위 확인
-        Vector2 origin = transform.position;
+        // 목표가 이동해도 발사 방향을 고정하고 실제 발사 위치에서 그 방향에 새로 들어온 바위 확인
+        Vector2 origin = this.health.CombatPosition;
         return this.map.IsBotSegmentClear(origin, origin + direction * aim.magnitude, Vector2.zero);
     }
 
@@ -200,7 +200,8 @@ internal sealed class QuickMatchBotBrain : MonoBehaviour
             return false;
         }
 
-        Vector2 origin = transform.position;
+        // 탄환이 실제로 생성되는 네트워크 위치에서 조준
+        Vector2 origin = this.health.CombatPosition;
         aim = (Vector2)bounds.center - origin;
         return aim != Vector2.zero && aim.sqrMagnitude <= range * range &&
             this.map.IsBotSegmentClear(origin, bounds.center, Vector2.zero);

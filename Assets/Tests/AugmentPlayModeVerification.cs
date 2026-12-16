@@ -251,22 +251,12 @@ public static partial class AugmentPlayModeVerification
     }
 
 
-    // 오프라인 권한 표현을 보완해 기존 탄환 이동과 장전 함수 실행
+    // 실제 네트워크 틱이 점사와 탄환 이동 및 장전을 처리하는 동안 대기
     private static async Task DriveShooting(WaitRoomPlayerShooting shooting, float duration)
     {
-        // 실제 Fusion 틱을 사용하되 Shared 전용 로컬 입력 권한 분기만 시험에서 우회
-        double deadline = EditorApplication.timeSinceStartup + duration;
-
-        while (EditorApplication.timeSinceStartup < deadline)
-        {
-            // 점사 예약탄도 기존 발사 함수로 생성한 뒤 오프라인 이동 판정 진행
-            shooting.enabled = true;
-            Invoke(shooting, "AdvanceBurst", Time.timeAsDouble);
-            shooting.enabled = false;
-            Invoke(shooting, "AdvanceBullets", true);
-            Invoke(shooting, "ReloadAmmo", Time.timeAsDouble);
-            await Wait(0.02f);
-        }
+        // 시험 전용 호출 없이 제품의 FixedUpdateNetwork 경로 사용
+        shooting.enabled = true;
+        await Wait(duration);
     }
 
 
@@ -380,13 +370,12 @@ public static partial class AugmentPlayModeVerification
     }
 
 
-    // 오프라인 시험의 실제 공격을 발사하고 탄환 처리 진행
+    // 실제 공격을 발사하고 네트워크 틱의 탄환 처리 진행
     private static async Task FireAndDrive(WaitRoomPlayerShooting shooting)
     {
-        // Shared 전용 로컬 입력 분기를 시험 어댑터로 보완
+        // 입력 장치 없이 발사 방향만 직접 전달
         shooting.enabled = true;
-        Invoke(shooting, "TryStartBurst", Time.timeAsDouble, Vector2.right);
-        shooting.enabled = false;
+        Invoke(shooting, "TryStartBurst", (double)runner.SimulationTime, Vector2.right);
         await DriveShooting(shooting, 0.65f);
     }
 

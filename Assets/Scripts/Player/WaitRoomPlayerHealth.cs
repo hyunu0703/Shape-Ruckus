@@ -756,8 +756,12 @@ public sealed class WaitRoomPlayerHealth : NetworkBehaviour
         // 통신이나 프레임 지연과 무관하게 현재 생명 구간의 피해만 승인하고 거부 시 발사자 예측 표시 복구
         if (!CanTakeDamage || damageWindow != DamageWindow || isOutOfReach)
         {
-            RPC_ConfirmDamage(shotId, 0, CurrentHealth, Shield, HealthRevision, DamageWindow,
-                attacker, hitOffset, direction, isSecondary);
+            // 피해를 먼저 표시한 원격 사람 발사자에게만 거부 결과 전달
+            if (!isSecondary && attacker != PlayerRef.None && attacker != Runner.LocalPlayer)
+            {
+                RPC_RejectDamage(shotId, CurrentHealth, Shield, HealthRevision, attacker);
+            }
+
             return;
         }
 
@@ -851,10 +855,14 @@ public sealed class WaitRoomPlayerHealth : NetworkBehaviour
         this.player.GetLevelProgress(out int level, out _, out _);
         int count = level <= 5 ? 1 : level <= 11 ? 2 : level <= 15 ? 3 : 4;
 
+        // 화면 보간 위치 대신 사망을 확정한 네트워크 위치 사용
+        Vector2 deathPosition = CombatPosition;
+        var dropPosition = new Vector3(deathPosition.x, deathPosition.y, transform.position.z);
+
         for (int index = 0; index < count; index++)
         {
             // 사망자 상태 권한에서만 생성하고 각 목적지와 수명을 복제
-            Runner.Spawn(this.deathExperiencePrefab, position: transform.position,
+            Runner.Spawn(this.deathExperiencePrefab, position: dropPosition,
                 onBeforeSpawned: (runner, instance) => instance.GetComponent<ExperienceBox>().InitializeDeathDrop());
         }
     }
@@ -1031,6 +1039,18 @@ public sealed class WaitRoomPlayerHealth : NetworkBehaviour
         if (damage > 0 && revision >= HealthRevision)
         {
             DamageDisplayed?.Invoke(0, damage, false);
+        }
+    }
+
+
+    // 거부된 명중을 발사자 화면의 예측 체력과 피해 숫자에서 제거
+    [Rpc(RpcSources.StateAuthority, RpcTargets.All, TickAligned = false)]
+    private void RPC_RejectDamage(int shotId, int health, int shield, int revision, [RpcTarget] PlayerRef attacker)
+    {
+        // 방을 떠난 발사자의 표시 갱신 제외
+        if (IsInWaitRoom)
+        {
+            ReconcileDamage(shotId, 0, health, shield, revision);
         }
     }
 

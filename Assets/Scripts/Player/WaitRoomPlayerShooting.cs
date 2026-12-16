@@ -6,9 +6,10 @@ using UnityEngine.InputSystem;
 using UnityEngine.SceneManagement;
 
 /// <summary>
-/// 대기실 캐릭터의 탄약 관리와 포인터 조준 및 피격 전달
+/// 대기실 캐릭터의 탄약 관리와 포인터 조준 및 피격 전달, 같은 틱의 이동이 끝난 위치에서 발사하도록 이동보다 늦게 실행
 /// </summary>
-public sealed class WaitRoomPlayerShooting : NetworkBehaviour, IStateAuthorityChanged
+[DefaultExecutionOrder(1)]
+public sealed class WaitRoomPlayerShooting : NetworkBehaviour, IStateAuthorityChanged, IBeforeUpdate
 {
     // 조준 및 발사에 필요한 캐릭터 상태와 총알 외형
     [SerializeField] private WaitRoomPlayerHealth health;
@@ -45,7 +46,9 @@ public sealed class WaitRoomPlayerShooting : NetworkBehaviour, IStateAuthorityCh
     [Networked] private double BotNextReloadTime { get; set; }
     private QuickMatchBotBrain botBrain;
     private NetworkBehaviourId botBurstTarget;
-    private double CombatClock => this.botBrain != null ? Runner.SimulationTime : Time.timeAsDouble;
+
+    // 사람과 봇의 점사와 장전에 공통으로 적용하는 네트워크 틱 시각
+    private double CombatClock => Runner.SimulationTime;
     internal int AmmoCapacity => this.player != null && this.player.HasAugment(AugmentCatalog.Id.OneShot) ? 1 : MaxAmmo;
     // 현재 충전 중인 한 칸의 완료 비율
     public float ReloadProgress => AmmoCount < AmmoCapacity
@@ -56,6 +59,9 @@ public sealed class WaitRoomPlayerShooting : NetworkBehaviour, IStateAuthorityCh
     internal WaitRoomPlayerHealth CombatHealth => this.health;
 
     public bool HasLocalControl => Object != null && Object.IsValid && Object.HasStateAuthority && this.player.IsLocalHuman;
+
+    // 이 화면이 해당 캐릭터의 발사와 명중을 확정하는지 여부
+    private bool IsShooter => this.botBrain != null ? Object.HasStateAuthority : HasLocalControl;
 
     // 총알 표시 규칙
     private const float BulletLengthToWidth = 1.5f;
@@ -94,7 +100,6 @@ public sealed class WaitRoomPlayerShooting : NetworkBehaviour, IStateAuthorityCh
     private PointerEventData pointer;
     private readonly List<RaycastResult> uiHits = new();
     private WaitRoomTouchControls touchControls;
-    private Vector2 requestedTouchShot;
 
     // 로컬 탄환 경로 미리보기
     private static readonly Color AimColor = new Color(0.82f, 0.84f, 0.87f, 0.48f);
@@ -125,7 +130,6 @@ public sealed class WaitRoomPlayerShooting : NetworkBehaviour, IStateAuthorityCh
         public bool UsesTriangle;
         public float RemainingDistance;
         public int FireTick;
-        public double FireTime;
         public Vector2 Origin;
         public float Range;
         public Transform Visual;
@@ -214,7 +218,92 @@ public sealed class WaitRoomPlayerShooting : NetworkBehaviour, IStateAuthorityCh
     }
 
 
-    // 총알 이동과 로컬 공격 입력 및 범위 표시
+    // 같은 프레임의 틱에서 소비할 마우스 공격 입력 보관
+    void IBeforeUpdate.BeforeUpdate()
+    {
+        // 모바일에서 터치가 생성한 브라우저 마우스 이벤트의 중복 발사 차단
+        if (!CanAim || this.touchControls != null)
+        {
+            return;
+        }
+
+        // 틱이 실행되지 않는 프레임의 짧은 클릭도 다음 틱까지 유지
+        Mouse mouse = Mouse.current;
+
+        if (mouse != null && mouse.leftButton.wasPressedThisFrame)
+        {
+            BufferShot(CombatClock, ReadPointerDirection(mouse.position.ReadValue()));
+        }
+    }
+
+
+    // 네트워크 틱마다 장전과 발사 및 탄환 이동과 명중 확정
+    public override void FixedUpdateNetwork()
+    {
+        // 각 캐릭터의 상태 권한만 해당 캐릭터의 전투 처리
+        if (!enabled || !IsShooter || !this.health.IsInWaitRoom)
+        {
+            return;
+        }
+
+        double now = CombatClock;
+        ReloadAmmo(now);
+
+        // 포인터와 봇 조준의 입력 경계를 분리하고 공통 점사 실행
+        if (this.health.IsDead || this.health.IsStunned)
+        {
+            // 사망 전에 예약된 점사만 취소
+            this.remainingBurstBullets = 0;
+        }
+        else if (this.botBrain != null)
+        {
+            UpdateBotFire(now);
+        }
+        else
+        {
+            AdvanceBurst(now);
+            ConsumeBufferedShot(now);
+        }
+
+        // 이번 틱에 발사한 탄환도 첫 구간부터 판정
+        AdvanceBullets();
+    }
+
+
+    // 렌더 프레임마다 틱 사이의 탄환 위치 표시
+    public override void Render()
+    {
+        // 표시할 탄환이 없는 캐릭터 제외
+        if (!enabled || this.bullets.Count == 0)
+        {
+            return;
+        }
+
+        // 발사자는 로컬 캐릭터와 같은 예측 시점, 원격 화면은 발사자 위치 보간과 같은 원격 시점 사용
+        bool isShooter = IsShooter;
+        double renderTime = isShooter
+            ? (Runner.Tick.Raw + (double)Runner.LocalAlpha) * Runner.DeltaTime
+            : Runner.RemoteRenderTime;
+
+        for (int index = this.bullets.Count - 1; index >= 0; index--)
+        {
+            Bullet bullet = this.bullets[index];
+            float distance = Mathf.Clamp((float)(renderTime - (double)bullet.FireTick * Runner.DeltaTime) * bullet.Speed,
+                0f, bullet.Range);
+
+            // 발사자의 탄환 수명은 틱 판정이 결정하고 원격 화면은 표시 거리로 만료
+            if (!isShooter && distance >= bullet.Range)
+            {
+                RemoveBullet(index);
+                continue;
+            }
+
+            SetBulletVisualPosition(bullet, distance);
+        }
+    }
+
+
+    // 캐릭터와 카메라 이동이 끝난 뒤 로컬 공격 범위 표시
     private void LateUpdate()
     {
         // 대기실을 떠날 때 남은 총알 제거와 예약된 점사 취소
@@ -226,40 +315,14 @@ public sealed class WaitRoomPlayerShooting : NetworkBehaviour, IStateAuthorityCh
             return;
         }
 
-        // 각 캐릭터의 상태 권한만 해당 캐릭터의 발사와 명중 처리
-        bool isShooter = this.botBrain != null ? Object.HasStateAuthority : HasLocalControl;
-        AdvanceBullets(isShooter);
-
-        if (isShooter)
+        // 입력이 잠긴 동안 이전 조준 및 발사 요청 폐기
+        if (!CanAim)
         {
-            double now = CombatClock;
-            ReloadAmmo(now);
-
-            if (this.health.IsDead || this.health.IsStunned)
-            {
-                // 사망 전에 예약된 점사만 취소
-                this.remainingBurstBullets = 0;
-                ClearAimInput();
-                return;
-            }
-
-            // 포인터와 봇 조준의 입력 경계를 분리하고 공통 점사 실행
-            if (this.botBrain != null)
-            {
-                UpdateBotFire(now);
-            }
-            else
-            {
-                AdvanceBurst(now);
-                UpdateLocalAim(now);
-                ConsumeBufferedShot(now);
-            }
-        }
-        else
-        {
-            this.remainingBurstBullets = 0;
             ClearAimInput();
+            return;
         }
+
+        ShowAimPreview(ReadAimPreviewDirection());
     }
 
 
@@ -303,7 +366,7 @@ public sealed class WaitRoomPlayerShooting : NetworkBehaviour, IStateAuthorityCh
             this.reloadDuration = duration;
         }
 
-        // 프레임 사이에 지난 충전 시간까지 반영하고 최대 탄약 유지
+        // 틱 사이에 지난 충전 시간까지 반영하고 최대 탄약 유지
         while (AmmoCount < AmmoCapacity && now >= this.nextReloadTime)
         {
             AmmoCount++;
@@ -363,11 +426,11 @@ public sealed class WaitRoomPlayerShooting : NetworkBehaviour, IStateAuthorityCh
     }
 
 
-    // 터치 제스처의 확정 방향을 다음 발사 처리에 전달
+    // 터치 제스처의 확정 방향을 다음 틱의 발사 처리에 전달
     internal void RequestTouchShot(Vector2 direction)
     {
-        // 이전 입력의 반복 발사를 막기 위한 한 프레임 요청 보관
-        this.requestedTouchShot = direction;
+        // 마우스와 같은 입력 보관 시간과 탄약 조건 적용
+        BufferShot(CombatClock, direction);
     }
 
 
@@ -375,10 +438,7 @@ public sealed class WaitRoomPlayerShooting : NetworkBehaviour, IStateAuthorityCh
     internal Vector2 FindTouchAutoAimDirection()
     {
         // 현재 세션의 플레이어, 허수아비, 경험치 상자를 기존 피격 후보 목록에 수집
-        this.targets.Clear();
-        this.experienceBoxes.Clear();
-        Runner.GetAllBehaviours(this.targets);
-        Runner.GetAllBehaviours(this.experienceBoxes);
+        CollectHitCandidates();
         Vector2 origin = transform.position;
         Vector2 closestOffset = Vector2.zero;
         float range = AttackRange;
@@ -431,42 +491,26 @@ public sealed class WaitRoomPlayerShooting : NetworkBehaviour, IStateAuthorityCh
     private void ClearAimInput()
     {
         // 다음 조작 프레임으로 넘어가는 입력 제거
-        this.requestedTouchShot = Vector2.zero;
         this.bufferedShotDirection = Vector2.zero;
         this.bufferedShotExpiresAt = 0;
         ShowAimPreview(Vector2.zero);
     }
 
 
-    // 터치 방향 또는 마우스 방향으로 공격 범위 표시와 발사 처리
-    private void UpdateLocalAim(double now)
+    // 공격 범위를 표시할 터치 방향 또는 마우스 방향 조회
+    private Vector2 ReadAimPreviewDirection()
     {
-        // 입력이 잠긴 동안 이전 조준 및 발사 요청 폐기
-        if (!CanAim)
-        {
-            ClearAimInput();
-            return;
-        }
-
-        // 모바일에서 터치가 생성한 브라우저 마우스 이벤트의 중복 발사 차단
+        // 모바일은 공격 손잡이를 끄는 동안의 방향 사용
         if (this.touchControls != null)
         {
-            Vector2 shot = this.requestedTouchShot;
-            this.requestedTouchShot = Vector2.zero;
-            ShowAimPreview(this.touchControls.AimPreviewDirection);
-            BufferShot(now, shot);
-            return;
+            return this.touchControls.AimPreviewDirection;
         }
 
         // PC에서 우클릭을 누르는 동안 유효한 포인터 방향 표시
         Mouse mouse = Mouse.current;
-        Vector2 direction = mouse != null ? ReadPointerDirection(mouse.position.ReadValue()) : Vector2.zero;
-        ShowAimPreview(mouse != null && mouse.rightButton.isPressed ? direction : Vector2.zero);
-
-        if (mouse != null && mouse.leftButton.wasPressedThisFrame)
-        {
-            BufferShot(now, direction);
-        }
+        return mouse != null && mouse.rightButton.isPressed
+            ? ReadPointerDirection(mouse.position.ReadValue())
+            : Vector2.zero;
     }
 
 
@@ -484,7 +528,7 @@ public sealed class WaitRoomPlayerShooting : NetworkBehaviour, IStateAuthorityCh
     }
 
 
-    // 공격 제한이 풀린 첫 프레임에 보관한 입력 한 번 소비
+    // 공격 제한이 풀린 첫 틱에 보관한 입력 한 번 소비
     private void ConsumeBufferedShot(double now)
     {
         // 사망과 메뉴 전환 및 만료된 입력의 뒤늦은 발사 차단
@@ -674,7 +718,11 @@ public sealed class WaitRoomPlayerShooting : NetworkBehaviour, IStateAuthorityCh
     // 예약 시각에 점사 또는 산탄 발사
     private void AdvanceBurst(double now)
     {
-        // 늦은 프레임에서 점사에 남은 예약탄만 따라잡아 발사
+        // 화면 보간과 무관한 이번 틱의 확정 위치에서 발사
+        Vector2 muzzle = this.health.CombatPosition;
+        var origin = new Vector3(muzzle.x, muzzle.y, transform.position.z);
+
+        // 건너뛴 틱이 있어도 점사에 남은 예약탄만 따라잡아 발사
         while (this.remainingBurstBullets > 0 && now >= this.nextBulletTime)
         {
             // 산탄은 같은 예약 시각에 모두 발사하고 점사는 탄 간격 적용
@@ -699,18 +747,14 @@ public sealed class WaitRoomPlayerShooting : NetworkBehaviour, IStateAuthorityCh
                 BotShotId = id;
             }
 
-            Vector3 origin = transform.position;
             float range = this.burstRange;
             float size = this.burstSize;
 
             if (shape.UsesTriangleBullet)
             {
-                // 표시를 요청한 프레임에 한 번만 삼각형 범위 판정
+                // 표시를 요청한 틱에 한 번만 삼각형 범위 판정
                 RPC_ShowTriangleAttack(origin, direction, range, size);
-                this.targets.Clear();
-                this.experienceBoxes.Clear();
-                Runner.GetAllBehaviours(this.targets);
-                Runner.GetAllBehaviours(this.experienceBoxes);
+                CollectHitCandidates();
                 var attack = new Bullet
                 {
                     Id = id,
@@ -776,7 +820,7 @@ public sealed class WaitRoomPlayerShooting : NetworkBehaviour, IStateAuthorityCh
         Vector3 spriteSize = this.bulletSprite.bounds.size;
         visual.localScale = new Vector3(size / spriteSize.x, size * BulletLengthToWidth / spriteSize.y, 1f);
 
-        // 발사 이벤트의 크기를 이동 중 명중 판정에 재사용하고 발사자 화면의 경과 시간 기준 기록
+        // 발사 이벤트의 크기를 이동 중 명중 판정에 재사용하고 발사 틱을 모든 화면의 이동 기준으로 기록
         this.bullets.Add(new Bullet
         {
             Id = id,
@@ -790,7 +834,6 @@ public sealed class WaitRoomPlayerShooting : NetworkBehaviour, IStateAuthorityCh
             Size = size,
             RemainingDistance = range,
             FireTick = fireTick,
-            FireTime = Time.timeAsDouble,
             Origin = origin,
             Range = range,
             Visual = visual
@@ -871,8 +914,8 @@ public sealed class WaitRoomPlayerShooting : NetworkBehaviour, IStateAuthorityCh
     }
 
 
-    // 모든 총알의 표시를 이동하고 발사 화면에서만 탄환 모양에 따른 명중 검사
-    private void AdvanceBullets(bool isShooter)
+    // 발사 화면의 틱마다 탄환을 이동하고 탄환 모양에 따른 명중 검사
+    private void AdvanceBullets()
     {
         // 진행 중인 로컬 총알이 있을 때만 같은 Runner의 후보 조회
         if (this.bullets.Count == 0)
@@ -880,68 +923,50 @@ public sealed class WaitRoomPlayerShooting : NetworkBehaviour, IStateAuthorityCh
             return;
         }
 
-        this.targets.Clear();
-        this.experienceBoxes.Clear();
+        CollectHitCandidates();
 
-        // 같은 Runner의 캐릭터와 경험치 박스를 명중 후보에 포함
-        if (isShooter)
-        {
-            Runner.GetAllBehaviours(this.targets);
-            Runner.GetAllBehaviours(this.experienceBoxes);
-        }
-
-        // 명중 시 RPC가 목록에서 제거하므로 제거 순서 유지를 위한 역순 처리
-        double now = Time.timeAsDouble;
-
+        // 정지 시 RPC가 목록에서 제거하므로 제거 순서 유지를 위한 역순 처리
         for (int index = this.bullets.Count - 1; index >= 0; index--)
         {
             Bullet bullet = this.bullets[index];
 
-            if (!isShooter)
-            {
-                // 원격 표시는 발사자 위치 보간과 같은 원격 렌더 시간축을 쓰고 로컬 틱보다 앞서 만료하지 않음
-                float remoteDistance = Mathf.Clamp((float)(Runner.RemoteRenderTime - (double)bullet.FireTick * Runner.DeltaTime) *
-                    bullet.Speed, 0f, bullet.Range);
-
-                if (remoteDistance >= bullet.Range)
-                {
-                    RemoveBullet(index);
-                    continue;
-                }
-
-                SetBulletVisualPosition(bullet, remoteDistance);
-                continue;
-            }
-
-            // 발사자 화면은 발사 순간부터 흐른 시간으로 표시와 명중 구간을 함께 진행해 첫 프레임부터 이동
-            float traveled = Mathf.Min((float)(now - bullet.FireTime) * bullet.Speed, bullet.Range);
+            // 다음 틱까지 화면에 그릴 구간을 먼저 판정해 표시가 장애물과 대상을 앞지르는 현상 방지
+            float elapsed = (Runner.Tick.Raw - bullet.FireTick + 1) * Runner.DeltaTime;
+            float traveled = Mathf.Min(elapsed * bullet.Speed, bullet.Range);
             float step = traveled >= bullet.Range
                 ? bullet.RemainingDistance
                 : traveled - (bullet.Range - bullet.RemainingDistance);
 
-            if (step > 0f)
+            // 건너뛴 틱이 있어도 지난 경로 전체를 판정하고 관통하지 않는 명중에서 이동 종료
+            if (TryApplyHit(ref bullet, step))
             {
-                // 낮은 프레임에서도 지난 경로 전체를 판정하고 관통하지 않는 명중에서 이동 종료
-                if (TryApplyHit(ref bullet, step))
-                {
-                    continue;
-                }
-
-                // 다음 프레임 판정 시작점 갱신과 사거리 끝 도달 시 제거
-                bullet.Position += bullet.Direction * step;
-                bullet.RemainingDistance -= step;
-
-                if (bullet.RemainingDistance <= 0f)
-                {
-                    RemoveBullet(index);
-                    continue;
-                }
-
-                this.bullets[index] = bullet;
+                RPC_StopBullet(bullet.Id);
+                continue;
             }
 
-            SetBulletVisualPosition(bullet, traveled);
+            // 다음 틱 판정 시작점 갱신과 사거리 끝 도달 시 제거
+            bullet.Position += bullet.Direction * step;
+            bullet.RemainingDistance -= step;
+
+            if (bullet.RemainingDistance <= 0f)
+            {
+                RemoveBullet(index);
+                continue;
+            }
+
+            this.bullets[index] = bullet;
         }
+    }
+
+
+    // 같은 Runner의 캐릭터와 경험치 상자를 명중 후보 목록에 수집
+    private void CollectHitCandidates()
+    {
+        // 이전 조회 결과를 지우고 할당 없이 기존 목록 재사용
+        this.targets.Clear();
+        this.experienceBoxes.Clear();
+        Runner.GetAllBehaviours(this.targets);
+        Runner.GetAllBehaviours(this.experienceBoxes);
     }
 
 
@@ -986,11 +1011,6 @@ public sealed class WaitRoomPlayerShooting : NetworkBehaviour, IStateAuthorityCh
 
             if (!hitCharacter)
             {
-                if (hitRock)
-                {
-                    RPC_Hit(bullet.Id, bullet.AttackId, default, 0, 0, 0f, Vector2.zero, bullet.Direction, Vector2.zero, false);
-                }
-
                 return hitRock;
             }
 
@@ -1022,7 +1042,7 @@ public sealed class WaitRoomPlayerShooting : NetworkBehaviour, IStateAuthorityCh
             box.PreviewDamage(bullet.Id, damage, hitOffset, bullet.Direction);
         }
 
-        RPC_Hit(bullet.Id, bullet.AttackId, box.Id, 0, damage, 0f, hitOffset, bullet.Direction, Vector2.zero, false);
+        RPC_Hit(bullet.Id, bullet.AttackId, box.Id, 0, damage, 0f, hitOffset, bullet.Direction, Vector2.zero, box.RpcRecipient);
     }
 
 
@@ -1044,7 +1064,7 @@ public sealed class WaitRoomPlayerShooting : NetworkBehaviour, IStateAuthorityCh
         }
 
         RPC_Hit(bullet.Id, bullet.AttackId, target.Id, target.DamageWindow, damage, bonus, hitOffset, bullet.Direction,
-            targetViewPosition, bullet.Pierces);
+            targetViewPosition, target.RpcRecipient);
     }
 
 
@@ -1208,23 +1228,29 @@ public sealed class WaitRoomPlayerShooting : NetworkBehaviour, IStateAuthorityCh
     }
 
 
-    // 각 화면에서 멈춘 총알을 제거하고 대상에게 피해 확정 요청
+    // 장애물이나 대상에 닿아 멈춘 총알을 모든 화면에서 제거
     [Rpc(RpcSources.StateAuthority, RpcTargets.All, TickAligned = false)]
-    private void RPC_Hit(int id, int attackId, NetworkBehaviourId targetId, int damageWindow, int damage, float bonus,
-        Vector2 hitOffset, Vector2 direction, Vector2 targetViewPosition, bool keepsBullet, RpcInfo info = default)
+    private void RPC_StopBullet(int id)
     {
-        // 관통한 총알은 유지하고 이미 사라진 원격 총알도 피해 판정 반영
+        // 원격 화면에서 사거리 끝에 도달해 이미 사라진 총알은 무시
         for (int index = this.bullets.Count - 1; index >= 0; index--)
         {
-            if (!keepsBullet && this.bullets[index].Id == id)
+            if (this.bullets[index].Id == id)
             {
                 RemoveBullet(index);
                 break;
             }
         }
+    }
 
+
+    // 피해를 확정할 대상의 상태 권한에만 명중 정보 전달
+    [Rpc(RpcSources.StateAuthority, RpcTargets.All, TickAligned = false)]
+    private void RPC_Hit(int id, int attackId, NetworkBehaviourId targetId, int damageWindow, int damage, float bonus,
+        Vector2 hitOffset, Vector2 direction, Vector2 targetViewPosition, [RpcTarget] PlayerRef recipient, RpcInfo info = default)
+    {
         // 전투 중인 발신자의 피해만 박스와 캐릭터의 상태 권한에 위임
-        if (!this.health.IsInWaitRoom || targetId == default || !Runner.TryFindBehaviour(targetId, out NetworkBehaviour hitTarget))
+        if (!this.health.IsInWaitRoom || !Runner.TryFindBehaviour(targetId, out NetworkBehaviour hitTarget))
         {
             return;
         }

@@ -46,6 +46,31 @@ public static partial class AugmentPlayModeVerification
         await VerifyAimCameraReplacement();
         VerifyDamageWindowReuse();
         VerifyBurstSnapshot();
+        await VerifyTickCombat();
+    }
+
+
+    // 발사 위치와 탄환 진행이 화면 프레임이 아닌 네트워크 틱을 따르는지 검증
+    private static async Task VerifyTickCombat()
+    {
+        // 화면 위치만 어긋난 상태에서 공격 시작
+        PlayerRoomState source = SpawnPlayer();
+        var shooting = source.GetComponent<WaitRoomPlayerShooting>();
+        Vector2 confirmed = source.GetComponent<WaitRoomPlayerMovement>().CombatPosition;
+        source.transform.position += Vector3.up * 3f;
+        Invoke(shooting, "TryStartBurst", (double)runner.SimulationTime, Vector2.right);
+        var bullets = (IList)GetField(shooting, "bullets");
+        var type = bullets[0].GetType();
+        Check((Vector2)type.GetField("Origin").GetValue(bullets[0]) == confirmed, "표시 위치와 무관한 네트워크 위치 발사");
+
+        // 프레임 수와 관계없이 발사 이후 지난 틱만큼 이동
+        await Wait(0.15f);
+        int elapsed = runner.Tick.Raw - (int)type.GetField("FireTick").GetValue(bullets[0]) + 1;
+        float traveled = (float)type.GetField("Range").GetValue(bullets[0]) -
+            (float)type.GetField("RemainingDistance").GetValue(bullets[0]);
+        Check(elapsed > 1 && Mathf.Abs(traveled - elapsed * runner.DeltaTime * source.SelectedShape.BulletSpeed) < 0.01f,
+            "발사 이후 틱 수와 탄환 이동 거리 일치");
+        ClearPlayers();
     }
 
 
@@ -115,7 +140,7 @@ public static partial class AugmentPlayModeVerification
         SetProperty(source, "IsInGame", (NetworkBool)true);
         before = target.CurrentHealth;
         Invoke(shooting, "RPC_Hit", ++shotId, shotId, target.Id, target.DamageWindow, 10, 0f,
-            Vector2.zero, Vector2.right, (Vector2)target.transform.position, false, default(RpcInfo));
+            Vector2.zero, Vector2.right, (Vector2)target.transform.position, target.RpcRecipient, default(RpcInfo));
         Check(target.CurrentHealth == before, "전투 비활성 발신자의 지연 일반 피해 차단");
         ClearPlayers();
     }
@@ -128,7 +153,7 @@ public static partial class AugmentPlayModeVerification
         var shooting = source.GetComponent<WaitRoomPlayerShooting>();
         float range = source.SelectedShape.Range;
         float speed = source.SelectedShape.BulletSpeed;
-        double now = Time.timeAsDouble;
+        double now = runner.SimulationTime;
         Invoke(shooting, "TryStartBurst", now, Vector2.right);
 
         // 첫 탄 이후 사거리와 투사체 속도 증강 추가
@@ -155,7 +180,7 @@ public static partial class AugmentPlayModeVerification
     {
         // 실제 프리팹의 입력 보관부터 첫 발 생성까지 같은 경로 사용
         var shooting = source.GetComponent<WaitRoomPlayerShooting>();
-        double now = Time.timeAsDouble;
+        double now = runner.SimulationTime;
         SetField(shooting, "nextBurstTime", now + 0.05);
         Invoke(shooting, "BufferShot", now, Vector2.right);
         Invoke(shooting, "ConsumeBufferedShot", now);

@@ -75,7 +75,7 @@ public static partial class AugmentPlayModeVerification
             Own(player, id);
             var shooting = player.GetComponent<WaitRoomPlayerShooting>();
             SetAmmo(shooting, 0);
-            Invoke(shooting, "ReloadAmmo", Time.timeAsDouble);
+            Invoke(shooting, "ReloadAmmo", (double)runner.SimulationTime);
             Check(Near((float)(double)GetField(shooting, "reloadDuration"), 2f * multiplier),
                 AugmentCatalog.Get((int)id).Name + $" 회복 시간 2초 → {2f * multiplier:0.0}초");
             ClearPlayers();
@@ -252,7 +252,7 @@ public static partial class AugmentPlayModeVerification
         var box = instance.GetComponent<ExperienceBox>();
         await Wait(0.1f);
         var shooting = player.GetComponent<WaitRoomPlayerShooting>();
-        Invoke(shooting, "TryStartBurst", Time.timeAsDouble, Vector2.right);
+        Invoke(shooting, "TryStartBurst", (double)runner.SimulationTime, Vector2.right);
         double deadline = EditorApplication.timeSinceStartup + 2;
 
         while ((int)GetProperty(box, "DamageTaken") == 0 && EditorApplication.timeSinceStartup < deadline)
@@ -352,11 +352,10 @@ public static partial class AugmentPlayModeVerification
         (source, target) = SpawnPair(2, 8.2f, Id.LongRange, Id.SwiftBullet);
         shooting = source.GetComponent<WaitRoomPlayerShooting>();
         before = target.CurrentHealth;
-        Invoke(shooting, "TryStartBurst", Time.timeAsDouble, Vector2.right);
+        Invoke(shooting, "TryStartBurst", (double)runner.SimulationTime, Vector2.right);
         object bullet = ((IList)GetField(shooting, "bullets"))[0];
         Check(Near((float)bullet.GetType().GetField("Speed").GetValue(bullet), 16f * 1.2f) &&
             Near((float)bullet.GetType().GetField("Range").GetValue(bullet), 8f), "초장거리 +1과 날렵한 탄환 20%");
-        shooting.enabled = false;
         await DriveShooting(shooting, 0.6f);
         Check(before - target.CurrentHealth == 1100, "초장거리의 기존 사거리 밖 실제 명중");
         ClearPlayers();
@@ -429,9 +428,7 @@ public static partial class AugmentPlayModeVerification
             "무거운 타격 15%와 약화 타격 10% 및 흡수 10%");
         before = sourceHealth.CurrentHealth;
         var targetShooting = target.GetComponent<WaitRoomPlayerShooting>();
-        targetShooting.enabled = true;
-        Invoke(targetShooting, "TryStartBurst", Time.timeAsDouble, Vector2.left);
-        targetShooting.enabled = false;
+        Invoke(targetShooting, "TryStartBurst", (double)runner.SimulationTime, Vector2.left);
         await DriveShooting(targetShooting, 0.5f);
         Check(before - sourceHealth.CurrentHealth == 990, "약화된 삼각형의 실제 공격 피해 1100 → 990");
         await Wait(1.8f);
@@ -464,7 +461,7 @@ public static partial class AugmentPlayModeVerification
         await Wait(0.25f);
         Check(health.CurrentHealth == 1000 + Mathf.CeilToInt(3100 * 0.05f * 1.5f), "빠른 재건 자동 회복 5% → 7.5%");
         var shooting = square.GetComponent<WaitRoomPlayerShooting>();
-        Invoke(shooting, "TryStartBurst", Time.timeAsDouble, Vector2.right);
+        Invoke(shooting, "TryStartBurst", (double)runner.SimulationTime, Vector2.right);
         object bullet = ((IList)GetField(shooting, "bullets"))[0];
         Check(Near((float)bullet.GetType().GetField("Size").GetValue(bullet), 1.2f), "거대한 탄환 크기 20%");
         ClearPlayers();
@@ -664,7 +661,7 @@ public static partial class AugmentPlayModeVerification
     private static void SetAmmo(WaitRoomPlayerShooting shooting, int ammo)
     {
         SetProperty(shooting, "AmmoCount", ammo);
-        SetField(shooting, "nextReloadTime", Time.timeAsDouble + 2.0);
+        SetField(shooting, "nextReloadTime", runner.SimulationTime + 2.0);
     }
 
 
