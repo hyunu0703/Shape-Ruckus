@@ -130,6 +130,7 @@ public sealed class WaitRoomPlayerShooting : NetworkBehaviour, IStateAuthorityCh
         public bool UsesTriangle;
         public float RemainingDistance;
         public int FireTick;
+        public double ReceivedAt;
         public Vector2 Origin;
         public float Range;
         public Transform Visual;
@@ -279,17 +280,16 @@ public sealed class WaitRoomPlayerShooting : NetworkBehaviour, IStateAuthorityCh
             return;
         }
 
-        // 발사자는 로컬 캐릭터와 같은 예측 시점, 원격 화면은 발사자 위치 보간과 같은 원격 시점 사용
+        // 발사자는 판정 틱 기준으로 표시하고 원격 화면은 발사 통지 수신 즉시 진행
         bool isShooter = IsShooter;
-        double renderTime = isShooter
-            ? (Runner.Tick.Raw + (double)Runner.LocalAlpha) * Runner.DeltaTime
-            : Runner.RemoteRenderTime;
+        double renderTick = Runner.Tick.Raw + (double)Runner.LocalAlpha;
+        double now = Time.unscaledTimeAsDouble;
 
         for (int index = this.bullets.Count - 1; index >= 0; index--)
         {
             Bullet bullet = this.bullets[index];
-            float distance = Mathf.Clamp((float)(renderTime - (double)bullet.FireTick * Runner.DeltaTime) * bullet.Speed,
-                0f, bullet.Range);
+            double elapsed = isShooter ? (renderTick - bullet.FireTick) * Runner.DeltaTime : now - bullet.ReceivedAt;
+            float distance = Mathf.Clamp((float)elapsed * bullet.Speed, 0f, bullet.Range);
 
             // 발사자의 탄환 수명은 틱 판정이 결정하고 원격 화면은 표시 거리로 만료
             if (!isShooter && distance >= bullet.Range)
@@ -820,7 +820,7 @@ public sealed class WaitRoomPlayerShooting : NetworkBehaviour, IStateAuthorityCh
         Vector3 spriteSize = this.bulletSprite.bounds.size;
         visual.localScale = new Vector3(size / spriteSize.x, size * BulletLengthToWidth / spriteSize.y, 1f);
 
-        // 발사 이벤트의 크기를 이동 중 명중 판정에 재사용하고 발사 틱을 모든 화면의 이동 기준으로 기록
+        // 발사자의 판정 틱과 원격 화면에서의 표시 시작 시각 기록
         this.bullets.Add(new Bullet
         {
             Id = id,
@@ -834,6 +834,7 @@ public sealed class WaitRoomPlayerShooting : NetworkBehaviour, IStateAuthorityCh
             Size = size,
             RemainingDistance = range,
             FireTick = fireTick,
+            ReceivedAt = Time.unscaledTimeAsDouble,
             Origin = origin,
             Range = range,
             Visual = visual

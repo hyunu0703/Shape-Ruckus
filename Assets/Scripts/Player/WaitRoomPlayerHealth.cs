@@ -111,7 +111,7 @@ public sealed class WaitRoomPlayerHealth : NetworkBehaviour
         Invulnerable
     }
 
-    // 발사자 HUD에서만 사용할 미확정 피해와 마지막 확정 체력
+    // 발사자의 미확정 피해와 스냅샷보다 먼저 받은 원격 확정 체력
     private const double PredictionTimeout = 2.0;
     private readonly List<PendingDamage> pendingDamage = new();
     private int pendingTotal;
@@ -130,9 +130,10 @@ public sealed class WaitRoomPlayerHealth : NetworkBehaviour
             this.session.CurrentScreen == SharedSession.Screen.Room) :
             gameObject.activeInHierarchy && this.session.IsCombatActive);
     internal bool IsDead => IsInWaitRoom && State == LifeState.Dead;
-    // 발사자 화면에서 미확정 피해로 체력이 0이 된 원격 플레이어의 처치 예측
-    internal bool IsPredictedDead => IsInWaitRoom && IsPlayer && !Object.HasStateAuthority && this.pendingDamage.Count > 0 &&
-        this.predictedDamageWindow == DamageWindow && DisplayHealth == 0;
+    // 처치 예측부터 사망 스냅샷 도착까지 원격 몸체와 피격 범위 숨김 유지
+    internal bool IsPredictedDead => IsInWaitRoom && IsPlayer && !Object.HasStateAuthority &&
+        ((this.pendingDamage.Count > 0 && this.predictedDamageWindow == DamageWindow && DisplayHealth == 0) ||
+        (this.confirmedRevision > HealthRevision && this.confirmedHealth == 0));
     // 대기 시간 종료 후 증강 선택만 남은 동안에는 0으로 부활 숫자 숨김
     internal int RespawnSeconds => IsDead && !StateTimer.Expired(Runner)
         ?Mathf.Max(1, Mathf.CeilToInt(StateTimer.RemainingTime(Runner) ?? 0f))
@@ -1028,10 +1029,16 @@ public sealed class WaitRoomPlayerHealth : NetworkBehaviour
             PlayHitFeedback(hitOffset, direction);
         }
 
-        // 원격 대상의 피해를 예측한 발사자에게 체력과 기존 숫자 보정
+        // 다른 참가자와 봇의 공격도 스냅샷을 기다리지 않고 현재 생명의 체력과 보호막에 반영
+        if (!info.IsInvokeLocal && damageWindow == DamageWindow)
+        {
+            CacheConfirmedHealth(health, shield, revision);
+        }
+
+        // 발사자 본인의 탄환만 예측 목록에서 제거
         if (Runner.LocalPlayer == attacker && !info.IsInvokeLocal && !isSecondary)
         {
-            ReconcileDamage(shotId, damage, health, shield, revision);
+            ReconcileDamage(shotId, damage);
             return;
         }
 
@@ -1050,13 +1057,14 @@ public sealed class WaitRoomPlayerHealth : NetworkBehaviour
         // 방을 떠난 발사자의 표시 갱신 제외
         if (IsInWaitRoom)
         {
-            ReconcileDamage(shotId, 0, health, shield, revision);
+            CacheConfirmedHealth(health, shield, revision);
+            ReconcileDamage(shotId, 0);
         }
     }
 
 
-    // 확정된 체력과 아직 미확정인 로컬 피해 결합
-    private void ReconcileDamage(int shotId, int damage, int health, int shield, int revision)
+    // 원격 상태 권한의 승인 또는 거부 결과를 표시 기준으로 저장
+    private void CacheConfirmedHealth(int health, int shield, int revision)
     {
         // 늦게 온 이전 확정값으로 기준 체력이 되돌아가지 않도록 보호
         if (revision >= this.confirmedRevision)
@@ -1065,7 +1073,12 @@ public sealed class WaitRoomPlayerHealth : NetworkBehaviour
             this.confirmedShield = shield;
             this.confirmedRevision = revision;
         }
+    }
 
+
+    // 확정된 탄환의 예측 피해와 숫자 보정
+    private void ReconcileDamage(int shotId, int damage)
+    {
         // 동일 발사자와 대상 사이의 순서가 보장된 확정에서 해당 탄환 차감 제거
         for (int index = 0; index < this.pendingDamage.Count; index++)
         {

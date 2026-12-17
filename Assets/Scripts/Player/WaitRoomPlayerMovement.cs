@@ -339,6 +339,7 @@ public sealed class WaitRoomPlayerMovement : NetworkBehaviour
         {
             position = GetRemotePosition();
         }
+
         transform.position = new Vector3(position.x, position.y, transform.position.z);
     }
 
@@ -346,20 +347,20 @@ public sealed class WaitRoomPlayerMovement : NetworkBehaviour
     // 수신한 최신 좌표를 작성 틱과 함께 기록하고 이번 프레임의 표시 좌표 조회
     private Vector2 GetRemotePosition()
     {
+        // 작성자 틱과 같은 단위로 프레임 경과 시간 전달
+        double time = Time.unscaledTimeAsDouble / Runner.DeltaTime;
+
         // 첫 표시와 부활 시 이전 위치에서 미끄러지지 않도록 기록 재시작
         if (!this.hasRemoteHistory || this.renderedTeleportRevision != TeleportRevision)
         {
             this.hasRemoteHistory = true;
             this.renderedTeleportRevision = TeleportRevision;
-            this.interpolator.Reset(PositionTick, Position);
-        }
-        else
-        {
-            this.interpolator.Add(PositionTick, Position);
+            this.interpolator.Reset(PositionTick, Position, time);
+            return Position;
         }
 
-        // Fusion의 안정된 원격 시각을 기준으로 작성 틱 사이 보간
-        return this.interpolator.Advance(Runner.RemoteRenderTime / Runner.DeltaTime, Time.unscaledTimeAsDouble / Runner.DeltaTime);
+        // 원격 렌더 시각의 추가 대기 없이 실제 수신한 작성 틱 사이 보간
+        return this.interpolator.Advance(PositionTick, Position, time);
     }
 
 

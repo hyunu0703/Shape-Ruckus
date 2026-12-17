@@ -94,6 +94,7 @@ public static partial class AugmentPlayModeVerification
             Application.runInBackground = true;
             InputSystem.settings.backgroundBehavior = InputSettings.BackgroundBehavior.IgnoreFocus;
             InputSystem.settings.editorInputBehaviorInPlayMode = InputSettings.EditorInputBehaviorInPlayMode.AllDeviceInputAlwaysGoesToGameView;
+            await VerifyRemotePlayback(first, second);
 
             if (UnityEditor.SessionState.GetBool(NetworkFixesKey, false))
             {
@@ -231,6 +232,123 @@ public static partial class AugmentPlayModeVerification
                 await first.Shutdown();
             }
         }
+    }
+
+
+    // 비마스터 화면에서 마스터와 봇의 이동 및 명중 표시 확인
+    private static async Task VerifyRemotePlayback(NetworkRunner first, NetworkRunner second)
+    {
+        // 장애물과 조준 대상이 없는 직선 이동 구간 구성
+        var root = new GameObject("Shared movement");
+        root.SetActive(false);
+        root.transform.position = new Vector3(22f, 20f);
+        var map = root.AddComponent<GamePlayMap>();
+        var points = new Transform[SharedSession.MaxPlayers];
+        Array.Fill(points, root.transform);
+        SetField(map, "startPoints", points);
+        SetField(map, "respawnPoints", points);
+        SetField(map, "rocks", Array.Empty<BoxCollider2D>());
+        SetProperty(session, "CurrentMap", map);
+        var owner = await SpawnSharedPlayer(first, new Vector2(-20f, -20f));
+        var guest = await SpawnSharedPlayer(second, new Vector2(20f, -20f));
+        var botPrefab = UnityEditor.AssetDatabase.LoadAssetAtPath<NetworkObject>("Assets/Prefabs/QuickMatchBot.prefab");
+        var bot = await first.SpawnAsync(botPrefab, new Vector3(-20f, 20f),
+            onBeforeSpawned: (peer, obj) => obj.GetComponent<PlayerRoomState>().InitializeBot(2, 1));
+
+        try
+        {
+            // 실제 틱 입력 후 서로 다른 권한의 화면 좌표 비교
+            var movement = owner.GetComponent<WaitRoomPlayerMovement>();
+            movement.SetTouchMoveInput(Vector2.right);
+            await WaitUntil(() => second.TryFindObject(owner.Object.Id, out _) && second.TryFindObject(bot.Id, out _), 5f);
+            second.TryFindObject(owner.Object.Id, out NetworkObject remote);
+            second.TryFindObject(bot.Id, out NetworkObject remoteBot);
+            await Wait(0.6f);
+            int frames = 0;
+            int stops = 0;
+            int botStops = 0;
+            double lag = 0;
+            float x = remote.transform.position.x;
+            float botX = remoteBot.transform.position.x;
+            double end = Time.unscaledTimeAsDouble + 3;
+
+            while (Time.unscaledTimeAsDouble < end)
+            {
+                await Awaitable.NextFrameAsync();
+                frames++;
+                lag += (owner.transform.position.x - remote.transform.position.x) / owner.GetBaseMoveSpeed();
+                stops += x == remote.transform.position.x ? 1 : 0;
+                botStops += botX == remoteBot.transform.position.x ? 1 : 0;
+                x = remote.transform.position.x;
+                botX = remoteBot.transform.position.x;
+            }
+
+            Results.Add($"INFO: frames={frames} stops={stops} botStops={botStops} lag={lag * 1000 / frames:F1}ms");
+            Check(!second.IsSharedModeMasterClient && x > -19f && botX > -19f, "비마스터 화면에서 플레이어와 AI 이동");
+
+            // 봇의 피해 확정과 비마스터의 실제 탄환을 같은 생명 구간에서 확인
+            movement.TeleportForRespawn(new Vector2(-17f, -20f));
+            guest.GetComponent<WaitRoomPlayerMovement>().TeleportForRespawn(new Vector2(-20f, -20f));
+            await WaitUntil(() => remote.transform.position.x == -17f, 3f);
+            await VerifyGuestCombat(owner, guest, remote.GetComponent<WaitRoomPlayerHealth>(), bot);
+        }
+        finally
+        {
+            // 이후 전투 검증을 위한 기존 빈 공간 복구
+            SetProperty(session, "CurrentMap", null);
+            first.Despawn(bot);
+            first.Despawn(owner.Object);
+            second.Despawn(guest.Object);
+            UnityEngine.Object.Destroy(root);
+        }
+    }
+
+
+    // 비마스터의 관전 피해 표시와 직접 처치 승인 과정 검증
+    private static async Task VerifyGuestCombat(PlayerRoomState owner, PlayerRoomState guest,
+        WaitRoomPlayerHealth target, NetworkObject bot)
+    {
+        // 봇의 피해 통지가 도착한 순간의 관전자 체력 확인
+        const int BotDamage = 10;
+        var owned = owner.GetComponent<WaitRoomPlayerHealth>();
+        int displayed = -1;
+        Action<int, int, bool> observe = (id, damage, correction) => displayed = target.DisplayHealth;
+        target.DamageDisplayed += observe;
+
+        try
+        {
+            owned.ApplyDamage(bot.GetComponent<WaitRoomPlayerShooting>().Id, ++shotId, owned.DamageWindow,
+                BotDamage, PlayerRef.None, Vector2.zero, Vector2.right);
+            await WaitUntil(() => displayed >= 0, 3f);
+            Check(displayed == owned.MaxHealth - BotDamage, "AI 피해 통지와 비마스터 체력 표시 일치");
+        }
+        finally
+        {
+            target.DamageDisplayed -= observe;
+        }
+
+        // 비마스터의 첫 탄환이 승인된 이후 양쪽 체력 비교
+        var shooting = guest.GetComponent<WaitRoomPlayerShooting>();
+        await FireAndDrive(shooting);
+        Check(target.DisplayHealth == displayed - guest.SelectedShape.Damage &&
+            target.DisplayHealth == owned.CurrentHealth, "비마스터 발사의 원격 피해와 체력 표시 일치");
+
+        // 마지막 탄환의 예측부터 사망 스냅샷까지 피격 범위 재등장 감시
+        Invoke(shooting, "TryStartBurst", (double)guest.Runner.SimulationTime, Vector2.right);
+        bool hidden = false;
+        bool reappeared = false;
+        double end = Time.unscaledTimeAsDouble + 3;
+
+        while (!target.IsDead && Time.unscaledTimeAsDouble < end)
+        {
+            reappeared |= hidden && target.TryGetHitBounds(out _);
+            hidden |= target.IsPredictedDead;
+            await Awaitable.NextFrameAsync();
+        }
+
+        await WaitUntil(() => guest.Kills == 1, 3f);
+        Check(hidden && !reappeared && target.IsDead && owned.IsDead && owner.Deaths == 1,
+            "비마스터 처치 예측부터 사망 확정까지 피격 범위 숨김과 단일 처치");
     }
 
 

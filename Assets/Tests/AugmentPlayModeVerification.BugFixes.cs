@@ -44,9 +44,52 @@ public static partial class AugmentPlayModeVerification
     {
         // 카메라 수명과 전투 상태 변경을 독립 시나리오로 확인
         await VerifyAimCameraReplacement();
+        VerifyRemoteTiming();
         VerifyDamageWindowReuse();
         VerifyBurstSnapshot();
         await VerifyTickCombat();
+    }
+
+
+    // 불규칙한 패킷 수신과 중단 이후의 원격 이동 검증
+    private static void VerifyRemoteTiming()
+    {
+        // 32Hz 작성과 60Hz 표시 사이에 지연 및 연속 수신 구간 반복
+        const int TickRate = 32;
+        const int FrameRate = 60;
+        const int Duration = 5;
+        var playback = new RemotePositionInterpolator();
+        playback.Reset(0, Vector2.zero, 0);
+        float previous = 0f;
+        int tick = 0;
+
+        for (int frame = 1; frame <= Duration * FrameRate; frame++)
+        {
+            double time = (double)frame * TickRate / FrameRate;
+
+            // 평소 두 틱마다 도착하는 좌표 중 주기적으로 한 번씩 누락
+            int latest = (int)time / 2 * 2;
+
+            if (latest % 16 != 8)
+            {
+                tick = latest;
+            }
+
+            float current = playback.Advance(tick, Vector2.right * tick, time).x;
+
+            if (frame > FrameRate && (current <= previous || current > tick || time - current > 5))
+            {
+                throw new System.InvalidOperationException($"원격 이동 지연 또는 범위 이탈 frame={frame} tick={tick} x={current}");
+            }
+
+            previous = current;
+        }
+
+        // 긴 통신 중단과 부활 시 과거 위치에서 이동하지 않고 새 좌표에 표시
+        int resumed = tick + TickRate;
+        Check(playback.Advance(resumed, Vector2.up, resumed) == Vector2.up, "간헐적 좌표 누락 중 연속 이동과 긴 중단 복구");
+        playback.Reset(resumed, Vector2.left, resumed);
+        Check(playback.Advance(resumed, Vector2.left, resumed) == Vector2.left, "부활 좌표로 보간 기록 초기화");
     }
 
 
