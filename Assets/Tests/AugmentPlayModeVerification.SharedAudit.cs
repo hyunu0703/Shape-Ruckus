@@ -248,6 +248,7 @@ public static partial class AugmentPlayModeVerification
         SetField(map, "startPoints", points);
         SetField(map, "respawnPoints", points);
         SetField(map, "rocks", Array.Empty<BoxCollider2D>());
+        VerifyPredictionBoundary(map);
         SetProperty(session, "CurrentMap", map);
         var owner = await SpawnSharedPlayer(first, new Vector2(-20f, -20f));
         var guest = await SpawnSharedPlayer(second, new Vector2(20f, -20f));
@@ -301,6 +302,23 @@ public static partial class AugmentPlayModeVerification
             second.Despawn(guest.Object);
             UnityEngine.Object.Destroy(root);
         }
+    }
+
+
+    // 맵 끝에서 수신이 지연돼도 경계를 넘지 않고 다른 축의 이동 유지
+    private static void VerifyPredictionBoundary(GamePlayMap map)
+    {
+        // 오른쪽 경계에 근접한 캐릭터의 대각선 이동 재현
+        const float Clearance = 0.1f;
+        var playback = new RemotePositionInterpolator();
+        Vector2 extents = Vector2.one * 0.5f;
+        float edge = map.HalfSize - extents.x;
+        var position = new Vector2(edge - Clearance, 0f);
+        playback.Reset(0, position, 0);
+        Vector2 velocity = Vector2.one * 3f;
+        playback.Advance(2, position, velocity, 0.08f, 0.08, map, extents);
+        Vector2 result = playback.Advance(2, position, velocity, 0.16f, 0.16, map, extents);
+        Check(result.x <= edge && result.y > Clearance, "원격 이동 예측의 맵 경계 제한과 벽을 따른 이동");
     }
 
 

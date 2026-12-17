@@ -18,7 +18,9 @@ public sealed class WaitRoomPlayerMovement : NetworkBehaviour
     // 서버 병합 시점과 무관하게 원격 보간에 사용할 좌표 작성 틱
     [Networked]
     private int PositionTick { get; set; }
-    private Vector2 previousTickPosition;
+    // 벽 충돌과 둔화까지 적용한 직전 한 틱의 실제 이동량
+    [Networked]
+    private Vector2 TickMovement { get; set; }
     private WaitRoomPlayerHealth health;
     private PlayerRoomState player;
 
@@ -88,10 +90,10 @@ public sealed class WaitRoomPlayerMovement : NetworkBehaviour
         {
             Position = transform.position;
             PositionTick = Runner.Tick.Raw;
+            TickMovement = Vector2.zero;
         }
 
         // 첫 화면에서 원점으로 보간되지 않도록 현재 스폰 좌표부터 기록 시작
-        this.previousTickPosition = Position;
         this.hasRemoteHistory = false;
 
         // 틱 간격에 맞춘 고정 크기 위치 기록 버퍼 준비
@@ -139,14 +141,14 @@ public sealed class WaitRoomPlayerMovement : NetworkBehaviour
     // 입력 프레임에서 보관한 방향으로 Fusion 틱의 방 좌표 이동
     public override void FixedUpdateNetwork()
     {
-        // 원격 참가자의 표시 좌표는 수신 스냅샷만 사용
+        // 원격 예측은 렌더링에만 사용하고 확정 위치는 소유자만 변경
         if (!Object.HasStateAuthority)
         {
             return;
         }
 
-        // 정지한 틱에도 보간 시작점을 갱신해 마지막 이동 구간 반복 방지
-        this.previousTickPosition = Position;
+        // 이동 전 좌표를 기준으로 실제 이동량 계산 준비
+        Vector2 previousPosition = Position;
 
         // 봇의 증강 선택과 행동 평가를 공통 이동 조건 확인 전에 실행하고 사람은 현재 프레임 입력 사용
         if (this.botBrain != null)
@@ -172,7 +174,8 @@ public sealed class WaitRoomPlayerMovement : NetworkBehaviour
             }
         }
 
-        // 정지 구간과 수신 중단을 구분하도록 좌표가 같아도 작성 틱 갱신
+        // 입력 방향이 아닌 충돌 처리 결과를 전달하고 정지한 틱은 이동량을 0으로 갱신
+        TickMovement = Position - previousPosition;
         PositionTick = Runner.Tick.Raw;
         RecordPosition();
     }
@@ -259,7 +262,8 @@ public sealed class WaitRoomPlayerMovement : NetworkBehaviour
     {
         // 원격 스냅샷의 위치 불연속 표시와 이전 입력 제거
         Position = position;
-        this.previousTickPosition = position;
+        TickMovement = Vector2.zero;
+        PositionTick = Runner.Tick.Raw;
         this.moveInput = Vector2.zero;
         this.touchMoveInput = Vector2.zero;
         transform.position = new Vector3(position.x, position.y, transform.position.z);
@@ -323,14 +327,8 @@ public sealed class WaitRoomPlayerMovement : NetworkBehaviour
 
         if (Object.HasStateAuthority)
         {
-            // 로컬 입력 지연을 줄이기 위해 마지막 이동량만큼 앞서 표시
-            position = Position;
-
-            // 이동 입력이 없으면 멈춘 위치를 넘어서 그리지 않도록 최신 위치 그대로 사용
-            if (this.moveInput != Vector2.zero)
-            {
-                position = Position + (Position - this.previousTickPosition) * Runner.LocalAlpha;
-            }
+            // 로컬 입력은 확정 좌표에 현재 틱의 진행분만 추가
+            position = Position + TickMovement * Runner.LocalAlpha;
 
             // 권한을 넘긴 뒤에는 새 작성자의 좌표로 원격 기록 재시작
             this.hasRemoteHistory = false;
@@ -347,8 +345,10 @@ public sealed class WaitRoomPlayerMovement : NetworkBehaviour
     // 수신한 최신 좌표를 작성 틱과 함께 기록하고 이번 프레임의 표시 좌표 조회
     private Vector2 GetRemotePosition()
     {
-        // 작성자 틱과 같은 단위로 프레임 경과 시간 전달
-        double time = Time.unscaledTimeAsDouble / Runner.DeltaTime;
+        // 네트워크 틱 차이로 수신 지연을 구하고 프레임 경과 시간으로 표시 위치 진행
+        float tickDuration = Runner.DeltaTime;
+        double time = Time.unscaledTimeAsDouble;
+        float age = (Runner.Tick.Raw - PositionTick + Runner.LocalAlpha) * tickDuration;
 
         // 첫 표시와 부활 시 이전 위치에서 미끄러지지 않도록 기록 재시작
         if (!this.hasRemoteHistory || this.renderedTeleportRevision != TeleportRevision)
@@ -359,8 +359,9 @@ public sealed class WaitRoomPlayerMovement : NetworkBehaviour
             return Position;
         }
 
-        // 원격 렌더 시각의 추가 대기 없이 실제 수신한 작성 틱 사이 보간
-        return this.interpolator.Advance(PositionTick, Position, time);
+        // 권한자가 보낸 실제 속도와 맵 충돌 범위로 짧은 수신 공백 보완
+        return this.interpolator.Advance(PositionTick, Position, TickMovement / tickDuration,
+            age, time, this.session.CurrentMap, this.appearance.bounds.extents);
     }
 
 

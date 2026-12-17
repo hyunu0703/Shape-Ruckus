@@ -613,7 +613,8 @@ public sealed class SharedSession : MonoBehaviour, INetworkRunnerCallbacks
                     matching.SessionInfo.IsVisible = false;
                 }
 
-                if (this.isQuickGameSceneReady)
+                // 비마스터에서 씬 로드보다 늦을 수 있는 경기 상태 객체 등록까지 대기
+                if (this.isQuickGameSceneReady && this.roomState != null)
                 {
                     return;
                 }
@@ -1057,7 +1058,7 @@ public sealed class SharedSession : MonoBehaviour, INetworkRunnerCallbacks
         settings.FixedRegion = "kr";
 
         // 네트워크 상태 레이아웃과 씬 빌드 번호가 다른 구버전과의 매칭 분리
-        settings.AppVersion = $"{settings.AppVersion}-bot7";
+        settings.AppVersion = $"{settings.AppVersion}-bot8";
         var runnerObject = new GameObject("Shared NetworkRunner");
         DontDestroyOnLoad(runnerObject);
         this.runner = runnerObject.AddComponent<NetworkRunner>();

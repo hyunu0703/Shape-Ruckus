@@ -54,30 +54,70 @@ public static partial class AugmentPlayModeVerification
     // 불규칙한 패킷 수신과 중단 이후의 원격 이동 검증
     private static void VerifyRemoteTiming()
     {
-        // 32Hz 작성과 60Hz 표시 사이에 지연 및 연속 수신 구간 반복
+        // 느린 화면과 고주사율 화면에서 같은 직선 이동 수신
+        VerifyRemoteSpeed(30);
+        VerifyRemoteSpeed(60);
+        VerifyRemoteSpeed(120);
+
+        // 방향 전환과 정지 통지를 받은 뒤 잔여 속도 및 오차 제거
+        var playback = new RemotePositionInterpolator();
+        playback.Reset(0, Vector2.zero, 0);
+        Vector2 velocity = Vector2.right * 4f;
+        Vector2 forward = playback.Advance(2, Vector2.right * 0.25f, velocity, 0.08f, 0.08, null, default);
+        Vector2 reverse = playback.Advance(4, Vector2.zero, -velocity, 0.08f, 0.14, null, default);
+        Check(forward.x - reverse.x <= velocity.x * 0.06f * 1.21f, "급반전 직후 과도한 보정 가속 차단");
+        Vector2 stopped = playback.Advance(6, Vector2.zero, Vector2.zero, 0.08f, 0.2, null, default);
+        Vector2 settled = playback.Advance(6, Vector2.zero, Vector2.zero, 0.3f, 0.42, null, default);
+        Check(reverse.x < forward.x && Mathf.Abs(settled.x) <= Mathf.Abs(stopped.x) && settled.magnitude < 0.01f,
+            "원격 방향 반전 및 정지 뒤 잔여 이동 제거");
+
+        // 통신 중단 중 무한 직진 차단 및 재접속과 부활 시 기록 초기화
+        Vector2 start = Vector2.up;
+        playback.Reset(10, start, 1);
+        playback.Advance(12, start, velocity, 0.1f, 1.1, null, default);
+        Vector2 limit = playback.Advance(12, start, velocity, 0.35f, 1.35, null, default);
+        Vector2 held = playback.Advance(12, start, velocity, 0.65f, 1.65, null, default);
+        Check(limit.x > 0f && held.x < 0.7f && Mathf.Abs(held.x - limit.x) < 0.01f, "수신 중단 시 예측 거리 제한");
+        Check(playback.Advance(34, start, velocity, 0.1f, 1.8, null, default) == start, "긴 중단 후 위치 복구");
+        playback.Reset(35, Vector2.left, 2);
+        Check(playback.Advance(35, Vector2.left, Vector2.zero, 0f, 2, null, default) == Vector2.left,
+            "부활 좌표로 이동 기록 초기화");
+    }
+
+
+    // 패킷 누락 중 정지 프레임과 갑작스러운 가속 검증
+    private static void VerifyRemoteSpeed(int frameRate)
+    {
+        // 32Hz 작성 후 두 틱의 전송 지연과 주기적인 패킷 누락 적용
         const int TickRate = 32;
-        const int FrameRate = 60;
+        const int TransitTicks = 2;
         const int Duration = 5;
+        const float Speed = 4f;
+        const float MaxSpeedError = 0.1f;
         var playback = new RemotePositionInterpolator();
         playback.Reset(0, Vector2.zero, 0);
         float previous = 0f;
         int tick = 0;
 
-        for (int frame = 1; frame <= Duration * FrameRate; frame++)
+        for (int frame = 1; frame <= Duration * frameRate; frame++)
         {
-            double time = (double)frame * TickRate / FrameRate;
+            double time = (double)frame / frameRate;
 
             // 평소 두 틱마다 도착하는 좌표 중 주기적으로 한 번씩 누락
-            int latest = (int)time / 2 * 2;
+            int latest = Mathf.Max(0, (int)(time * TickRate) - TransitTicks) / 2 * 2;
 
             if (latest % 16 != 8)
             {
                 tick = latest;
             }
 
-            float current = playback.Advance(tick, Vector2.right * tick, time).x;
+            // 직선 이동의 프레임별 속도와 표시 지연을 각각 제한
+            float age = (float)time - (float)tick / TickRate;
+            Vector2 velocity = Vector2.right * Speed;
+            float current = playback.Advance(tick, velocity * tick / TickRate, velocity, age, time, null, default).x;
+            float ratio = (current - previous) * frameRate / Speed;
 
-            if (frame > FrameRate && (current <= previous || current > tick || time - current > 5))
+            if (frame > frameRate && (Mathf.Abs(ratio - 1f) > MaxSpeedError || Mathf.Abs((float)time - current / Speed) > 0.05f))
             {
                 throw new System.InvalidOperationException($"원격 이동 지연 또는 범위 이탈 frame={frame} tick={tick} x={current}");
             }
@@ -85,11 +125,7 @@ public static partial class AugmentPlayModeVerification
             previous = current;
         }
 
-        // 긴 통신 중단과 부활 시 과거 위치에서 이동하지 않고 새 좌표에 표시
-        int resumed = tick + TickRate;
-        Check(playback.Advance(resumed, Vector2.up, resumed) == Vector2.up, "간헐적 좌표 누락 중 연속 이동과 긴 중단 복구");
-        playback.Reset(resumed, Vector2.left, resumed);
-        Check(playback.Advance(resumed, Vector2.left, resumed) == Vector2.left, "부활 좌표로 보간 기록 초기화");
+        Check(true, $"{frameRate} FPS 간헐적 좌표 누락 중 이동 속도와 지연 범위 유지");
     }
 
 
