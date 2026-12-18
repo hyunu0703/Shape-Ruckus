@@ -345,10 +345,9 @@ public sealed class WaitRoomPlayerMovement : NetworkBehaviour
     // 수신한 최신 좌표를 작성 틱과 함께 기록하고 이번 프레임의 표시 좌표 조회
     private Vector2 GetRemotePosition()
     {
-        // 네트워크 틱 차이로 수신 지연을 구하고 프레임 경과 시간으로 표시 위치 진행
+        // 상대의 좌표 작성 간격과 이 화면의 프레임 경과 시간을 별도로 전달
         float tickDuration = Runner.DeltaTime;
         double time = Time.unscaledTimeAsDouble;
-        float age = (Runner.Tick.Raw - PositionTick + Runner.LocalAlpha) * tickDuration;
 
         // 첫 표시와 부활 시 이전 위치에서 미끄러지지 않도록 기록 재시작
         if (!this.hasRemoteHistory || this.renderedTeleportRevision != TeleportRevision)
@@ -361,7 +360,7 @@ public sealed class WaitRoomPlayerMovement : NetworkBehaviour
 
         // 권한자가 보낸 실제 속도와 맵 충돌 범위로 짧은 수신 공백 보완
         return this.interpolator.Advance(PositionTick, Position, TickMovement / tickDuration,
-            age, time, this.session.CurrentMap, this.appearance.bounds.extents);
+            tickDuration, time, this.session.CurrentMap, this.appearance.bounds.extents);
     }
 
 

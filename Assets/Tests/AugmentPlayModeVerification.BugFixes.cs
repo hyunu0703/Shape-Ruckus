@@ -10,6 +10,10 @@ using UnityEngine.SceneManagement;
 /// </summary>
 public static partial class AugmentPlayModeVerification
 {
+    // Shared 모드에서 기록한 작성 틱 간격
+    private const int RemoteTickRate = 32;
+    private const float RemoteTickDuration = 1f / RemoteTickRate;
+
     // 열린 에디터에서 시작한 네트워크 검증 상태
     private const string NetworkFixesKey = "AugmentVerification.NetworkFixes";
     private const string NetworkPreviousSceneKey = "AugmentVerification.NetworkPreviousScene";
@@ -58,30 +62,88 @@ public static partial class AugmentPlayModeVerification
         VerifyRemoteSpeed(30);
         VerifyRemoteSpeed(60);
         VerifyRemoteSpeed(120);
+        VerifyBatchedMovement(30);
+        VerifyBatchedMovement(60);
+        VerifyBatchedMovement(120);
 
         // 방향 전환과 정지 통지를 받은 뒤 잔여 속도 및 오차 제거
         var playback = new RemotePositionInterpolator();
         playback.Reset(0, Vector2.zero, 0);
         Vector2 velocity = Vector2.right * 4f;
-        Vector2 forward = playback.Advance(2, Vector2.right * 0.25f, velocity, 0.08f, 0.08, null, default);
-        Vector2 reverse = playback.Advance(4, Vector2.zero, -velocity, 0.08f, 0.14, null, default);
+        Vector2 forward = playback.Advance(2, Vector2.right * 0.25f, velocity, RemoteTickDuration, 0.08, null, default);
+        Vector2 reverse = playback.Advance(4, Vector2.zero, -velocity, RemoteTickDuration, 0.14, null, default);
         Check(forward.x - reverse.x <= velocity.x * 0.06f * 1.21f, "급반전 직후 과도한 보정 가속 차단");
-        Vector2 stopped = playback.Advance(6, Vector2.zero, Vector2.zero, 0.08f, 0.2, null, default);
-        Vector2 settled = playback.Advance(6, Vector2.zero, Vector2.zero, 0.3f, 0.42, null, default);
+        Vector2 stopped = playback.Advance(6, Vector2.zero, Vector2.zero, RemoteTickDuration, 0.2, null, default);
+        Vector2 settled = playback.Advance(6, Vector2.zero, Vector2.zero, RemoteTickDuration, 0.42, null, default);
         Check(reverse.x < forward.x && Mathf.Abs(settled.x) <= Mathf.Abs(stopped.x) && settled.magnitude < 0.01f,
             "원격 방향 반전 및 정지 뒤 잔여 이동 제거");
 
-        // 통신 중단 중 무한 직진 차단 및 재접속과 부활 시 기록 초기화
+        // 통신 중단 중 무한 직진 차단 및 수신 재개와 부활 구분
         Vector2 start = Vector2.up;
         playback.Reset(10, start, 1);
-        playback.Advance(12, start, velocity, 0.1f, 1.1, null, default);
-        Vector2 limit = playback.Advance(12, start, velocity, 0.35f, 1.35, null, default);
-        Vector2 held = playback.Advance(12, start, velocity, 0.65f, 1.65, null, default);
+        playback.Advance(12, start, velocity, RemoteTickDuration, 1.1, null, default);
+        Vector2 limit = start;
+
+        // 네트워크가 멈춰도 60 FPS로 표시하는 화면에서 예측 한계까지 진행
+        for (int frame = 1; frame <= 15; frame++)
+        {
+            double time = 1.1 + frame / 60.0;
+            limit = playback.Advance(12, start, velocity, RemoteTickDuration, time, null, default);
+        }
+
+        Vector2 held = playback.Advance(12, start, velocity, RemoteTickDuration, 1.65, null, default);
         Check(limit.x > 0f && held.x < 0.7f && Mathf.Abs(held.x - limit.x) < 0.01f, "수신 중단 시 예측 거리 제한");
-        Check(playback.Advance(34, start, velocity, 0.1f, 1.8, null, default) == start, "긴 중단 후 위치 복구");
+        Vector2 stale = playback.Advance(11, -start, -velocity, RemoteTickDuration, 1.67, null, default);
+        Check(Vector2.Distance(stale, held) < 0.01f, "뒤늦은 과거 틱으로 인한 역방향 순간이동 차단");
+        Vector2 resumed = playback.Advance(34, start + velocity, velocity, RemoteTickDuration, 1.8, null, default);
+        Check(resumed.x > held.x && resumed.x - held.x < 0.5f, "긴 중단 후 순간이동 없이 위치 복구");
         playback.Reset(35, Vector2.left, 2);
-        Check(playback.Advance(35, Vector2.left, Vector2.zero, 0f, 2, null, default) == Vector2.left,
+        Check(playback.Advance(35, Vector2.left, Vector2.zero, RemoteTickDuration, 2, null, default) == Vector2.left,
             "부활 좌표로 이동 기록 초기화");
+    }
+
+
+    // 비마스터에서 패킷이 여러 틱씩 묶여 도착할 때 직선 이동의 정지와 순간이동 검출
+    private static void VerifyBatchedMovement(int frameRate)
+    {
+        // 32Hz 작성 기준 10틱 단위 수신 사이에 한 번의 18틱 공백 삽입
+        const int BatchTicks = 10;
+        const int GapStart = 60;
+        const int ExtraTicks = 8;
+        const float Speed = 4.8f;
+        const float MaxRatio = 1.21f;
+        var playback = new RemotePositionInterpolator();
+        playback.Reset(0, Vector2.zero, 0);
+        float previous = 0f;
+        int stalls = 0;
+        float peak = 0f;
+
+        for (int frame = 1; frame <= frameRate * 5; frame++)
+        {
+            // 작성 시각과 수신 프레임을 별도로 진행
+            double time = (double)frame / frameRate;
+            int clock = (int)(time * RemoteTickRate);
+            int tick = clock < GapStart + BatchTicks + ExtraTicks
+                ? Mathf.Min(GapStart, clock / BatchTicks * BatchTicks)
+                : (clock - ExtraTicks) / BatchTicks * BatchTicks + ExtraTicks;
+            float sent = (float)tick / RemoteTickRate;
+            Vector2 velocity = Vector2.right * Speed;
+            float current = playback.Advance(tick, velocity * sent, velocity, RemoteTickDuration,
+                time, null, default).x;
+            float ratio = (current - previous) * frameRate / Speed;
+            peak = Mathf.Max(peak, Mathf.Abs(ratio));
+
+            // 최초 수신 전과 예측 한도를 넘어선 단발성 단절 구간은 정지 집계에서 제외
+            if (time > 1 && (clock < GapStart || clock > GapStart + BatchTicks + ExtraTicks) && ratio < 0.5f)
+            {
+                stalls++;
+            }
+
+            previous = current;
+        }
+
+        Check(peak <= MaxRatio && stalls == 0 && previous > Speed * 4.5f,
+            $"{frameRate} FPS 묶음 수신 시 최대 속도 {peak:F2}배, 반복 정지 {stalls}프레임, 도달 위치 {previous:F2}");
     }
 
 
@@ -89,7 +151,6 @@ public static partial class AugmentPlayModeVerification
     private static void VerifyRemoteSpeed(int frameRate)
     {
         // 32Hz 작성 후 두 틱의 전송 지연과 주기적인 패킷 누락 적용
-        const int TickRate = 32;
         const int TransitTicks = 2;
         const int Duration = 5;
         const float Speed = 4f;
@@ -104,7 +165,7 @@ public static partial class AugmentPlayModeVerification
             double time = (double)frame / frameRate;
 
             // 평소 두 틱마다 도착하는 좌표 중 주기적으로 한 번씩 누락
-            int latest = Mathf.Max(0, (int)(time * TickRate) - TransitTicks) / 2 * 2;
+            int latest = Mathf.Max(0, (int)(time * RemoteTickRate) - TransitTicks) / 2 * 2;
 
             if (latest % 16 != 8)
             {
@@ -112,9 +173,8 @@ public static partial class AugmentPlayModeVerification
             }
 
             // 직선 이동의 프레임별 속도와 표시 지연을 각각 제한
-            float age = (float)time - (float)tick / TickRate;
             Vector2 velocity = Vector2.right * Speed;
-            float current = playback.Advance(tick, velocity * tick / TickRate, velocity, age, time, null, default).x;
+            float current = playback.Advance(tick, velocity * tick / RemoteTickRate, velocity, RemoteTickDuration, time, null, default).x;
             float ratio = (current - previous) * frameRate / Speed;
 
             if (frame > frameRate && (Mathf.Abs(ratio - 1f) > MaxSpeedError || Mathf.Abs((float)time - current / Speed) > 0.05f))

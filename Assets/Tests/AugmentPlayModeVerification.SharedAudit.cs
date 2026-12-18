@@ -316,8 +316,8 @@ public static partial class AugmentPlayModeVerification
         var position = new Vector2(edge - Clearance, 0f);
         playback.Reset(0, position, 0);
         Vector2 velocity = Vector2.one * 3f;
-        playback.Advance(2, position, velocity, 0.08f, 0.08, map, extents);
-        Vector2 result = playback.Advance(2, position, velocity, 0.16f, 0.16, map, extents);
+        playback.Advance(2, position, velocity, RemoteTickDuration, 0.08, map, extents);
+        Vector2 result = playback.Advance(2, position, velocity, RemoteTickDuration, 0.16, map, extents);
         Check(result.x <= edge && result.y > Clearance, "원격 이동 예측의 맵 경계 제한과 벽을 따른 이동");
     }
 
