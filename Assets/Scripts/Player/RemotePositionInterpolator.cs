@@ -13,6 +13,8 @@ internal sealed class RemotePositionInterpolator
 
     // 통신 중단 중 예측 시간과 표시 오차 보정 시간
     private const float MaxPrediction = 0.16f;
+    private const float BrakingDuration = 0.12f;
+    private const float SteadySpeedTolerance = 0.05f;
     private const float CorrectionTime = 0.045f;
 
     // 통신 지연과 프레임 중단을 구분해 한 프레임의 최대 이동 시간과 수신 간격 추정 범위 제한
@@ -25,6 +27,11 @@ internal sealed class RemotePositionInterpolator
     private const float CatchUpMultiplier = 1.2f;
     private const float StopCorrectionSpeed = 2f;
 
+    // 긴 수신 단절 뒤에만 잔여 오차를 해소할 임시 보정 속도
+    private const float LongGap = 0.6f;
+    private const float RecoveryMultiplier = 2.4f;
+    private float recoverySpeed;
+
     // 수신 구간과 이전 프레임의 표시 위치
     private int newestTick;
     private double lastArrival;
@@ -34,6 +41,7 @@ internal sealed class RemotePositionInterpolator
     private Vector2 movementSpeed;
     private Vector2 displayed;
     private Vector2 end;
+    private float brakingStart;
 
 
     // 첫 표시와 부활 시에만 확정 위치로 즉시 이동
@@ -44,11 +52,13 @@ internal sealed class RemotePositionInterpolator
         this.lastArrival = time;
         this.previousTime = time;
         this.expectedInterval = 0f;
+        this.recoverySpeed = 0f;
         this.lead = TargetLead;
         this.confirmed = position;
         this.movementSpeed = Vector2.zero;
         this.displayed = position;
         this.end = position;
+        this.brakingStart = MaxPrediction;
     }
 
 
@@ -68,13 +78,26 @@ internal sealed class RemotePositionInterpolator
 
         // 최신 좌표와 충돌 한계 안에서 실제 프레임 시간만큼 이동
         float sinceArrival = (float)(time - this.lastArrival);
-        float duration = Mathf.Min(this.lead + sinceArrival, MaxPrediction);
+        float age = this.lead + sinceArrival;
+        float duration = GetTravelTime(age);
         Vector2 target = LimitToPath(this.confirmed + this.movementSpeed * duration, this.confirmed, this.end);
-        Vector2 next = LimitToPath(this.displayed + this.movementSpeed * elapsed, this.displayed, this.end);
+        float step = duration - GetTravelTime(age - elapsed);
+        Vector2 next = LimitToPath(this.displayed + this.movementSpeed * step, this.displayed, this.end);
 
         // 다음 좌표의 예상 수신 시각까지 남은 이동 거리를 나눠 조기 정지 방지
         float blend = 1f - Mathf.Exp(-elapsed / CorrectionTime);
         float speedLimit = Mathf.Max(StopCorrectionSpeed, this.movementSpeed.magnitude * CatchUpMultiplier);
+
+        // 단절 직후의 오래된 좌표만 빠르게 따라잡고 일반 예측 범위 안에서는 원래 속도 제한 복구
+        if (this.recoverySpeed > 0f)
+        {
+            if (Vector2.Distance(this.displayed, target) <= speedLimit * CorrectionTime)
+            {
+                this.recoverySpeed = 0f;
+            }
+
+            speedLimit = Mathf.Max(speedLimit, this.recoverySpeed);
+        }
 
         if (this.expectedInterval >= MaxPrediction && this.movementSpeed != Vector2.zero)
         {
@@ -88,6 +111,21 @@ internal sealed class RemotePositionInterpolator
     }
 
 
+    // 수신 지연 시 등감속한 이동량을 전속력 기준 시간으로 환산
+    private float GetTravelTime(float age)
+    {
+        // 정상 수신 구간은 실제 속도 유지
+        if (age <= this.brakingStart)
+        {
+            return age;
+        }
+
+        // 감속이 끝나면 예측 끝점에서 대기
+        float braking = Mathf.Min(age - this.brakingStart, BrakingDuration);
+        return this.brakingStart + braking * (1f - 0.5f * braking / BrakingDuration);
+    }
+
+
     // 새로 받은 좌표에서 다음 수신 간격과 벽을 넘지 않는 예측 끝점 갱신
     private void Receive(int tick, Vector2 position, Vector2 velocity, float tickDuration, double time,
         GamePlayMap map, Vector2 extents)
@@ -98,17 +136,33 @@ internal sealed class RemotePositionInterpolator
         float currentLead = this.expectedInterval > 0f ? this.lead + interval - sourceInterval : TargetLead;
         this.lead = Mathf.Clamp(Mathf.MoveTowards(currentLead, TargetLead, interval * ClockCorrectionRate), 0f, MaxLead);
 
-        // 묶음 전송으로 늘어난 간격은 바로 반영하고 수신이 정상화되면 점차 축소
-        this.expectedInterval = interval >= MaxPrediction
-            ? Mathf.Min(interval, MaxInterval)
-            : Mathf.Lerp(this.expectedInterval, interval, IntervalWeight);
+        // 단발성 통신 단절을 평소 전송 주기에 섞지 않고 직전과 현재 속도 기준으로 복구
+        if (interval >= LongGap)
+        {
+            float speed = Mathf.Max(this.movementSpeed.magnitude, velocity.magnitude);
+            this.recoverySpeed = Mathf.Max(StopCorrectionSpeed, speed) * RecoveryMultiplier;
+            this.expectedInterval = 0f;
+        }
+        else
+        {
+            // 묶음 전송으로 늘어난 간격은 바로 반영하고 수신이 정상화되면 점차 축소
+            this.expectedInterval = interval >= MaxPrediction && sourceInterval >= MaxPrediction
+                ? Mathf.Min(interval, MaxInterval)
+                : Mathf.Lerp(this.expectedInterval, interval, IntervalWeight);
+        }
+
         this.newestTick = tick;
         this.lastArrival = time;
+
+        // 전송 정밀도 차이를 감안해 연속 표본의 속도 벡터가 안정적일 때만 직진 구간 연장
+        bool steady = (velocity - this.movementSpeed).sqrMagnitude <=
+            velocity.sqrMagnitude * SteadySpeedTolerance * SteadySpeedTolerance;
+        this.brakingStart = steady ? MaxPrediction : MaxPrediction - BrakingDuration * 0.5f;
         this.confirmed = position;
         this.movementSpeed = velocity;
 
         // 수신이 더 늦어져도 실제 속도로 예측할 수 있는 최대 거리까지만 이동
-        Vector2 offset = velocity * MaxPrediction;
+        Vector2 offset = velocity * (this.brakingStart + BrakingDuration * 0.5f);
         this.end = map != null && offset != Vector2.zero
             ? map.ResolveMovement(position, offset, extents)
             : position + offset;

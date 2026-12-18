@@ -62,6 +62,8 @@ public static partial class AugmentPlayModeVerification
         VerifyRemoteSpeed(30);
         VerifyRemoteSpeed(60);
         VerifyRemoteSpeed(120);
+        VerifyPeriodicDelay();
+        VerifyLongGapRecovery();
         VerifyBatchedMovement(30);
         VerifyBatchedMovement(60);
         VerifyBatchedMovement(120);
@@ -100,6 +102,77 @@ public static partial class AugmentPlayModeVerification
         playback.Reset(35, Vector2.left, 2);
         Check(playback.Advance(35, Vector2.left, Vector2.zero, RemoteTickDuration, 2, null, default) == Vector2.left,
             "부활 좌표로 이동 기록 초기화");
+    }
+
+
+    // 1초 이상 끊긴 뒤에도 한 프레임 이동량과 정상 좌표 복구 시간 제한
+    private static void VerifyLongGapRecovery()
+    {
+        // 35틱 수신 단절 뒤에 최신 좌표부터 정상 전송 재개
+        const int FrameRate = 60;
+        const int LastTick = RemoteTickRate;
+        const int ResumeTick = LastTick + 35;
+        const float Speed = 4.8f;
+        Vector2 velocity = Vector2.right * Speed;
+        var playback = new RemotePositionInterpolator();
+        playback.Reset(0, Vector2.zero, 0);
+        float previous = 0f;
+        float peak = 0f;
+
+        for (int frame = 1; frame <= FrameRate * 3; frame++)
+        {
+            // 수신 재개 후 1초 이내에 직선 이동의 실제 진행 위치와 비교
+            double time = (double)frame / FrameRate;
+            int clock = (int)(time * RemoteTickRate);
+            int tick = clock < ResumeTick ? Mathf.Min(clock, LastTick) : clock;
+            float current = playback.Advance(tick, velocity * (tick * RemoteTickDuration), velocity,
+                RemoteTickDuration, time, null, default).x;
+            peak = Mathf.Max(peak, Mathf.Abs(current - previous) * FrameRate / Speed);
+            previous = current;
+        }
+
+        Check(peak <= 2.41f && Mathf.Abs(previous / Speed - 3f) < 0.08f,
+            "35틱 수신 단절 후 한 프레임 순간이동 없이 1초 안에 위치 복구");
+    }
+
+
+    // 매초 일곱 틱 동안 갱신이 늦어지는 직선 이동의 정지와 보정 지연 검증
+    private static void VerifyPeriodicDelay()
+    {
+        // 배포판 수신 공백에 근접한 219ms 간격으로 최신 위치만 수신
+        const int FrameRate = 60;
+        const int GapTicks = 7;
+        const float Speed = 4.8f;
+        var playback = new RemotePositionInterpolator();
+        playback.Reset(0, Vector2.zero, 0);
+        float previous = 0f;
+        Vector2 velocity = Vector2.right * Speed;
+
+        for (int frame = 1; frame <= FrameRate * 5; frame++)
+        {
+            // 첫 1초 이후부터 매초 같은 구간의 좌표 보류
+            double time = (double)frame / FrameRate;
+            int tick = (int)(time * RemoteTickRate);
+
+            if (tick >= RemoteTickRate && tick % RemoteTickRate < GapTicks)
+            {
+                tick -= tick % RemoteTickRate;
+            }
+
+            float current = playback.Advance(tick, velocity * (tick * RemoteTickDuration), velocity,
+                RemoteTickDuration, time, null, default).x;
+            float ratio = (current - previous) * FrameRate / Speed;
+
+            // 완전 정지와 급가속 및 오차 누적 차단
+            if (frame > FrameRate && (ratio <= 0f || ratio > 1.21f || time - current / Speed > 0.08))
+            {
+                throw new System.InvalidOperationException($"주기적 수신 지연 중 이동 이탈 frame={frame} ratio={ratio}");
+            }
+
+            previous = current;
+        }
+
+        Check(true, "매초 7틱 수신 지연 후 정지와 급가속 없이 위치 복구");
     }
 
 

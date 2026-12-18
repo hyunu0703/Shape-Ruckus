@@ -120,6 +120,11 @@ public sealed class WaitRoomPlayerHealth : NetworkBehaviour
     private int confirmedRevision;
     private int predictedDamageWindow;
 
+    // 본인 화면에서 먼저 닿은 원격 탄환의 임시 표시와 확정 대기 기한
+    private const double IncomingPreviewDuration = 0.25;
+    private readonly List<(NetworkBehaviourId Shooter, int Shot, int Amount, double Until)> incomingHits = new();
+    private int incomingTotal;
+
     // 피해 표시 및 대상 기준 명중 위치와 탄환 방향 통지
     internal event Action<int, int, bool> DamageDisplayed;
     internal event Action<Vector2, Vector2> Impact;
@@ -158,10 +163,14 @@ public sealed class WaitRoomPlayerHealth : NetworkBehaviour
     internal float SlowMultiplier => IsInWaitRoom && SlowTimer.IsRunning && !SlowTimer.Expired(Runner) ? 1f - SlowFraction : 1f;
     internal float AttackDamageMultiplier => IsInWaitRoom && WeakenTimer.IsRunning && !WeakenTimer.Expired(Runner)
         ? 1f - AugmentCatalog.WeakenFraction : 1f;
-    internal int DisplayHealth => this.pendingDamage.Count > 0
+    internal int DisplayHealth => this.incomingTotal > 0
+        ? Mathf.Max(0, CurrentHealth - Mathf.Max(0, this.incomingTotal - Shield))
+        : this.pendingDamage.Count > 0
         ? Mathf.Max(0, this.confirmedHealth - Mathf.Max(0, this.pendingTotal - this.confirmedShield))
         : LatestConfirmedHealth;
-    internal int DisplayShield => this.pendingDamage.Count > 0
+    internal int DisplayShield => this.incomingTotal > 0
+        ? Mathf.Max(0, Shield - this.incomingTotal)
+        : this.pendingDamage.Count > 0
         ? Mathf.Max(0, this.confirmedShield - this.pendingTotal)
         : this.confirmedRevision > HealthRevision ? this.confirmedShield : Shield;
     internal float DisplayHealthFraction => Mathf.Clamp01((float)DisplayHealth / MaxHealth);
@@ -344,6 +353,8 @@ public sealed class WaitRoomPlayerHealth : NetworkBehaviour
     public override void Despawned(NetworkRunner runner, bool hasState)
     {
         // 재스폰한 인스턴스가 이전 확정값을 재사용하지 않도록 초기화
+        this.incomingHits.Clear();
+        this.incomingTotal = 0;
         this.pendingDamage.Clear();
         this.recentHits.Clear();
         this.hitOrder.Clear();
@@ -359,6 +370,18 @@ public sealed class WaitRoomPlayerHealth : NetworkBehaviour
     // 원격 생존 신호 수신 기록과 응답이 끊긴 예측 표시 복귀
     public override void Render()
     {
+        // 빗나간 탄환과 사망 전의 미확정 표시만 회수
+        for (int index = this.incomingHits.Count - 1; index >= 0; index--)
+        {
+            var hit = this.incomingHits[index];
+
+            if (!CanTakeDamage || !Object.HasStateAuthority || Time.unscaledTimeAsDouble >= hit.Until)
+            {
+                this.incomingTotal -= hit.Amount;
+                this.incomingHits.RemoveAt(index);
+            }
+        }
+
         // 상태 권한이 갱신한 생존 신호를 이 화면의 수신 시각으로 기록
         if (!Object.HasStateAuthority && HeartbeatTick != this.observedHeartbeat)
         {
@@ -420,6 +443,8 @@ public sealed class WaitRoomPlayerHealth : NetworkBehaviour
         HealthRevision++;
 
         // 증강 상태 재생성으로 재사용되는 피해 ID와 이전 경기 기록 분리
+        this.incomingHits.Clear();
+        this.incomingTotal = 0;
         this.recentHits.Clear();
         this.hitOrder.Clear();
         this.pendingDamage.Clear();
@@ -724,6 +749,40 @@ public sealed class WaitRoomPlayerHealth : NetworkBehaviour
     }
 
 
+    // 본인에게 도달한 탄환은 체력과 보호막 표시만 선반영
+    internal void PreviewIncomingHit(NetworkBehaviourId shooter, int shotId, int amount)
+    {
+        // 이미 확정되거나 거부된 탄환과 본인 이외의 대상 제외
+        if (!CanTakeDamage || !Object.HasStateAuthority || this.player == null || !this.player.IsLocalHuman ||
+            amount <= 0 || this.recentHits.Contains((shooter, shotId, DamageWindow)))
+        {
+            return;
+        }
+
+        // 실제 피해와 사망 및 증강 처리는 명중 요청 수신 시에만 실행
+        this.incomingHits.Add((shooter, shotId, amount, Time.unscaledTimeAsDouble + IncomingPreviewDuration));
+        this.incomingTotal += amount;
+    }
+
+
+    // 명중 승인과 거부 또는 탄환 정지 시 해당 발사자의 예측 한 건만 회수
+    internal void ClearIncomingHit(NetworkBehaviourId shooter, int shotId)
+    {
+        // 발사자마다 탄환 번호가 같을 수 있어 두 식별자를 함께 비교
+        for (int index = 0; index < this.incomingHits.Count; index++)
+        {
+            var hit = this.incomingHits[index];
+
+            if (hit.Shooter == shooter && hit.Shot == shotId)
+            {
+                this.incomingTotal -= hit.Amount;
+                this.incomingHits.RemoveAt(index);
+                return;
+            }
+        }
+    }
+
+
     // 피격 결과를 현재 체력에 반영
     internal void ApplyDamage(NetworkBehaviourId shooter, int shotId, int damageWindow, int damage,
         PlayerRef attacker, Vector2 hitOffset, Vector2 direction, int attackId = 0, float damageBonus = 0f,
@@ -734,6 +793,9 @@ public sealed class WaitRoomPlayerHealth : NetworkBehaviour
         {
             return;
         }
+
+        // 예측치를 실제 피해와 중복 차감하지 않도록 판정 전에 제외
+        ClearIncomingHit(shooter, shotId);
 
         // 생존 구간별로 탄환을 구분하여 같은 구간의 중복 확정 차단
         var hit = (shooter, shotId, damageWindow);
@@ -869,7 +931,7 @@ public sealed class WaitRoomPlayerHealth : NetworkBehaviour
     }
 
 
-    // 발사자 화면에서 확정 전 증폭 피해 예측
+    // 발사자와 피격자 화면에서 확정 전 증폭 피해 예측
     internal int PreviewIncomingDamage(int damage, float damageBonus, WaitRoomPlayerHealth source)
     {
         // 표시 중 체력과 보호막을 사용해 기존 예측 수치에 대상 조건 반영

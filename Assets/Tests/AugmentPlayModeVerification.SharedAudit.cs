@@ -85,6 +85,11 @@ public static partial class AugmentPlayModeVerification
             }
 
             Check(first.LocalPlayer != second.LocalPlayer, "실제 Shared 두 클라이언트의 서로 다른 상태 권한");
+            // Shared 상한 초과로 기본 전송 주기로 복귀하는 설정 차단
+            var rates = TickRate.Resolve(NetworkProjectConfig.Global.Simulation.TickRateSelection);
+            Check(rates.Client == RemoteTickRate && rates.ClientSend == RemoteTickRate &&
+                rates.ServerSend == RemoteTickRate && second.TickRate == RemoteTickRate,
+                "Shared 클라이언트와 서버의 매 틱 전송 설정 및 비마스터 실행 틱 확인");
             await WaitUntil(() => !first.SceneManager.IsBusy && !second.SceneManager.IsBusy, 10f);
             DisableLoadedAuditViews(first);
             DisableLoadedAuditViews(second);
@@ -397,7 +402,16 @@ public static partial class AugmentPlayModeVerification
             Check(target.IsFrozen && target.TryGetHitBounds(out _), "생존 신호 지연 중에도 명중 후보 유지");
             int before = ownedTarget.CurrentHealth;
             int reflectedBefore = source.GetComponent<WaitRoomPlayerHealth>().CurrentHealth;
+            // 본인 캐릭터를 연결한 뒤 실제 발사 통지와 피해 요청 사이의 공백 재현
+            second.SetPlayerObject(second.LocalPlayer, victim.Object);
             int hit = ++shotId;
+            Invoke(shooting, "RPC_Fire", hit, hit, first.Tick.Raw, 10, 0f, 6f, 20f, 0.3f,
+                source.transform.position, Vector2.right, false);
+            Invoke(shooting, "ClearBullets");
+            await WaitUntil(() => ownedTarget.DisplayHealth == before - 10, 3f);
+            Check(ownedTarget.CurrentHealth == before, "원격 탄환 접촉 시 피격자 화면만 먼저 반응");
+
+            // 발사자의 명중 통지와 실제 피해 한 번만 확정
             target.PreviewDamage(hit, 10, Vector2.zero, Vector2.right);
             Check(impacts == 1, "상대 승인 전 발사자 화면의 명중 연출 즉시 재생");
             Invoke(shooting, "RPC_Hit", hit, hit, target.Id, target.DamageWindow, 10, 0f,
@@ -406,6 +420,7 @@ public static partial class AugmentPlayModeVerification
                 source.GetComponent<WaitRoomPlayerHealth>().CurrentHealth < reflectedBefore &&
                 ((System.Collections.ICollection)GetField(target, "pendingDamage")).Count == 0, 5f);
             Check(impacts == 1, "원격 피해 승인 후 예측 명중 연출 중복 재생 없음");
+            Check(ownedTarget.DisplayHealth == ownedTarget.CurrentHealth, "피격자 체력 예측과 확정의 중복 차감 차단");
             Check(true, "두 상태 권한 사이 일반 피해와 대상 지정 반사 및 승인 완료");
 
             // 같은 명중 재전송은 피해를 늘리지 않음
@@ -413,6 +428,12 @@ public static partial class AugmentPlayModeVerification
                 Vector2.zero, Vector2.right, (Vector2)target.transform.position, target.RpcRecipient, default(RpcInfo));
             await Wait(0.5f);
             Check(ownedTarget.CurrentHealth == before - 10, "대상 지정 명중의 중복 피해 차단");
+
+            // 확정 통지가 오지 않은 피격은 표시만 원래 상태로 복구
+            ownedTarget.PreviewIncomingHit(shooting.Id, ++shotId, 10);
+            Check(ownedTarget.DisplayHealth == before - 20, "미확정 피격의 임시 표시");
+            await WaitUntil(() => ownedTarget.DisplayHealth == before - 10, 1f);
+            Check(ownedTarget.CurrentHealth == before - 10, "미확정 피격 만료 후 실제 체력 유지");
 
             // 지난 생존 구간의 명중은 발사자에게 거부를 알려 예측 만료 전에 체력 표시 복구
             hit = ++shotId;
@@ -427,6 +448,9 @@ public static partial class AugmentPlayModeVerification
             NetworkObject orbPrefab = UnityEditor.AssetDatabase.LoadAssetAtPath<NetworkObject>("Assets/Prefabs/PlayerDeathExperience.prefab");
             NetworkObject orb = await second.SpawnAsync(orbPrefab, Vector3.up * 20f,
                 onBeforeSpawned: (owner, obj) => obj.GetComponent<ExperienceBox>().InitializeDeathDrop());
+
+            // 실제 획득 요청처럼 획득자 화면에도 드랍이 생성된 뒤 지급 검증
+            await WaitUntil(() => first.TryFindObject(orb.Id, out _), 3f);
             second.TryFindObject(source.Object.Id, out NetworkObject remoteCollector);
             Invoke(orb.GetComponent<ExperienceBox>(), "GrantExperience", remoteCollector, Vector2.up * 20f);
             await WaitUntil(() => source.Experience == 1, 3f);

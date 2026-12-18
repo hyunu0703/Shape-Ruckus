@@ -67,6 +67,10 @@ public sealed class WaitRoomPlayerShooting : NetworkBehaviour, IStateAuthorityCh
     private const float BulletLengthToWidth = 1.5f;
     private const float TriangleAttackDisplayDuration = 0.15f;
 
+    // 원격 탄환의 도착 지연 보상 한도와 로컬 피격 후보
+    private const int MaxBulletLeadTicks = 2;
+    private WaitRoomPlayerHealth localTarget;
+
     // 선택한 도형의 사거리를 조준과 발사에 공통 적용
     internal float AttackRange => this.player.SelectedShape.Range +
         (this.player.HasAugment(AugmentCatalog.Id.LongRange) ? AugmentCatalog.LongRangeBonus : 0f);
@@ -130,7 +134,8 @@ public sealed class WaitRoomPlayerShooting : NetworkBehaviour, IStateAuthorityCh
         public bool UsesTriangle;
         public float RemainingDistance;
         public int FireTick;
-        public double ReceivedAt;
+        public double VisualStartTime;
+        public bool CheckedLocalHit;
         public Vector2 Origin;
         public float Range;
         public Transform Visual;
@@ -280,7 +285,7 @@ public sealed class WaitRoomPlayerShooting : NetworkBehaviour, IStateAuthorityCh
             return;
         }
 
-        // 발사자는 판정 틱 기준으로 표시하고 원격 화면은 발사 통지 수신 즉시 진행
+        // 발사자는 판정 틱 기준으로 표시하고 원격 탄환은 수신 지연을 일부 보상
         bool isShooter = IsShooter;
         double renderTick = Runner.Tick.Raw + (double)Runner.LocalAlpha;
         double now = Time.unscaledTimeAsDouble;
@@ -288,8 +293,15 @@ public sealed class WaitRoomPlayerShooting : NetworkBehaviour, IStateAuthorityCh
         for (int index = this.bullets.Count - 1; index >= 0; index--)
         {
             Bullet bullet = this.bullets[index];
-            double elapsed = isShooter ? (renderTick - bullet.FireTick) * Runner.DeltaTime : now - bullet.ReceivedAt;
+            double elapsed = isShooter ? (renderTick - bullet.FireTick) * Runner.DeltaTime : now - bullet.VisualStartTime;
             float distance = Mathf.Clamp((float)elapsed * bullet.Speed, 0f, bullet.Range);
+
+            // 사거리 끝과 겹친 프레임까지 본인 화면의 피격 여부 확인
+            if (!isShooter && !bullet.CheckedLocalHit && this.localTarget != null)
+            {
+                CheckLocalImpact(ref bullet, distance);
+                this.bullets[index] = bullet;
+            }
 
             // 발사자의 탄환 수명은 틱 판정이 결정하고 원격 화면은 표시 거리로 만료
             if (!isShooter && distance >= bullet.Range)
@@ -820,7 +832,15 @@ public sealed class WaitRoomPlayerShooting : NetworkBehaviour, IStateAuthorityCh
         Vector3 spriteSize = this.bulletSprite.bounds.size;
         visual.localScale = new Vector3(size / spriteSize.x, size * BulletLengthToWidth / spriteSize.y, 1f);
 
-        // 발사자의 판정 틱과 원격 화면에서의 표시 시작 시각 기록
+        // 원격 발사에서만 같은 Runner의 로컬 사람을 피격 후보로 보관
+        if (!IsShooter && (this.localTarget == null || this.localTarget.Object == null || !this.localTarget.Object.IsValid) &&
+            Runner.TryGetPlayerObject(Runner.LocalPlayer, out NetworkObject local))
+        {
+            local.TryGetComponent(out this.localTarget);
+        }
+
+        // 두 화면의 틱 차이가 커도 탄환이 한 번에 사거리를 건너뛰지 않도록 제한
+        int leadTicks = Mathf.Clamp(Runner.Tick.Raw - fireTick, 0, MaxBulletLeadTicks);
         this.bullets.Add(new Bullet
         {
             Id = id,
@@ -834,7 +854,7 @@ public sealed class WaitRoomPlayerShooting : NetworkBehaviour, IStateAuthorityCh
             Size = size,
             RemainingDistance = range,
             FireTick = fireTick,
-            ReceivedAt = Time.unscaledTimeAsDouble,
+            VisualStartTime = Time.unscaledTimeAsDouble - leadTicks * Runner.DeltaTime,
             Origin = origin,
             Range = range,
             Visual = visual
@@ -980,8 +1000,40 @@ public sealed class WaitRoomPlayerShooting : NetworkBehaviour, IStateAuthorityCh
     }
 
 
-    // 이동 구간의 대상에 피해를 전달하고 탄환이 멈췄는지 반환
-    private bool TryApplyHit(ref Bullet bullet, float maxDistance)
+    // 원격 탄환이 본인과 처음 겹친 프레임에만 실제 명중 순서와 대조
+    private void CheckLocalImpact(ref Bullet bullet, float distance)
+    {
+        // 지나간 탄환 뒤로 걸어 들어온 경우를 제외하기 위해 이번 구간만 검사
+        float previous = bullet.Range - bullet.RemainingDistance;
+        bullet.RemainingDistance = bullet.Range - distance;
+        bullet.Position = bullet.Origin + bullet.Direction * previous;
+
+        if (!this.localTarget.TryGetHitBounds(out Bounds bounds) ||
+            !TryGetHitDistance(bullet, bounds, distance - previous, out _))
+        {
+            return;
+        }
+
+        // 발사점부터 본인까지 바위와 상자 및 다른 캐릭터가 먼저 맞으면 예측 생략
+        bullet.CheckedLocalHit = true;
+        bullet.Position = bullet.Origin;
+        CollectHitCandidates();
+        ClipAtRock(bullet, ref distance);
+
+        if (!TryFindHit(bullet, distance, out WaitRoomPlayerHealth target, out float hitDistance) ||
+            target != this.localTarget || TryFindBoxHit(bullet, hitDistance, out _, out _))
+        {
+            return;
+        }
+
+        // 확정 요청을 보내지 않고 기존 피해 계산식으로 로컬 HUD만 갱신
+        int amount = target.PreviewIncomingDamage(bullet.Damage, bullet.Bonus, this.health);
+        target.PreviewIncomingHit(Id, bullet.Id, amount);
+    }
+
+
+    // 실제 명중과 로컬 피격 예측에 같은 바위 차단 거리 적용
+    private static bool ClipAtRock(Bullet bullet, ref float maxDistance)
     {
         // 게임 씬 바위 앞에서 명중 구간을 잘라 뒤쪽 대상 피격 차단
         GamePlayMap map = SharedSession.Instance != null ? SharedSession.Instance.CurrentMap : null;
@@ -998,6 +1050,16 @@ public sealed class WaitRoomPlayerShooting : NetworkBehaviour, IStateAuthorityCh
                 }
             }
         }
+
+        return hitRock;
+    }
+
+
+    // 이동 구간의 대상에 피해를 전달하고 탄환이 멈췄는지 반환
+    private bool TryApplyHit(ref Bullet bullet, float maxDistance)
+    {
+        // 가장 가까운 장애물까지만 명중 판정
+        bool hitRock = ClipAtRock(bullet, ref maxDistance);
 
         while (true)
         {
@@ -1233,6 +1295,12 @@ public sealed class WaitRoomPlayerShooting : NetworkBehaviour, IStateAuthorityCh
     [Rpc(RpcSources.StateAuthority, RpcTargets.All, TickAligned = false)]
     private void RPC_StopBullet(int id)
     {
+        // 다른 대상에서 멈춘 탄환의 잘못된 로컬 예측 회수
+        if (this.localTarget != null)
+        {
+            this.localTarget.ClearIncomingHit(Id, id);
+        }
+
         // 원격 화면에서 사거리 끝에 도달해 이미 사라진 총알은 무시
         for (int index = this.bullets.Count - 1; index >= 0; index--)
         {
